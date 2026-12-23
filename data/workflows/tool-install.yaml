@@ -1,0 +1,41 @@
+apiVersion: kiti.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: tool-install
+  description: Download a tool archive (verified), unpack it and check that it runs.
+spec:
+  inputs:
+    url:
+      description: Archive location (https:// or file://).
+    digest:
+      description: Expected digest of the archive, e.g. sha256:<hex>.
+    binary:
+      description: Path of the executable inside the archive.
+    dest:
+      description: Where to unpack, relative to the workspace.
+      default: tools
+  steps:
+    - id: fetch
+      uses: core.download
+      retries: 3
+      with:
+        url: "{{ vars.url }}"
+        digest: "{{ vars.digest }}"
+
+    - id: unpack
+      uses: core.extract
+      with:
+        archive: "{{ steps.fetch.outputs.path }}"
+        dest: "{{ vars.dest }}"
+
+    - id: check
+      uses: core.exec
+      with:
+        argv: ["{{ steps.unpack.outputs.dir }}/{{ vars.binary }}", "--version"]
+        timeout: 30
+
+    - id: version
+      uses: core.assert
+      with:
+        that: "{{ steps.check.outputs.stdout | trim | length > 0 }}"
+        message: the tool printed no version

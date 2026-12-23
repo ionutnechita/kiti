@@ -1744,10 +1744,11 @@ dependencies = [
  "kiti-config",
  "kiti-core",
  "kiti-day0",
- "kiti-exec",
  "kiti-executor",
- "kiti-ssh",
+ "kiti-plugin",
+ "kiti-plugins",
  "kiti-template",
+ "kiti-workflow",
  "miette",
  "serde",
  "serde_json",
@@ -1910,6 +1911,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiti-plugin"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kiti-config",
+ "kiti-core",
+ "miette",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "kiti-plugins"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kiti-api",
+ "kiti-artifact",
+ "kiti-config",
+ "kiti-core",
+ "kiti-day0",
+ "kiti-exec",
+ "kiti-executor",
+ "kiti-plugin",
+ "kiti-ssh",
+ "kiti-template",
+ "kiti-workflow",
+ "miette",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "kiti-registry"
 version = "0.1.0"
 dependencies = [
@@ -1917,11 +1961,13 @@ dependencies = [
  "bcrypt",
  "kiti-container",
  "kiti-core",
+ "kiti-exec",
  "miette",
  "rand",
  "reqwest",
  "secrecy",
  "serde_json",
+ "serde_norway",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1958,9 +2004,33 @@ dependencies = [
  "miette",
  "minijinja",
  "serde",
+ "serde_json",
  "serde_norway",
  "sha2 0.10.9",
  "thiserror",
+]
+
+[[package]]
+name = "kiti-workflow"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "kiti-api",
+ "kiti-config",
+ "kiti-core",
+ "kiti-plugin",
+ "kiti-template",
+ "miette",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "serde_path_to_error",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

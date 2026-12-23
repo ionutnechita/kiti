@@ -14,6 +14,11 @@ pub fn executor_schema() -> schemars::Schema {
     schemars::schema_for!(v1alpha1::Executor)
 }
 
+/// JSON Schema for [`v1alpha1::Workflow`].
+pub fn workflow_schema() -> schemars::Schema {
+    schemars::schema_for!(v1alpha1::Workflow)
+}
+
 /// JSON Schema for [`v1alpha1::Kit`].
 pub fn kit_schema() -> schemars::Schema {
     schemars::schema_for!(v1alpha1::Kit)

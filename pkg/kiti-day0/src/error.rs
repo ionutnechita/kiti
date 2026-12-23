@@ -19,7 +19,7 @@ pub enum Day0Error {
     #[error("registry backend `{0}` is not supported yet")]
     #[diagnostic(
         code(kiti::day0::unsupported),
-        help("use `backend: zot` or `backend: external`")
+        help("use `backend: zot`, `backend: harbor` or `backend: external`")
     )]
     Unsupported(&'static str),
 

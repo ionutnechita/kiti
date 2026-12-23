@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use kiti_api::v1alpha1::{ContainerRuntime, Kit, RegistryBackend};
 use kiti_config::LoadedKit;
-use kiti_container::{EnsureOutcome, PullPolicy, Runtime, RuntimePreference};
+use kiti_container::{EnsureOutcome, PullPolicy, Runtime, RuntimeKind, RuntimePreference};
 use kiti_core::Workspace;
-use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
+use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_PUBLIC, MODE_SECRET, ensure_dir, write_atomic};
 use kiti_pki::{CaOptions, LeafOptions, LeafStatus, Pki, Usage};
-use kiti_registry::{Credentials, ProbeOptions, ZotLayout};
+use kiti_registry::{
+    Credentials, Harbor, HarborLayout, HarborSettings, ProbeOptions, RegistryError, ZotLayout,
+};
 use secrecy::ExposeSecret;
 use serde::Serialize;
 
@@ -82,7 +84,7 @@ pub async fn init(loaded: &LoadedKit, opts: &InitOptions) -> Result<InitReport, 
     })?;
     let registry = match kit.spec.registry.backend {
         RegistryBackend::Zot => local_zot(loaded, &ws, &pki, &ca, host, opts).await?,
-        RegistryBackend::Harbor => return Err(Day0Error::Unsupported("harbor")),
+        RegistryBackend::Harbor => local_harbor(loaded, &ws, &pki, &ca, host, opts).await?,
         RegistryBackend::External => RegistryReport {
             backend: "external".into(),
             url: kit
@@ -135,30 +137,8 @@ async fn local_zot(
 ) -> Result<RegistryReport, Day0Error> {
     let kit = &loaded.kit;
     let reg = &kit.spec.registry;
-
-    // Certificate valid for every name nodes or the host may use.
-    let mut leaf_opts = LeafOptions::new("kiti registry", Usage::ServerAuth)
-        .ip(host)
-        .ip(IpAddr::V4(Ipv4Addr::LOCALHOST))
-        .ip(IpAddr::V6(Ipv6Addr::LOCALHOST))
-        .dns("localhost");
-    leaf_opts.organization = Some(kit.metadata.name.clone());
-    let leaf = pki.ensure_leaf(ca, "registry", &leaf_opts)?;
-    if let LeafStatus::Issued(why) = leaf.status() {
-        tracing::info!(reason = %why, "issued registry certificate");
-    }
-
-    // Credentials and htpasswd.
-    let pw_file = secrets_dir(ws).join("registry-password");
-    let (password, generated) = kiti_registry::load_or_generate_password(
-        reg.password.as_ref(),
-        &loaded.base_dir,
-        &pw_file,
-    )?;
-    let creds = Credentials {
-        username: reg.username.clone(),
-        password,
-    };
+    let leaf = registry_leaf(kit, pki, ca, host)?;
+    let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
 
     let layout = ZotLayout {
         config_dir: ws.state_dir().join("registry/config"),
@@ -212,11 +192,190 @@ async fn local_zot(
         backend: "zot".into(),
         url,
         username: creds.username,
-        password_file: (generated || pw_file.exists())
-            .then_some(pw_file)
-            .filter(|_| reg.password.is_none()),
+        password_file: password_file(generated, pw_file, reg.password.is_none()),
         container: Some(name),
         action: Some(describe(&outcome)),
+    })
+}
+
+/// The registry certificate, valid for every name nodes or the host may use.
+fn registry_leaf(
+    kit: &Kit,
+    pki: &Pki,
+    ca: &kiti_pki::Ca,
+    host: IpAddr,
+) -> Result<kiti_pki::Leaf, Day0Error> {
+    let mut leaf_opts = LeafOptions::new("kiti registry", Usage::ServerAuth)
+        .ip(host)
+        .ip(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .ip(IpAddr::V6(Ipv6Addr::LOCALHOST))
+        .dns("localhost");
+    leaf_opts.organization = Some(kit.metadata.name.clone());
+    let leaf = pki.ensure_leaf(ca, "registry", &leaf_opts)?;
+    if let LeafStatus::Issued(why) = leaf.status() {
+        tracing::info!(reason = %why, "issued registry certificate");
+    }
+    Ok(leaf)
+}
+
+/// Registry login: the kit's password, or the generated one; also returns
+/// the store path and whether it was generated now.
+fn registry_credentials(
+    loaded: &LoadedKit,
+    ws: &Workspace,
+) -> Result<(Credentials, PathBuf, bool), Day0Error> {
+    let reg = &loaded.kit.spec.registry;
+    let pw_file = secrets_dir(ws).join("registry-password");
+    let (password, generated) = kiti_registry::load_or_generate_password(
+        reg.password.as_ref(),
+        &loaded.base_dir,
+        &pw_file,
+    )?;
+    let creds = Credentials {
+        username: reg.username.clone(),
+        password,
+    };
+    Ok((creds, pw_file, generated))
+}
+
+fn password_file(generated: bool, pw_file: PathBuf, kiti_managed: bool) -> Option<PathBuf> {
+    (generated || pw_file.exists())
+        .then_some(pw_file)
+        .filter(|_| kiti_managed)
+}
+
+/// Harbor's first start runs database migrations; never wait less.
+const HARBOR_MIN_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn harbor_for(ws: &Workspace) -> Harbor {
+    Harbor::new(
+        HarborLayout::new(ws.state_dir().join("registry/harbor")),
+        &ws.id(),
+    )
+}
+
+async fn local_harbor(
+    loaded: &LoadedKit,
+    ws: &Workspace,
+    pki: &Pki,
+    ca: &kiti_pki::Ca,
+    host: IpAddr,
+    opts: &InitOptions,
+) -> Result<RegistryReport, Day0Error> {
+    let kit = &loaded.kit;
+    let reg = &kit.spec.registry;
+
+    // Harbor is a Compose project: Docker and `docker compose` only.
+    if kit.spec.host.container_runtime == ContainerRuntime::Podman {
+        return Err(RegistryError::HarborRuntime {
+            found: "podman".into(),
+        }
+        .into());
+    }
+    let runtime = Runtime::connect(runtime_pref(kit)).await?;
+    if runtime.kind() != RuntimeKind::Docker {
+        return Err(RegistryError::HarborRuntime {
+            found: runtime.kind().to_string(),
+        }
+        .into());
+    }
+    let harbor = harbor_for(ws);
+    let compose = harbor.check_compose().await?;
+    tracing::info!(docker = runtime.version(), compose = %compose, "container runtime");
+
+    let leaf = registry_leaf(kit, pki, ca, host)?;
+    let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
+    let db_store = secrets_dir(ws).join("harbor-db-password");
+    let (db_password, _) =
+        kiti_registry::load_or_generate_password(None, &loaded.base_dir, &db_store)?;
+
+    let layout = harbor.layout();
+    for dir in [layout.root().to_owned(), layout.compose_dir()] {
+        ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
+    }
+    // Harbor's containers take these over (other uids): create, never chmod.
+    for dir in [
+        layout.generated_config_dir(),
+        layout.data_dir(),
+        layout.log_dir(),
+    ] {
+        if !dir.exists() {
+            ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
+        }
+    }
+    let settings = HarborSettings {
+        hostname: kiti_registry::harbor_hostname(host),
+        port: reg.port,
+        tls_cert: leaf.cert_path().to_owned(),
+        tls_key: leaf.key_path().to_owned(),
+        admin_password: creds.password.clone(),
+        db_password,
+    };
+    let cfg = kiti_registry::harbor_config(layout, &settings)?;
+    let mut changed = write_if_changed(&layout.config_file(), cfg.as_bytes(), MODE_SECRET)?;
+    let ovr = kiti_registry::harbor_compose_override(harbor.project(), host, reg.port);
+    changed |= write_if_changed(&layout.override_file(), ovr.as_bytes(), MODE_PUBLIC)?;
+    // `prepare` copies the certificate, so a new one needs a new prepare.
+    changed |= matches!(leaf.status(), LeafStatus::Issued(_));
+    let prepared = layout.compose_file().exists();
+
+    let url = format!("https://{}", socket(host, reg.port));
+    let ca_pem = ca.cert_pem().as_bytes();
+    let quick = ProbeOptions {
+        timeout: Duration::from_secs(10),
+        ..ProbeOptions::default()
+    };
+    let mut action = None;
+    if prepared && !changed {
+        if !harbor.running().await? {
+            harbor.up(opts.pull, false).await?;
+            action = Some("started");
+        } else if kiti_registry::probe(&url, ca_pem, &creds, &quick)
+            .await
+            .is_ok()
+        {
+            action = Some("unchanged");
+        }
+    }
+    let action = if let Some(a) = action {
+        a
+    } else {
+        let tls_dir = leaf
+            .cert_path()
+            .parent()
+            .expect("certificate has a directory");
+        let owner = owner(&ws.state_dir())?;
+        let applied = async {
+            harbor.prepare(tls_dir, &owner, opts.pull).await?;
+            harbor.up(opts.pull, true).await
+        }
+        .await;
+        if let Err(e) = applied {
+            // Force a fresh `prepare` next time.
+            let _ = std::fs::remove_file(layout.compose_file());
+            return Err(e.into());
+        }
+        if prepared {
+            "recreated (configuration changed)"
+        } else {
+            "created"
+        }
+    };
+
+    let probe = ProbeOptions {
+        timeout: opts.probe_timeout.max(HARBOR_MIN_PROBE_TIMEOUT),
+        ..ProbeOptions::default()
+    };
+    kiti_registry::probe(&url, ca_pem, &creds, &probe).await?;
+    harbor.wait_ready(probe.timeout).await?;
+
+    Ok(RegistryReport {
+        backend: "harbor".into(),
+        url,
+        username: creds.username,
+        password_file: password_file(generated, pw_file, reg.password.is_none()),
+        container: Some(harbor.project().to_owned()),
+        action: Some(action.into()),
     })
 }
 
@@ -227,18 +386,28 @@ pub struct DeinitReport {
     pub purged: Option<PathBuf>,
 }
 
-/// Stop and remove every container this workspace started; with `purge`,
-/// also delete the workspace state directory (PKI, registry data, state).
+/// Stop and remove every container this workspace started (including the
+/// Harbor Compose project); with `purge`, also delete the workspace state
+/// directory (PKI, registry data, state).
 pub async fn deinit(loaded: &LoadedKit, purge: bool) -> Result<DeinitReport, Day0Error> {
     let ws = Workspace::new(&loaded.base_dir);
     let mut report = DeinitReport::default();
     let runtime = Runtime::connect(runtime_pref(&loaded.kit)).await?;
+    let harbor = harbor_for(&ws);
+    let harbor_present = harbor.layout().root().exists();
+    if harbor_present {
+        report.removed_containers.extend(harbor.down().await?);
+    }
     for c in runtime.list_managed(&ws.id()).await? {
         runtime.stop(&c.name, Duration::from_secs(10)).await?;
         runtime.remove(&c.name, true).await?;
         report.removed_containers.push(c.name);
     }
     if purge {
+        if harbor_present {
+            // Harbor's files belong to other uids; remove them from a container.
+            harbor.purge().await?;
+        }
         let dir = ws.state_dir();
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => report.purged = Some(dir),
@@ -297,11 +466,13 @@ fn owner(_dir: &Path) -> Result<String, Day0Error> {
     Ok("0:0".into())
 }
 
-fn write_if_changed(path: &Path, data: &[u8], mode: u32) -> Result<(), Day0Error> {
+/// Write `data` unless `path` already holds exactly it; true if written.
+fn write_if_changed(path: &Path, data: &[u8], mode: u32) -> Result<bool, Day0Error> {
     if std::fs::read(path).is_ok_and(|old| old == data) {
-        return Ok(());
+        return Ok(false);
     }
-    write_atomic(path, data, mode).map_err(io(path))
+    write_atomic(path, data, mode).map_err(io(path))?;
+    Ok(true)
 }
 
 /// True if `path` already holds a line for `creds` that verifies, so the

@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Workflows (`kind: Workflow`): `kiti workflow run|validate`, `kiti plugin list|show`.
+  Steps depend on what they `need` and on the outputs they reference; independent steps
+  run concurrently; typed templating of inputs; `if` conditions; retries with backoff for
+  retryable errors; timeouts; fail-fast; Ctrl-C cancellation; `--dry-run` plan.
+  Results are recorded per step (`.kiti/run/workflows/<name>.json`, 0600) and reused when
+  plugin and rendered input are unchanged, so failed runs resume; `confidential` steps
+  are never recorded. One run per workflow and workspace (file lock).
+- `kiti-plugin`: typed plugin contract with JSON Schema inputs/outputs, registry, mock.
+- `kiti-plugins`: `core.echo`, `core.assert`, `core.exec`, `core.download`,
+  `core.extract`, `day0.init`, `executor.run`.
+- Workflow JSON Schema; `day0` and `tool-install` workflows in `data/workflows`.
 - `kiti init` / `kiti deinit [--purge]`: Day-0 host lifecycle. Creates the workspace state
   (`.kiti/`, mode 0700), a root CA and registry certificate, and runs a local zot registry
   (pinned by digest, read-only rootfs, no capabilities, TLS, htpasswd auth) verified end to end.
@@ -22,6 +33,10 @@ All notable changes to this project are documented here. The format follows
 - `kiti-artifact`: digest-verified downloads with retries and redacted URLs,
   content-addressed cache, archive extraction hardened against traversal and bombs.
 - `kiti-container`: Docker/Podman runtime with secure defaults, idempotent `ensure_running`.
+- Registry `backend: harbor`: `kiti init` runs Harbor v2.16.0 as a Docker Compose project
+  (images pinned by digest, only HTTPS published on the host address, kiti certificate and
+  generated secrets), verified end to end and idempotent; `kiti deinit [--purge]` removes it,
+  including files owned by Harbor's uids. New finding `registry.harbor-user`.
 - `kiti-registry`, `kiti-day0`; `kiti-core::fs` (atomic writes with mode), `kiti-core::net`.
 - Executor JSON Schema and the `node-time-sync` sample spec.
 

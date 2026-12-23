@@ -114,6 +114,31 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Evaluate an expression and return its value as JSON, keeping its
+    /// type (numbers stay numbers, lists stay lists). Undefined is an error.
+    pub fn eval_value<S: Serialize>(
+        &self,
+        name: &str,
+        expr: &str,
+        ctx: S,
+    ) -> Result<serde_json::Value, TemplateError> {
+        let v = self
+            .env
+            .compile_expression(expr)
+            .and_then(|e| e.eval(Value::from(minijinja::value::Serde(&ctx))))
+            .map_err(|e| to_error(name, expr, &e))?;
+        if v.is_undefined() {
+            let e = minijinja::Error::new(ErrorKind::UndefinedError, "expression is undefined");
+            return Err(to_error(name, expr, &e));
+        }
+        serde_json::to_value(&v).map_err(|e| {
+            let e = minijinja::Error::new(ErrorKind::BadSerialization, e.to_string());
+            to_error(name, expr, &e)
+        })
+    }
+}
+
 fn to_error(name: &str, source: &str, e: &minijinja::Error) -> TemplateError {
     let span = e
         .range()
@@ -238,6 +263,20 @@ mod tests {
         assert!(err.message.contains("undefined"), "{}", err.message);
         let span = err.span.unwrap();
         assert!(span.offset() >= 5, "span should be on line 2: {span:?}");
+    }
+
+    #[test]
+    fn typed_values() {
+        let e = Engine::new();
+        assert_eq!(
+            e.eval_value("v", "n + 1", ctx()).unwrap(),
+            serde_json::json!(4)
+        );
+        assert_eq!(
+            e.eval_value("v", "[name, n]", ctx()).unwrap(),
+            serde_json::json!(["kiti", 3])
+        );
+        assert!(e.eval_value("v", "nope", ctx()).is_err());
     }
 
     #[test]

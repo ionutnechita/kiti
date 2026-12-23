@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Turning a kit's nodes into connected executor targets.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use kiti_api::v1alpha1::Node;
+use kiti_config::LoadedKit;
+use kiti_core::SecretError;
+use kiti_exec::{ExecError, Local, Transport};
+use kiti_executor::{Inventory, Target};
+use kiti_ssh::{Auth, HostKeyPolicy, SshConfig, SshTransport};
+
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+pub enum InventoryError {
+    #[error("node `{0}` has no `ssh` settings")]
+    #[diagnostic(code(kiti::inventory::no_ssh))]
+    NoSsh(String),
+    #[error("node `{node}`: credentials")]
+    #[diagnostic(code(kiti::inventory::secret))]
+    Secret {
+        node: String,
+        #[source]
+        #[diagnostic_source]
+        source: SecretError,
+    },
+    #[error("cannot locate ~/.ssh/known_hosts: HOME is not set")]
+    #[diagnostic(code(kiti::inventory::known_hosts))]
+    NoKnownHosts,
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Connect(#[from] ExecError),
+}
+
+/// How unknown host keys are treated for nodes without a pinned `hostKey`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnknownHosts {
+    /// Reject hosts missing from `known_hosts`.
+    #[default]
+    Reject,
+    /// Record new hosts in `known_hosts` (changed keys are still rejected).
+    AcceptNew,
+}
+
+/// SSH settings for `node`.
+pub fn ssh_config(
+    node: &Node,
+    base: &Path,
+    unknown: UnknownHosts,
+) -> Result<SshConfig, InventoryError> {
+    let ssh = node
+        .ssh
+        .as_ref()
+        .ok_or_else(|| InventoryError::NoSsh(node.name.clone()))?;
+    let secret = |source| InventoryError::Secret {
+        node: node.name.clone(),
+        source,
+    };
+    let auth = match (&ssh.key, &ssh.password) {
+        (Some(k), _) => Auth::Key {
+            private_key: k.resolve(base).map_err(secret)?,
+            passphrase: None,
+        },
+        (None, Some(p)) => Auth::Password(p.resolve(base).map_err(secret)?),
+        (None, None) => Auth::Agent,
+    };
+    let policy = match (&ssh.host_key, unknown) {
+        (Some(pin), _) => HostKeyPolicy::Pinned(pin.clone()),
+        (None, u) => {
+            let path = kiti_ssh::default_known_hosts_path().ok_or(InventoryError::NoKnownHosts)?;
+            match u {
+                UnknownHosts::AcceptNew => HostKeyPolicy::AcceptNew { path },
+                UnknownHosts::Reject => HostKeyPolicy::KnownHosts { path },
+            }
+        }
+    };
+    Ok(SshConfig::new(
+        node.name.clone(),
+        node.address.to_string(),
+        ssh.user.clone(),
+        auth,
+        policy,
+    )
+    .port(ssh.port))
+}
+
+/// The Day-0 host plus every node of the kit, connected in parallel.
+///
+/// With `placeholders`, nodes get local stand-in transports and nothing is
+/// connected (for dry runs, where nothing executes).
+pub async fn connect(
+    loaded: &LoadedKit,
+    unknown: UnknownHosts,
+    placeholders: bool,
+) -> Result<Inventory, InventoryError> {
+    let nodes = &loaded.kit.spec.nodes;
+    let mut inventory = Inventory {
+        day0: Some(Target::day0(Arc::new(Local::default()))),
+        nodes: Vec::new(),
+    };
+    if placeholders {
+        inventory.nodes = nodes
+            .iter()
+            .map(|n| Target::node(n.clone(), Arc::new(Local::new(n.name.clone()))))
+            .collect();
+        return Ok(inventory);
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let cfg = ssh_config(n, &loaded.base_dir, unknown)?;
+        set.spawn(async move { (i, SshTransport::connect(cfg).await) });
+    }
+    let mut connected: Vec<(usize, Arc<dyn Transport>)> = Vec::with_capacity(nodes.len());
+    while let Some(joined) = set.join_next().await {
+        let (i, t) = match joined {
+            Ok(r) => r,
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
+        };
+        connected.push((i, Arc::new(t?)));
+    }
+    connected.sort_by_key(|(i, _)| *i);
+    inventory.nodes = connected
+        .into_iter()
+        .map(|(i, t)| Target::node(nodes[i].clone(), t))
+        .collect();
+    Ok(inventory)
+}

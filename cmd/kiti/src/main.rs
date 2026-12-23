@@ -6,6 +6,8 @@ mod cli;
 mod day0;
 mod exec;
 mod kit;
+mod plugin;
+mod workflow;
 
 use std::process::ExitCode;
 
@@ -38,6 +40,8 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
         Command::Init(kit) => block_on(day0::init(kit, cli.output)),
         Command::Deinit { kit, purge } => block_on(day0::deinit(kit, *purge, cli.output)),
         Command::Exec(cli::ExecCommand::Run(args)) => block_on(exec::run(args, cli.output)),
+        Command::Workflow(cmd) => workflow::run(cmd, cli.output),
+        Command::Plugin(cmd) => plugin::run(cmd, cli.output),
         Command::Completion { shell } => {
             let mut cmd = <Cli as clap::CommandFactory>::command();
             clap_complete::generate(*shell, &mut cmd, "kiti", &mut std::io::stdout());

@@ -89,6 +89,44 @@ redacted by `kiti kit render`.
 
 All providers accept `version` and `network.{podCidr,serviceCidr}`.
 
+## Registry
+
+`spec.registry.backend` picks the registry every image is mirrored into; `kiti init`
+starts a local one on the Day-0 host and verifies it end to end (TLS against the kiti CA,
+anonymous `/v2/` refused, the configured login accepted).
+
+| `backend` | Runs as | Notes |
+|---|---|---|
+| `zot` (default) | one container (Docker or Podman) | pinned by digest, read-only rootfs, no capabilities, htpasswd auth |
+| `harbor` | Docker Compose project `kiti-harbor-<workspace-id>` | needs Docker and Compose ≥ 2.24; Podman is refused |
+| `external` | — | `url` required; `caFile` for a private CA |
+
+Both local backends serve HTTPS with the kiti registry certificate on `host.address:port`
+(`port`, default 9000). The password comes from `password` (a secret reference) or is
+generated into `.kiti/secrets/registry-password` (0600).
+
+**Harbor** (v2.16.0). kiti writes `.kiti/registry/harbor/harbor.yml` (0600) itself:
+`hostname` is the host address (`localhost` for a loopback address, which Harbor refuses),
+the admin is always `admin` (`username` must be `admin`), and the internal database password
+is generated into `.kiti/secrets/harbor-db-password`. Harbor's pinned `prepare` image renders
+the Compose project with only the files it needs mounted (no host root, no privileged mode,
+no network), and kiti adds `compose.override.yml`, which
+
+- pins every Harbor image by digest,
+- names the containers `kiti-harbor-<workspace-id>-<service>`, so several workspaces coexist,
+- publishes **only HTTPS**, on `host.address:port`. Harbor's mandatory HTTP listener only
+  redirects to HTTPS and stays inside the Compose network; no HTTP port is opened on the host,
+- sends container logs to Docker's `local` driver (`docker logs`) instead of a fixed syslog
+  port on the host.
+
+Data (database, blobs) lives in `.kiti/registry/harbor/data`, logs in `.../logs`. A re-run with
+the same configuration and a healthy project reports `unchanged`; a changed configuration or
+a reissued certificate re-runs `prepare` and recreates the containers. Harbor applies its
+admin password only on first start: to change `password` later, change it in Harbor too, or
+`kiti deinit --purge` and start over. `kiti deinit` runs `docker compose down` for the
+project; `--purge` also deletes Harbor's files, which its containers own as other users
+(postgres 999, Harbor 10000), from a short-lived helper container — no `sudo` needed.
+
 ## Validation codes
 
 `kiti kit validate` reports every finding at once; `--strict` makes warnings fatal;
@@ -105,6 +143,7 @@ All providers accept `version` and `network.{podCidr,serviceCidr}`.
 | `port` | error | ports must not be 0 |
 | `registry.url` | error | required for `external`, forbidden otherwise |
 | `registry.ca` | warning | `caFile` ignored for local registries |
+| `registry.harbor-user` | error | `username` must be `admin` for `harbor` |
 | `cluster.version` | error | `vMAJOR.MINOR.PATCH[+suffix]` |
 | `cluster.control-plane` | error | ≥1 control-plane node for node-based providers |
 | `cluster.quorum` | warning | even number of control planes |

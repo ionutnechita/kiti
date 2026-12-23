@@ -166,3 +166,23 @@ spec:
         assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
     }
 }
+
+#[test]
+fn harbor_admin_user_is_fixed() {
+    let d = tempfile::tempdir().unwrap();
+    let kit = |user: &str| {
+        let p = write(
+            d.path(),
+            "k.yaml",
+            &format!(
+                "{HEAD}metadata: {{name: h}}\nspec:\n  registry: {{backend: harbor, username: {user}}}\n  \
+                 cluster: {{provider: kind}}\n"
+            ),
+        );
+        Loader::new().load(&p).unwrap().kit
+    };
+    let codes =
+        |user: &str| -> Vec<_> { validate(&kit(user)).into_iter().map(|f| f.code).collect() };
+    assert!(codes("bob").contains(&"registry.harbor-user"));
+    assert!(!codes("admin").contains(&"registry.harbor-user"));
+}

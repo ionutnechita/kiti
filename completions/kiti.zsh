@@ -137,6 +137,178 @@ esac
     ;;
 esac
 ;;
+(workflow)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__workflow_commands" \
+"*::: :->workflow" \
+&& ret=0
+
+    case $state in
+    (workflow)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-workflow-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Kit the workflow runs for; its directory is the workspace. Without it, the current directory is the workspace]:KIT:_files' \
+'--kit=[Kit the workflow runs for; its directory is the workspace. Without it, the current directory is the workspace]:KIT:_files' \
+'*--var=[Workflow input, \`name=value\` (repeatable). Available as \`vars.name\`]:NAME=VALUE:_default' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--dry-run[Show the plan (order, parallel groups, reusable steps) and stop]' \
+'--fresh[Ignore results of earlier runs and run every step]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':file -- Workflow file:_files' \
+&& ret=0
+;;
+(validate)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':file -- Workflow file:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__workflow__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-workflow-help-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(validate)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(plugin)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__plugin_commands" \
+"*::: :->plugin" \
+&& ret=0
+
+    case $state in
+    (plugin)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-plugin-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':name -- Plugin name, e.g. `core.download`:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__plugin__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-plugin-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (kit)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
@@ -310,6 +482,54 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(workflow)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__workflow_commands" \
+"*::: :->workflow" \
+&& ret=0
+
+    case $state in
+    (workflow)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-workflow-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(validate)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(plugin)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__plugin_commands" \
+"*::: :->plugin" \
+&& ret=0
+
+    case $state in
+    (plugin)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-plugin-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (kit)
 _arguments "${_arguments_options[@]}" : \
 ":: :_kiti__subcmd__help__subcmd__kit_commands" \
@@ -365,6 +585,8 @@ _kiti_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
+'workflow:Run and inspect workflows' \
+'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
 'version:Print version information' \
 'completion:Generate shell completions' \
@@ -419,6 +641,8 @@ _kiti__subcmd__help_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
+'workflow:Run and inspect workflows' \
+'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
 'version:Print version information' \
 'completion:Generate shell completions' \
@@ -482,10 +706,46 @@ _kiti__subcmd__help__subcmd__kit__subcmd__validate_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help kit validate commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__help__subcmd__plugin_commands] )) ||
+_kiti__subcmd__help__subcmd__plugin_commands() {
+    local commands; commands=(
+'list:List plugins' \
+'show:Show a plugin'\''s input and output schema' \
+    )
+    _describe -t commands 'kiti help plugin commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__plugin__subcmd__list_commands] )) ||
+_kiti__subcmd__help__subcmd__plugin__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help plugin list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__plugin__subcmd__show_commands] )) ||
+_kiti__subcmd__help__subcmd__plugin__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help plugin show commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__help__subcmd__version_commands] )) ||
 _kiti__subcmd__help__subcmd__version_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help version commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__workflow_commands] )) ||
+_kiti__subcmd__help__subcmd__workflow_commands() {
+    local commands; commands=(
+'run:Run a workflow; completed steps with unchanged input are reused' \
+'validate:Check a workflow without running it' \
+    )
+    _describe -t commands 'kiti help workflow commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__workflow__subcmd__run_commands] )) ||
+_kiti__subcmd__help__subcmd__workflow__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help workflow run commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__workflow__subcmd__validate_commands] )) ||
+_kiti__subcmd__help__subcmd__workflow__subcmd__validate_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help workflow validate commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__init_commands] )) ||
 _kiti__subcmd__init_commands() {
@@ -547,10 +807,96 @@ _kiti__subcmd__kit__subcmd__validate_commands() {
     local commands; commands=()
     _describe -t commands 'kiti kit validate commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__plugin_commands] )) ||
+_kiti__subcmd__plugin_commands() {
+    local commands; commands=(
+'list:List plugins' \
+'show:Show a plugin'\''s input and output schema' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti plugin commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__plugin__subcmd__help_commands] )) ||
+_kiti__subcmd__plugin__subcmd__help_commands() {
+    local commands; commands=(
+'list:List plugins' \
+'show:Show a plugin'\''s input and output schema' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti plugin help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__plugin__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__plugin__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti plugin help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__plugin__subcmd__help__subcmd__list_commands] )) ||
+_kiti__subcmd__plugin__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti plugin help list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__plugin__subcmd__help__subcmd__show_commands] )) ||
+_kiti__subcmd__plugin__subcmd__help__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti plugin help show commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__plugin__subcmd__list_commands] )) ||
+_kiti__subcmd__plugin__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti plugin list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__plugin__subcmd__show_commands] )) ||
+_kiti__subcmd__plugin__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti plugin show commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__version_commands] )) ||
 _kiti__subcmd__version_commands() {
     local commands; commands=()
     _describe -t commands 'kiti version commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__workflow_commands] )) ||
+_kiti__subcmd__workflow_commands() {
+    local commands; commands=(
+'run:Run a workflow; completed steps with unchanged input are reused' \
+'validate:Check a workflow without running it' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti workflow commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__workflow__subcmd__help_commands] )) ||
+_kiti__subcmd__workflow__subcmd__help_commands() {
+    local commands; commands=(
+'run:Run a workflow; completed steps with unchanged input are reused' \
+'validate:Check a workflow without running it' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti workflow help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__workflow__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__workflow__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti workflow help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__workflow__subcmd__help__subcmd__run_commands] )) ||
+_kiti__subcmd__workflow__subcmd__help__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti workflow help run commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__workflow__subcmd__help__subcmd__validate_commands] )) ||
+_kiti__subcmd__workflow__subcmd__help__subcmd__validate_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti workflow help validate commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__workflow__subcmd__run_commands] )) ||
+_kiti__subcmd__workflow__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti workflow run commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__workflow__subcmd__validate_commands] )) ||
+_kiti__subcmd__workflow__subcmd__validate_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti workflow validate commands' commands "$@"
 }
 
 if [ "$funcstack[1]" = "_kiti" ]; then

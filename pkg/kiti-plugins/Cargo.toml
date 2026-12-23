@@ -1,0 +1,36 @@
+[package]
+name = "kiti-plugins"
+description = "Built-in workflow plugins for kiti."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+kiti-api.workspace = true
+kiti-artifact.workspace = true
+kiti-config.workspace = true
+kiti-core.workspace = true
+kiti-day0.workspace = true
+kiti-exec.workspace = true
+kiti-executor.workspace = true
+kiti-plugin.workspace = true
+kiti-ssh.workspace = true
+kiti-template.workspace = true
+miette.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+kiti-workflow.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

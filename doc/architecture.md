@@ -36,8 +36,9 @@ pkg/
   kiti-api               versioned models + JSON Schema
   kiti-template          strict minijinja for kiti's own files
   kiti-config            kit loading, layering, validation
-  kiti-workflow          DAG engine: typed slots, concurrency, timeouts, retries, resume
-  kiti-plugin            Plugin trait, registry, external-plugin protocol
+  kiti-workflow          DAG engine: data-inferred dependencies, concurrency, timeouts, retries, resume
+  kiti-plugin            Plugin contract (typed, schema-described), registry, mocks; later external protocol
+  kiti-plugins           built-in plugins: core.*, day0.*, executor.*
   kiti-exec              local processes (argv only, captured output)
   kiti-ssh               SSH session pool, known_hosts, SFTP, escaped sudo
   kiti-executor          declarative multi-node command specs (role selectors)

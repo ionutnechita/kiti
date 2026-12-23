@@ -19,15 +19,16 @@ kiti-api.workspace = true
 kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
-kiti-exec.workspace = true
 kiti-executor.workspace = true
-kiti-ssh.workspace = true
+kiti-plugin.workspace = true
+kiti-plugins.workspace = true
+kiti-workflow.workspace = true
 kiti-template.workspace = true
 miette = { workspace = true, features = ["fancy"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

@@ -9,6 +9,7 @@ mod node;
 mod os;
 mod registry;
 mod services;
+mod workflow;
 
 use std::collections::BTreeMap;
 
@@ -23,6 +24,7 @@ pub use node::*;
 pub use os::*;
 pub use registry::*;
 pub use services::*;
+pub use workflow::*;
 
 /// The `apiVersion` of every document in this module.
 pub const API_VERSION: &str = "kiti.dev/v1alpha1";

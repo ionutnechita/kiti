@@ -24,10 +24,49 @@ pub enum RegistryError {
     #[diagnostic(code(kiti::registry::ca))]
     Ca(#[source] reqwest::Error),
 
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Exec(#[from] kiti_exec::ExecError),
+
+    #[error("Harbor needs Docker, but the container runtime is {found}")]
+    #[diagnostic(
+        code(kiti::registry::harbor_runtime),
+        help(
+            "install Docker and set `spec.host.containerRuntime` to `docker` or `auto`, or use `backend: zot`, which also runs on Podman"
+        )
+    )]
+    HarborRuntime { found: String },
+
+    #[error("Harbor needs Docker Compose v2.24 or newer{}", found.as_ref().map(|v| format!(" (found {v})")).unwrap_or_default())]
+    #[diagnostic(
+        code(kiti::registry::compose),
+        help("install the Docker Compose plugin; `docker compose version` must work")
+    )]
+    Compose { found: Option<String> },
+
+    #[error("Harbor project {project} is not ready after {waited:?}; waiting for: {pending}")]
+    #[diagnostic(
+        code(kiti::registry::harbor_not_ready),
+        help(
+            "inspect the services with `docker compose -p {project} ps` and `docker compose -p {project} logs`"
+        )
+    )]
+    HarborNotReady {
+        project: String,
+        waited: std::time::Duration,
+        pending: String,
+    },
+
+    #[error("path `{}` {reason}", path.display())]
+    #[diagnostic(code(kiti::registry::path), help("move the workspace to a plain path"))]
+    Path { path: PathBuf, reason: &'static str },
+
     #[error("registry at {url} is not ready after {waited:?}: {last}")]
     #[diagnostic(
         code(kiti::registry::not_ready),
-        help("check the registry container logs (`docker logs <name>`) and that the port is free")
+        help(
+            "check the registry container logs (`docker logs <name>`) and that the port is free; a Harbor admin password changed after the first `kiti init` is not applied (see doc/configuration.md)"
+        )
     )]
     NotReady {
         url: String,

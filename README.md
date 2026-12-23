@@ -10,9 +10,10 @@ providers (KIND, RKE2, kubeadm, Cluster API + Metal3), native Helm, and safety
 by default (strict SSH host keys, verified downloads, secrets never written to
 disk or logs).
 
-> **Status: early development (phase 2).** Kits load and validate; `kiti init`
-> brings up the Day-0 host (PKI + local TLS registry); `kiti exec run` runs
-> declarative command specs over SSH. Cluster deployment comes next. See
+> **Status: early development (phase 3).** Kits load and validate; `kiti init`
+> brings up the Day-0 host (PKI + local TLS registry, zot or Harbor);
+> `kiti exec run` runs declarative command specs over SSH; `kiti workflow run`
+> runs resumable plugin graphs. Cluster deployment comes next. See
 > [doc/architecture.md](doc/architecture.md) and [doc/roadmap.md](doc/roadmap.md).
 
 ## Quick start
@@ -31,6 +32,10 @@ cargo build --release
 # Run an executor spec on the kit's nodes (SSH, strict host keys)
 ./target/release/kiti exec run data/executor/node-time-sync.yaml -k kit.yaml \
     --var ntp=pool.ntp.org --dry-run
+
+# Workflows: plugin graphs, parallel where possible, resumable
+./target/release/kiti plugin list
+./target/release/kiti workflow run data/workflows/day0.yaml -k kit.yaml --dry-run
 ```
 
 A minimal kit:
@@ -64,8 +69,11 @@ pkg/             library crates
   kiti-container/  Docker/Podman runtime with locked-down defaults
   kiti-registry/   local zot registry: config, credentials, probe
   kiti-day0/       Day-0 host lifecycle (init/deinit)
+  kiti-plugin/     plugin contract, registry, mock plugin
+  kiti-workflow/   workflow engine: graph, scheduling, retries, state, plan
+  kiti-plugins/    built-in plugins (core.*, day0.*, executor.*)
 internal/        private helpers (as needed)
-data/            shipped content: kits, executor specs, schemas
+data/            shipped content: kits, executor specs, workflows, schemas
 doc/             design and user documentation
 tests/           cross-crate acceptance tests (later)
 tools/xtask/     maintenance tasks: `cargo xtask schema [--check]`

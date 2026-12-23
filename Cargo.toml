@@ -23,6 +23,10 @@ kiti-container = { path = "pkg/kiti-container", version = "0.1.0" }
 kiti-registry = { path = "pkg/kiti-registry", version = "0.1.0" }
 kiti-day0 = { path = "pkg/kiti-day0", version = "0.1.0" }
 kiti-executor = { path = "pkg/kiti-executor", version = "0.1.0" }
+kiti-artifact = { path = "pkg/kiti-artifact", version = "0.1.0" }
+kiti-plugin = { path = "pkg/kiti-plugin", version = "0.1.0" }
+kiti-plugins = { path = "pkg/kiti-plugins", version = "0.1.0" }
+kiti-workflow = { path = "pkg/kiti-workflow", version = "0.1.0" }
 
 # external
 async-trait = "0.1"
@@ -41,6 +45,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = "1.16"
 tar = "0.4"
 time = "0.3"
+tokio-util = "0.7"
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "fs", "net", "sync"] }
 x509-parser = "0.18"
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }

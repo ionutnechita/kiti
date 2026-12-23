@@ -50,6 +50,14 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Exec(ExecCommand),
 
+    /// Run and inspect workflows.
+    #[command(subcommand)]
+    Workflow(WorkflowCommand),
+
+    /// Inspect the available workflow plugins.
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+
     /// Work with kit files.
     #[command(subcommand)]
     Kit(KitCommand),
@@ -109,6 +117,53 @@ pub(crate) struct ExecRun {
     /// (a changed key is still rejected).
     #[arg(long)]
     pub accept_new_host_keys: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum WorkflowCommand {
+    /// Run a workflow; completed steps with unchanged input are reused.
+    Run(WorkflowRun),
+
+    /// Check a workflow without running it.
+    Validate {
+        /// Workflow file.
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct WorkflowRun {
+    /// Workflow file.
+    pub file: PathBuf,
+
+    /// Kit the workflow runs for; its directory is the workspace.
+    /// Without it, the current directory is the workspace.
+    #[arg(short = 'k', long = "kit")]
+    pub kit: Option<PathBuf>,
+
+    /// Workflow input, `name=value` (repeatable). Available as `vars.name`.
+    #[arg(long = "var", value_name = "NAME=VALUE", value_parser = parse_var)]
+    pub vars: Vec<(String, String)>,
+
+    /// Show the plan (order, parallel groups, reusable steps) and stop.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Ignore results of earlier runs and run every step.
+    #[arg(long)]
+    pub fresh: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PluginCommand {
+    /// List plugins.
+    List,
+
+    /// Show a plugin's input and output schema.
+    Show {
+        /// Plugin name, e.g. `core.download`.
+        name: String,
+    },
 }
 
 fn parse_var(s: &str) -> Result<(String, String), String> {

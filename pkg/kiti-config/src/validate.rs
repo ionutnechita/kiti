@@ -124,6 +124,13 @@ impl Validator {
                 "ignored: kiti issues the CA for local registries",
             );
         }
+        if r.backend == RegistryBackend::Harbor && r.username != "admin" {
+            self.error(
+                "registry.harbor-user",
+                "spec.registry.username",
+                "Harbor's administrator is always `admin`",
+            );
+        }
         self.secret("spec.registry.password", r.password.as_ref());
     }
 

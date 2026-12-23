@@ -1,0 +1,30 @@
+apiVersion: kiti.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: day0
+  description: Prepare the Day-0 host and bring the nodes' clocks in line.
+spec:
+  inputs:
+    ntp:
+      description: Comma-separated NTP servers for the nodes.
+      default: pool.ntp.org
+  steps:
+    # Workspace, PKI and the local registry; verified end to end.
+    - id: host
+      uses: day0.init
+
+    # Runs in parallel with `host`: it does not use its outputs.
+    - id: time_sync
+      uses: executor.run
+      retries: 2
+      with:
+        spec: ../executor/node-time-sync.yaml
+        vars:
+          ntp: "{{ vars.ntp }}"
+
+    - id: summary
+      uses: core.echo
+      needs: [time_sync]
+      with:
+        registry: "{{ steps.host.outputs.registry.url }}"
+        caCertificate: "{{ steps.host.outputs.caCertificate }}"

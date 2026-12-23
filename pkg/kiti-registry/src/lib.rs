@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Registries.
 //!
-//! Today: the local [zot](https://zotregistry.dev) registry kiti runs on the
-//! Day-0 host — credentials, configuration, container spec and readiness
-//! probe. Later: Harbor and external backends, image mirroring, OCI artifacts.
+//! The local registries kiti runs on the Day-0 host — [zot](https://zotregistry.dev)
+//! (one container) and [Harbor](https://goharbor.io) (a Docker Compose
+//! project) — with their credentials, configuration and the readiness probe.
+//! Later: image mirroring, OCI artifacts.
 
 mod credentials;
 mod error;
+mod harbor;
 mod probe;
 mod zot;
 
 pub use credentials::{Credentials, htpasswd_line, load_or_generate_password};
 pub use error::RegistryError;
+pub use harbor::{
+    HARBOR_ADMIN_USER, HARBOR_HTTPS_PORT, HARBOR_PREPARE_IMAGE, HARBOR_VERSION, Harbor,
+    HarborContainer, HarborLayout, HarborSettings, harbor_compose_override, harbor_config,
+    harbor_hostname,
+};
 pub use probe::{ProbeOptions, probe};
 pub use zot::{ZOT_IMAGE, ZOT_PORT, ZotLayout, zot_config, zot_container};

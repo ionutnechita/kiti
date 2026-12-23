@@ -1,6 +1,6 @@
 [package]
 name = "kiti-registry"
-description = "Registries for kiti: the local zot registry, credentials and probes."
+description = "Registries for kiti: the local zot and Harbor registries, credentials and probes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,11 +13,13 @@ base64.workspace = true
 bcrypt.workspace = true
 kiti-container.workspace = true
 kiti-core.workspace = true
+kiti-exec.workspace = true
 miette.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 secrecy.workspace = true
 serde_json.workspace = true
+serde_norway.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Workflow",
+  "type": "object",
+  "properties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/WorkflowKind"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/WorkflowSpec"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "$defs": {
+    "Metadata": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "description": "DNS-1123 label identifying the kit (and, by default, the cluster).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "WorkflowInput": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "Value used when not given; inputs without a default are required."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "WorkflowKind": {
+      "description": "`kind` of a [`Workflow`] document.",
+      "type": "string",
+      "enum": [
+        "Workflow"
+      ]
+    },
+    "WorkflowSpec": {
+      "type": "object",
+      "properties": {
+        "concurrency": {
+          "description": "Maximum steps running at the same time.",
+          "type": "integer",
+          "format": "uint",
+          "default": 4,
+          "minimum": 0
+        },
+        "inputs": {
+          "description": "Parameters, available to templates as `vars.<name>`; overridden\nwith `--var name=value`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/WorkflowInput"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkflowStep"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "steps"
+      ]
+    },
+    "WorkflowStep": {
+      "type": "object",
+      "properties": {
+        "confidential": {
+          "description": "Outputs are never written to the state file (and the step therefore\nalways runs again).",
+          "type": "boolean",
+          "default": false
+        },
+        "id": {
+          "description": "Identifier: lowercase letters, digits and `_`, starting with a\nletter (it is used in expressions as `steps.<id>`).",
+          "type": "string"
+        },
+        "if": {
+          "description": "Expression; the step is skipped when false.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needs": {
+          "description": "Explicit dependencies, in addition to those inferred from references.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "retries": {
+          "description": "Extra attempts after a retryable failure.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "timeout": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uses": {
+          "description": "Plugin name, e.g. `core.download`.",
+          "type": "string"
+        },
+        "with": {
+          "description": "Plugin input. Strings are templates; a string that is a single\n`{{ expression }}` keeps the expression's type (number, list, …)."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "uses"
+      ]
+    }
+  }
+}

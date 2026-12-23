@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The workflows shipped in `data/workflows`, run end to end: with the real
+//! plugins where they only touch the workspace, with mocks where they would
+//! touch hosts or containers.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kiti_core::Workspace;
+use kiti_plugin::mock::Mock;
+use kiti_workflow::{RunOptions, StepStatus};
+use serde_json::json;
+
+fn data(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data")
+        .join(rel)
+}
+
+#[test]
+fn every_shipped_workflow_is_valid() {
+    let registry = kiti_plugins::builtin();
+    let mut n = 0;
+    for entry in std::fs::read_dir(data("workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "yaml") {
+            kiti_workflow::load(&path, &registry)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            n += 1;
+        }
+    }
+    assert!(n >= 2);
+}
+
+fn kit(dir: &Path) -> Arc<kiti_config::LoadedKit> {
+    let file = dir.join("kit.yaml");
+    std::fs::write(
+        &file,
+        "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: wf-test}\nspec:\n  \
+         cluster: {provider: kind}\n",
+    )
+    .unwrap();
+    Arc::new(kiti_config::Loader::new().load(&file).unwrap())
+}
+
+#[tokio::test]
+async fn day0_workflow_against_mocks() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut registry = kiti_plugins::builtin();
+    let init = Mock::new("day0.init").output(json!({
+        "registry": {"url": "https://10.0.0.1:9000"},
+        "caCertificate": "/ws/.kiti/pki/ca.crt",
+    }));
+    let exec = Mock::new("executor.run")
+        .fail_first(1)
+        .output(json!({"steps": []}));
+    registry.replace(Arc::new(init.clone()));
+    registry.replace(Arc::new(exec.clone()));
+
+    let lw = kiti_workflow::load(&data("workflows/day0.yaml"), &registry).unwrap();
+    let mut opts = RunOptions::new(Workspace::new(ws.path()));
+    opts.kit = Some(kit(ws.path()));
+    opts.retry_backoff = std::time::Duration::from_millis(1);
+    opts.vars = BTreeMap::from([("ntp".into(), "a.example,b.example".into())]);
+    let report = kiti_workflow::run(&lw, &registry, &opts).await.unwrap();
+    assert!(report.success(), "{report}");
+    assert_eq!(exec.calls().len(), 2, "retried once");
+    assert_eq!(
+        exec.calls()[1],
+        json!({"spec": "../executor/node-time-sync.yaml", "vars": {"ntp": "a.example,b.example"}})
+    );
+    let summary = report.steps.iter().find(|s| s.id == "summary").unwrap();
+    assert_eq!(
+        summary.outputs,
+        Some(json!({"registry": "https://10.0.0.1:9000", "caCertificate": "/ws/.kiti/pki/ca.crt"}))
+    );
+}
+
+#[tokio::test]
+async fn tool_install_workflow_with_real_plugins() {
+    let ws = tempfile::tempdir().unwrap();
+    // Build an archive holding `tool-1.0/bin/tool`.
+    let src = tempfile::tempdir().unwrap();
+    let bin = src.path().join("tool-1.0/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("tool"), "#!/bin/sh\necho tool 1.0\n").unwrap();
+    std::fs::set_permissions(
+        bin.join("tool"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let archive = src.path().join("tool.tar.gz");
+    let ok = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(src.path())
+        .arg("tool-1.0")
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let digest = kiti_artifact::Digest::compute(
+        kiti_artifact::Algorithm::Sha256,
+        &std::fs::read(&archive).unwrap(),
+    );
+
+    let registry = kiti_plugins::builtin();
+    let lw = kiti_workflow::load(&data("workflows/tool-install.yaml"), &registry).unwrap();
+    let mut opts = RunOptions::new(Workspace::new(ws.path()));
+    opts.vars = BTreeMap::from([
+        ("url".into(), format!("file://{}", archive.display())),
+        ("digest".into(), digest.to_string()),
+        ("binary".into(), "tool-1.0/bin/tool".into()),
+    ]);
+    let report = kiti_workflow::run(&lw, &registry, &opts).await.unwrap();
+    assert!(report.success(), "{report}");
+    let check = report.steps.iter().find(|s| s.id == "check").unwrap();
+    assert_eq!(check.outputs.as_ref().unwrap()["stdout"], "tool 1.0\n");
+    assert!(ws.path().join("tools/tool-1.0/bin/tool").exists());
+
+    // Second run: everything reusable is reused; the assertion re-checks.
+    let report = kiti_workflow::run(&lw, &registry, &opts).await.unwrap();
+    let st: Vec<_> = report.steps.iter().map(|s| s.status.clone()).collect();
+    assert_eq!(
+        st,
+        [
+            StepStatus::Reused,
+            StepStatus::Reused,
+            StepStatus::Reused,
+            StepStatus::Ok
+        ]
+    );
+
+    // A wrong digest fails the download and nothing after it runs.
+    opts.vars
+        .insert("digest".into(), format!("sha256:{}", "0".repeat(64)));
+    let report = kiti_workflow::run(&lw, &registry, &opts).await.unwrap();
+    assert!(
+        matches!(&report.steps[0].status, StepStatus::Failed(m) if m.contains("digest")),
+        "{report}"
+    );
+    assert_eq!(
+        report.steps[0].attempts, 1,
+        "a digest mismatch is not retried"
+    );
+    assert!(matches!(report.steps[1].status, StepStatus::NotRun(_)));
+}
+
+#[tokio::test]
+async fn plugins_reject_bad_input_before_running() {
+    let registry = kiti_plugins::builtin();
+    let exec = registry.get("core.exec").unwrap();
+    let e = exec
+        .validate(&json!({"argv": ["true"], "sudoo": true}))
+        .unwrap_err();
+    assert!(e.message.contains("sudoo"), "{}", e.message);
+    let assert = registry.get("core.assert").unwrap();
+    assert!(assert.validate(&json!({"that": "yes"})).is_err());
+    assert!(
+        registry
+            .get("day0.init")
+            .unwrap()
+            .validate(&serde_json::Value::Null)
+            .is_ok()
+    );
+}

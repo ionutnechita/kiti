@@ -3,7 +3,7 @@
 //!
 //! [`init`] prepares the host a kit is deployed from: workspace state
 //! directory, PKI (root CA and the registry certificate) and the local
-//! registry, verified end to end over TLS with authentication.
+//! registry (zot or Harbor), verified end to end over TLS with authentication.
 //! [`deinit`] removes what `init` started. Both are idempotent.
 
 mod error;

@@ -30,6 +30,7 @@ fn schema(check: bool) -> Result<(), String> {
     let schemas = [
         ("kit.v1alpha1.schema.json", kiti_api::kit_schema()),
         ("executor.v1alpha1.schema.json", kiti_api::executor_schema()),
+        ("workflow.v1alpha1.schema.json", kiti_api::workflow_schema()),
     ];
     for (file, schema) in schemas {
         let path = root().join("data/schemas").join(file);
