@@ -1,0 +1,60 @@
+[workspace]
+resolver = "3"
+members = ["cmd/kiti", "pkg/*", "tools/xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/ionutnechita/kiti"
+authors = ["kiti contributors"]
+
+[workspace.dependencies]
+# internal
+kiti-core = { path = "pkg/kiti-core", version = "0.1.0" }
+kiti-api = { path = "pkg/kiti-api", version = "0.1.0" }
+kiti-config = { path = "pkg/kiti-config", version = "0.1.0" }
+kiti-template = { path = "pkg/kiti-template", version = "0.1.0" }
+
+# external
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
+clap_complete = "4.6"
+humantime-serde = "1.1"
+miette = "7.6"
+minijinja = { version = "3.1", features = ["json", "serde"] }
+schemars = { version = "1.2", features = ["url2"] }
+secrecy = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_norway = "0.9"
+serde_path_to_error = "0.1"
+sha2 = "0.10"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = { version = "2.5", features = ["serde"] }
+
+# dev
+insta = { version = "1.49", features = ["yaml"] }
+rstest = "0.29"
+tempfile = "3.27"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

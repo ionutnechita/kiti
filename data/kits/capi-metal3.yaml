@@ -1,0 +1,50 @@
+# Bare-metal cluster with Cluster API + Metal3, RKE2 bootstrap.
+apiVersion: kiti.dev/v1alpha1
+kind: Kit
+imports:
+  - layers/common.yaml
+metadata:
+  name: edge-metal3
+spec:
+  host:
+    ntp: [pool.ntp.org]
+  nodes:
+    - name: bm-1
+      address: 172.22.0.11
+      mac: "52:54:00:aa:00:01"
+      roles: [control-plane]
+      bmc:
+        address: redfish://172.22.0.101/redfish/v1/Systems/1
+        username: admin
+        password: { env: KITI_BMC_PASSWORD }
+    - name: bm-2
+      address: 172.22.0.12
+      mac: "52:54:00:aa:00:02"
+      roles: [worker]
+      bmc:
+        address: redfish://172.22.0.102/redfish/v1/Systems/1
+        username: admin
+        password: { env: KITI_BMC_PASSWORD }
+  cluster:
+    provider: capi
+    version: v1.34.1
+    controlPlaneEndpoint: 172.22.0.200
+    infrastructure:
+      provider: metal3
+      image:
+        url: http://172.22.0.1:6180/images/ubuntu-24.04.raw
+        checksum: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      provisioning:
+        interface: eno2
+        address: 172.22.0.1
+        rangeStart: 172.22.0.50
+        rangeEnd: 172.22.0.99
+  extensions:
+    sriov:
+      policies:
+        - name: e810
+          resourceName: sriov_netdevice
+          numVfs: 8
+          nicSelector: { vendor: "8086", pfNames: [ens785f0] }
+      networks:
+        - { name: sriov-net, namespace: default, resourceName: sriov_netdevice }

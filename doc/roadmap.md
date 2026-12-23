@@ -1,0 +1,23 @@
+# Roadmap
+
+| Phase | Scope | Exit criterion |
+|---|---|---|
+| **1 — Skeleton** ✅ | workspace, CI, `kiti-core`, `kiti-api`, `kiti-template`, `kiti-config`; `kiti kit validate/render/schema` | sample kits load and validate |
+| **2 — Foundations** | `kiti-exec`, `kiti-ssh`, `kiti-pki`, `kiti-artifact`, `kiti-container`, `kiti-executor` | `kiti init` (PKI + local registry up); executor specs run locally and over SSH |
+| **3 — Engine** | `kiti-workflow`, `kiti-plugin`, state file, plan/dry-run | workflows in `data/workflows` run end-to-end against mocks |
+| **4 — KIND path** | `kiti-registry` (zot), `kiti-kube`, KIND provider, artifact mirror, service pipeline | `init → cluster build/deploy → service build/deploy/list` on KIND, offline |
+| **4b — Helm** (parallel) | `kiti-gotmpl` + sprig, chart loading, render; then install/upgrade/hooks/storage | reference charts render identically to `helm template` |
+| **5 — Real clusters** | RKE2 and kubeadm providers, `cluster join/remove` | multi-node clusters on VMs |
+| **6 — Bare metal** | Cluster API + Metal3 (RKE2 bootstrap), PXE OS provider, SR-IOV/GPU extensions | bare-metal install from empty machines |
+| **7 — Extensibility** | external plugin protocol, `doctor`, `status`, docs site | third-party plugin example |
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Templates for kiti files | minijinja (Jinja2 syntax), strict undefined |
+| Kit format | versioned (`kiti.dev/v1alpha1`), typed, unknown fields rejected |
+| Kubernetes providers | KIND, RKE2, kubeadm, Cluster API + Metal3 |
+| Helm | native Rust implementation, no `helm` binary |
+| Default registry | zot; Harbor and external registries optional |
+| Bare-metal bootstrap | Cluster API with the RKE2 bootstrap/control-plane provider |

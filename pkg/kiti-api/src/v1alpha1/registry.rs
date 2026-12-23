@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::path::PathBuf;
+
+use kiti_core::SecretRef;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+/// The registry every image and artifact is mirrored into, so cluster
+/// deployment works without internet access.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Registry {
+    #[serde(default)]
+    pub backend: RegistryBackend,
+    /// Listen port for a local registry (`zot`, `harbor`).
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// Registry URL; required for `external`, not allowed otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<Url>,
+    #[serde(default = "default_username")]
+    pub username: String,
+    /// Generated and stored in the workspace PKI dir when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<SecretRef>,
+    /// CA bundle for an `external` registry with a private CA.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<PathBuf>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            backend: RegistryBackend::default(),
+            port: default_port(),
+            url: None,
+            username: default_username(),
+            password: None,
+            ca_file: None,
+        }
+    }
+}
+
+fn default_port() -> u16 {
+    9000
+}
+
+fn default_username() -> String {
+    "admin".into()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RegistryBackend {
+    /// Local zot registry (OCI-native, single binary). Default.
+    #[default]
+    Zot,
+    /// Local Harbor.
+    Harbor,
+    /// An existing registry reachable at `url`.
+    External,
+}

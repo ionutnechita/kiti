@@ -1,0 +1,16 @@
+# Shared layer: registry and the baseline service set.
+apiVersion: kiti.dev/v1alpha1
+kind: Kit
+metadata:
+  name: common
+spec:
+  registry:
+    backend: zot
+    port: 9000
+    password: { env: KITI_REGISTRY_PASSWORD }
+  services:
+    selected:
+      - name: cert-manager
+      - name: metrics-server
+      - name: kube-prometheus-stack
+        timeout: 10m

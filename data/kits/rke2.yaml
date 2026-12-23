@@ -1,0 +1,30 @@
+# Three-node RKE2 cluster on pre-installed machines, over SSH.
+apiVersion: kiti.dev/v1alpha1
+kind: Kit
+imports:
+  - layers/common.yaml
+metadata:
+  name: edge-rke2
+spec:
+  host:
+    ntp: [pool.ntp.org]
+    proxy:
+      https: http://proxy.example.com:3128
+      noProxy: [.example.com]
+  nodes:
+{% for i in range(1, 4) %}
+    - name: edge-{{ i }}
+      address: 192.168.10.1{{ i }}
+      roles: [control-plane, etcd{% if i > 1 %}, worker{% endif %}]
+      ssh:
+        user: kiti
+        key: { file: "{{ env('HOME', '/root') }}/.ssh/id_ed25519" }
+{% endfor %}
+  cluster:
+    provider: rke2
+    version: v1.34.1+rke2r1
+    cni: calico
+  services:
+    selected:
+      - name: ingress-nginx
+      - name: node-feature-discovery

@@ -1,0 +1,25 @@
+# Local development cluster in containers.
+apiVersion: kiti.dev/v1alpha1
+kind: Kit
+imports:
+  - layers/common.yaml
+metadata:
+  name: dev-kind
+  description: Single-host KIND cluster for development and CI.
+spec:
+  cluster:
+    provider: kind
+    controlPlanes: 1
+    workers: 1
+    portMappings:
+      - { containerPort: 80, hostPort: 8080 }
+      - { containerPort: 443, hostPort: 8443 }
+  services:
+    selected:
+      - name: ingress-nginx
+      - name: kube-prometheus-stack
+        enabled: false   # too heavy for a laptop
+  extensions:
+    cpuManager:
+      policy: static
+      reservedCpus: "0"

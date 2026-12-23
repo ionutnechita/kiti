@@ -1,0 +1,1086 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kit",
+  "description": "A kit: the complete, declarative description of what kiti builds.",
+  "type": "object",
+  "properties": {
+    "apiVersion": {
+      "description": "Must be `kiti.dev/v1alpha1`.",
+      "type": "string"
+    },
+    "imports": {
+      "description": "Other kit files layered *below* this one, in order. Relative paths\nare resolved against this file's directory. Consumed by the loader.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "$ref": "#/$defs/Kind"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/KitSpec"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "$defs": {
+    "Bmc": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "BMC endpoint, e.g. `redfish://10.0.0.10/redfish/v1/Systems/1`.",
+          "type": "string"
+        },
+        "insecure": {
+          "description": "Skip TLS verification of the BMC. Only for lab hardware.",
+          "type": "boolean",
+          "default": false
+        },
+        "password": {
+          "$ref": "#/$defs/SecretRef"
+        },
+        "protocol": {
+          "$ref": "#/$defs/BmcProtocol",
+          "default": "redfish"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "username",
+        "password"
+      ]
+    },
+    "BmcProtocol": {
+      "type": "string",
+      "enum": [
+        "redfish",
+        "redfish-virtualmedia",
+        "ipmi"
+      ]
+    },
+    "CapiInfrastructure": {
+      "description": "CAPI infrastructure provider, selected by `provider`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "image": {
+              "description": "OS image written to the nodes.",
+              "$ref": "#/$defs/OsImage"
+            },
+            "provider": {
+              "type": "string",
+              "const": "metal3"
+            },
+            "provisioning": {
+              "$ref": "#/$defs/Metal3Provisioning"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "image",
+            "provisioning"
+          ]
+        }
+      ]
+    },
+    "Cluster": {
+      "description": "The Kubernetes cluster, selected by `provider`.",
+      "oneOf": [
+        {
+          "description": "Local cluster in containers. Development and CI.",
+          "type": "object",
+          "properties": {
+            "controlPlanes": {
+              "type": "integer",
+              "format": "uint8",
+              "default": 1,
+              "maximum": 255,
+              "minimum": 0
+            },
+            "network": {
+              "$ref": "#/$defs/ClusterNetwork",
+              "default": {
+                "podCidr": "10.42.0.0/16",
+                "serviceCidr": "10.43.0.0/16"
+              }
+            },
+            "portMappings": {
+              "description": "Ports published from the first control-plane container.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PortMapping"
+              }
+            },
+            "provider": {
+              "type": "string",
+              "const": "kind"
+            },
+            "version": {
+              "description": "Kubernetes version (`v1.34.1`); provider default when omitted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workers": {
+              "type": "integer",
+              "format": "uint8",
+              "default": 1,
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider"
+          ]
+        },
+        {
+          "description": "RKE2 on `spec.nodes`, installed over SSH.",
+          "type": "object",
+          "properties": {
+            "cni": {
+              "$ref": "#/$defs/Rke2Cni",
+              "default": "canal"
+            },
+            "config": {
+              "description": "Extra keys merged into every node's `/etc/rancher/rke2/config.yaml`.",
+              "type": "object",
+              "additionalProperties": true
+            },
+            "network": {
+              "$ref": "#/$defs/ClusterNetwork",
+              "default": {
+                "podCidr": "10.42.0.0/16",
+                "serviceCidr": "10.43.0.0/16"
+              }
+            },
+            "provider": {
+              "type": "string",
+              "const": "rke2"
+            },
+            "token": {
+              "description": "Join token. Generated and stored in the workspace when omitted.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SecretRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "version": {
+              "description": "RKE2 release (`v1.34.1+rke2r1`); provider default when omitted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider"
+          ]
+        },
+        {
+          "description": "Upstream kubeadm on `spec.nodes`, installed over SSH.",
+          "type": "object",
+          "properties": {
+            "controlPlaneEndpoint": {
+              "description": "Virtual IP / load-balancer address for the API server. Required\nwith more than one control-plane node.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "ip"
+            },
+            "network": {
+              "$ref": "#/$defs/ClusterNetwork",
+              "default": {
+                "podCidr": "10.42.0.0/16",
+                "serviceCidr": "10.43.0.0/16"
+              }
+            },
+            "provider": {
+              "type": "string",
+              "const": "kubeadm"
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider"
+          ]
+        },
+        {
+          "description": "Cluster API with a bare-metal infrastructure provider.",
+          "type": "object",
+          "properties": {
+            "controlPlaneEndpoint": {
+              "description": "API server virtual IP (kube-vip).",
+              "type": "string",
+              "format": "ip"
+            },
+            "infrastructure": {
+              "$ref": "#/$defs/CapiInfrastructure"
+            },
+            "network": {
+              "$ref": "#/$defs/ClusterNetwork",
+              "default": {
+                "podCidr": "10.42.0.0/16",
+                "serviceCidr": "10.43.0.0/16"
+              }
+            },
+            "provider": {
+              "type": "string",
+              "const": "capi"
+            },
+            "version": {
+              "description": "Kubernetes version of the workload cluster.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "controlPlaneEndpoint",
+            "infrastructure"
+          ]
+        }
+      ]
+    },
+    "ClusterNetwork": {
+      "description": "Pod and service networks.",
+      "type": "object",
+      "properties": {
+        "podCidr": {
+          "type": "string",
+          "default": "10.42.0.0/16"
+        },
+        "serviceCidr": {
+          "type": "string",
+          "default": "10.43.0.0/16"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ContainerRuntime": {
+      "description": "Container engine on the Day-0 host.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "docker",
+            "podman"
+          ]
+        },
+        {
+          "description": "Use whichever of Docker or Podman answers first.",
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
+    "CpuManager": {
+      "description": "Kubelet CPU manager.",
+      "type": "object",
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/CpuManagerPolicy",
+          "default": "static"
+        },
+        "reservedCpus": {
+          "description": "CPUs reserved for system daemons, e.g. `0-1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "CpuManagerPolicy": {
+      "type": "string",
+      "enum": [
+        "none",
+        "static"
+      ]
+    },
+    "Extensions": {
+      "description": "Optional node-level features. Each is typed; unknown keys are errors.",
+      "type": "object",
+      "properties": {
+        "cpuManager": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CpuManager"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sriov": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sriov"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Host": {
+      "description": "The Day-0 host.",
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "Address nodes use to reach this host. Detected from the default\nroute when omitted.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip"
+        },
+        "containerRuntime": {
+          "$ref": "#/$defs/ContainerRuntime",
+          "default": "auto"
+        },
+        "dns": {
+          "description": "DNS servers pushed to nodes.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
+        },
+        "ntp": {
+          "description": "NTP servers configured on nodes (chrony). Strongly recommended for\nmulti-node clusters.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Proxy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Kind": {
+      "description": "Document kinds known to this API version.",
+      "type": "string",
+      "enum": [
+        "Kit"
+      ]
+    },
+    "KitSpec": {
+      "type": "object",
+      "properties": {
+        "cluster": {
+          "$ref": "#/$defs/Cluster"
+        },
+        "extensions": {
+          "$ref": "#/$defs/Extensions",
+          "default": {}
+        },
+        "host": {
+          "description": "The Day-0 host kiti runs on.",
+          "$ref": "#/$defs/Host",
+          "default": {
+            "containerRuntime": "auto"
+          }
+        },
+        "nodes": {
+          "description": "Machines that become cluster nodes.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Node"
+          }
+        },
+        "os": {
+          "description": "Optional bare-metal OS provisioning.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Os"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "registry": {
+          "description": "Local (or external) registry that mirrors every image and artifact.",
+          "$ref": "#/$defs/Registry",
+          "default": {
+            "backend": "zot",
+            "port": 9000,
+            "username": "admin"
+          }
+        },
+        "services": {
+          "$ref": "#/$defs/Services",
+          "default": {}
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cluster"
+      ]
+    },
+    "Metadata": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "description": "DNS-1123 label identifying the kit (and, by default, the cluster).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "Metal3Provisioning": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "Address Ironic listens on.",
+          "type": "string",
+          "format": "ip"
+        },
+        "interface": {
+          "description": "Host interface on the provisioning network.",
+          "type": "string"
+        },
+        "rangeEnd": {
+          "type": "string",
+          "format": "ip"
+        },
+        "rangeStart": {
+          "type": "string",
+          "format": "ip"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "interface",
+        "address",
+        "rangeStart",
+        "rangeEnd"
+      ]
+    },
+    "NicSelector": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "description": "PCI device id of the physical function.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pfNames": {
+          "description": "Physical function interface names.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "vendor": {
+          "description": "PCI vendor id, e.g. `8086`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Node": {
+      "description": "A machine that becomes a cluster node.",
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "IPv4 or IPv6 address the Day-0 host reaches the node on.",
+          "type": "string",
+          "format": "ip"
+        },
+        "bmc": {
+          "description": "Baseboard management controller (Metal3).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bmc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labels": {
+          "description": "Kubernetes labels applied to the node.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "mac": {
+          "description": "MAC of the provisioning NIC (`aa:bb:cc:dd:ee:ff`). Required for OS\nprovisioning and for Metal3.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "DNS-1123 label; becomes the Kubernetes node name.",
+          "type": "string"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Role"
+          },
+          "uniqueItems": true
+        },
+        "ssh": {
+          "description": "How kiti reaches the node. Required for SSH-driven providers.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ssh"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "address",
+        "roles"
+      ]
+    },
+    "Os": {
+      "description": "Bare-metal OS provisioning, selected by `provider`.",
+      "oneOf": [
+        {
+          "description": "PXE provisioning with Edge Software Provisioner.",
+          "type": "object",
+          "properties": {
+            "distro": {
+              "description": "Distribution profile, e.g. `ubuntu-24.04`.",
+              "type": "string"
+            },
+            "network": {
+              "description": "DHCP/PXE network served from the Day-0 host.",
+              "$ref": "#/$defs/PxeNetwork"
+            },
+            "provider": {
+              "type": "string",
+              "const": "esp"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "distro",
+            "network"
+          ]
+        }
+      ]
+    },
+    "OsImage": {
+      "type": "object",
+      "properties": {
+        "checksum": {
+          "description": "`sha256:<hex>`. Mandatory: images are always verified.",
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "checksum"
+      ]
+    },
+    "PortMapping": {
+      "type": "object",
+      "properties": {
+        "containerPort": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "hostPort": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "listenAddress": {
+          "description": "Defaults to `127.0.0.1`; set explicitly to expose beyond the host.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip"
+        },
+        "protocol": {
+          "$ref": "#/$defs/Protocol",
+          "default": "TCP"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "containerPort",
+        "hostPort"
+      ]
+    },
+    "Protocol": {
+      "type": "string",
+      "enum": [
+        "TCP",
+        "UDP",
+        "SCTP"
+      ]
+    },
+    "Proxy": {
+      "description": "Proxy settings, propagated to the host, nodes and containers.",
+      "type": "object",
+      "properties": {
+        "http": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "https": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "noProxy": {
+          "description": "Hosts, domains and CIDRs that bypass the proxy. Node addresses,\nthe host address and cluster CIDRs are always added.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PxeNetwork": {
+      "type": "object",
+      "properties": {
+        "gateway": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip"
+        },
+        "interface": {
+          "description": "Host interface PXE is served on.",
+          "type": "string"
+        },
+        "rangeEnd": {
+          "type": "string",
+          "format": "ip"
+        },
+        "rangeStart": {
+          "type": "string",
+          "format": "ip"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "interface",
+        "rangeStart",
+        "rangeEnd"
+      ]
+    },
+    "Registry": {
+      "description": "The registry every image and artifact is mirrored into, so cluster\ndeployment works without internet access.",
+      "type": "object",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/RegistryBackend",
+          "default": "zot"
+        },
+        "caFile": {
+          "description": "CA bundle for an `external` registry with a private CA.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "Generated and stored in the workspace PKI dir when omitted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port": {
+          "description": "Listen port for a local registry (`zot`, `harbor`).",
+          "type": "integer",
+          "format": "uint16",
+          "default": 9000,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "url": {
+          "description": "Registry URL; required for `external`, not allowed otherwise.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "username": {
+          "type": "string",
+          "default": "admin"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RegistryBackend": {
+      "oneOf": [
+        {
+          "description": "Local zot registry (OCI-native, single binary). Default.",
+          "type": "string",
+          "const": "zot"
+        },
+        {
+          "description": "Local Harbor.",
+          "type": "string",
+          "const": "harbor"
+        },
+        {
+          "description": "An existing registry reachable at `url`.",
+          "type": "string",
+          "const": "external"
+        }
+      ]
+    },
+    "Rke2Cni": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "canal",
+            "calico",
+            "cilium"
+          ]
+        },
+        {
+          "description": "No CNI; install one as a service.",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "Role": {
+      "type": "string",
+      "enum": [
+        "control-plane",
+        "etcd",
+        "worker"
+      ]
+    },
+    "SecretRef": {
+      "description": "Where to obtain a secret.\n\n```yaml\npassword: { env: KITI_REGISTRY_PASSWORD }\nkey:      { file: /home/me/.ssh/id_ed25519 }\ntoken:    { value: \"inline — discouraged\" }\n```",
+      "oneOf": [
+        {
+          "description": "Read from an environment variable.",
+          "type": "object",
+          "properties": {
+            "env": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "env"
+          ]
+        },
+        {
+          "description": "Read from a file. Relative paths are resolved against the directory\nof the top-level kit file. One trailing newline is stripped.",
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "file"
+          ]
+        },
+        {
+          "description": "Inline value. Discouraged: it ends up in version control.",
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "value"
+          ]
+        }
+      ]
+    },
+    "ServiceSelection": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Set to `false` in a layer to drop a service selected below it.",
+          "type": "boolean",
+          "default": true
+        },
+        "name": {
+          "description": "Catalog entry name.",
+          "type": "string"
+        },
+        "namespace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "How long to wait for the service to become ready (`5m`, `90s`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "values": {
+          "description": "Values merged over the catalog defaults (Helm values for charts)."
+        },
+        "version": {
+          "description": "Override the catalog version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "Services": {
+      "description": "Services installed on the cluster after it is up.",
+      "type": "object",
+      "properties": {
+        "catalogs": {
+          "description": "Service catalogs (paths or URLs). The built-in catalog is always\navailable; later catalogs override earlier entries by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "selected": {
+          "description": "Services to install, in order. Removing an entry uninstalls it on\nthe next `kiti service deploy`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServiceSelection"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Sriov": {
+      "description": "SR-IOV virtual functions, configured through the SR-IOV Network Operator.",
+      "type": "object",
+      "properties": {
+        "networks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SriovNetwork"
+          }
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SriovPolicy"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policies"
+      ]
+    },
+    "SriovDeviceType": {
+      "type": "string",
+      "enum": [
+        "netdevice",
+        "vfio-pci"
+      ]
+    },
+    "SriovNetwork": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "resourceName": {
+          "description": "Must match a policy `resourceName`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "namespace",
+        "resourceName"
+      ]
+    },
+    "SriovPolicy": {
+      "type": "object",
+      "properties": {
+        "deviceType": {
+          "$ref": "#/$defs/SriovDeviceType",
+          "default": "netdevice"
+        },
+        "name": {
+          "type": "string"
+        },
+        "nicSelector": {
+          "$ref": "#/$defs/NicSelector"
+        },
+        "numVfs": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "resourceName": {
+          "description": "Extended resource name advertised to the scheduler.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "resourceName",
+        "numVfs",
+        "nicSelector"
+      ]
+    },
+    "Ssh": {
+      "type": "object",
+      "properties": {
+        "hostKey": {
+          "description": "Expected host public key (`ssh-ed25519 AAAA…`). When omitted the\nuser's `known_hosts` must already contain the node.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "Private key. When neither `key` nor `password` is set, the SSH agent\nis used.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 22,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "user"
+      ]
+    }
+  }
+}

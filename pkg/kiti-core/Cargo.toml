@@ -1,0 +1,24 @@
+[package]
+name = "kiti-core"
+description = "Core primitives for kiti: workspace paths, secret references."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+miette.workspace = true
+schemars.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+serde_norway.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
