@@ -81,7 +81,7 @@ cargo xtask schema            # after changing models in kiti-api
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-MSRV: Rust 1.88 (edition 2024).
+MSRV: Rust 1.89 (edition 2024).
 
 ## License
 

@@ -5,7 +5,7 @@ members = ["cmd/kiti", "pkg/*", "tools/xtask"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/ionutnechita/kiti"
 authors = ["kiti contributors"]
@@ -19,7 +19,6 @@ kiti-template = { path = "pkg/kiti-template", version = "0.1.0" }
 kiti-exec = { path = "pkg/kiti-exec", version = "0.1.0" }
 kiti-ssh = { path = "pkg/kiti-ssh", version = "0.1.0" }
 kiti-pki = { path = "pkg/kiti-pki", version = "0.1.0" }
-kiti-artifact = { path = "pkg/kiti-artifact", version = "0.1.0" }
 kiti-container = { path = "pkg/kiti-container", version = "0.1.0" }
 kiti-registry = { path = "pkg/kiti-registry", version = "0.1.0" }
 kiti-day0 = { path = "pkg/kiti-day0", version = "0.1.0" }
@@ -43,7 +42,6 @@ rustls-pki-types = "1.16"
 tar = "0.4"
 time = "0.3"
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "fs", "net", "sync"] }
-tokio-util = "0.7"
 x509-parser = "0.18"
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6"
@@ -64,7 +62,6 @@ url = { version = "2.5", features = ["serde"] }
 
 # dev
 wiremock = "0.6"
-insta = { version = "1.49", features = ["yaml"] }
 rstest = "0.29"
 tempfile = "3.27"
 

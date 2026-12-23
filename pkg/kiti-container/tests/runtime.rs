@@ -143,12 +143,11 @@ async fn scenario(rt: Runtime, n: Names) {
         listed[0].spec_hash.as_deref(),
         Some(spec.spec_hash().as_str())
     );
-    assert!(
-        rt.list_managed("kiti-test-no-such-workspace")
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let foreign = rt
+        .list_managed("kiti-test-no-such-workspace")
+        .await
+        .unwrap();
+    assert_eq!(foreign.len(), 0, "{foreign:?}");
 
     // Another workspace may not take over the container.
     let foreign = ContainerSpec::new(&n.main, IMAGE, "someone-else");
@@ -246,7 +245,8 @@ async fn scenario(rt: Runtime, n: Names) {
     }
     let err = rt.inspect_state(&n.main).await.unwrap_err();
     assert!(matches!(err, ContainerError::NotFound { .. }), "{err}");
-    assert!(rt.list_managed(&n.workspace).await.unwrap().is_empty());
+    let left = rt.list_managed(&n.workspace).await.unwrap();
+    assert_eq!(left.len(), 0, "{left:?}");
 }
 
 #[tokio::test]
