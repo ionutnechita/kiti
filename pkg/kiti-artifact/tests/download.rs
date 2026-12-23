@@ -114,10 +114,8 @@ async fn mismatch_leaves_nothing() {
         }
         other => panic!("unexpected {other:?}"),
     }
-    assert!(
-        only_entry(dir.path()).is_empty(),
-        "no file or temp file may remain"
-    );
+    let left = only_entry(dir.path());
+    assert_eq!(left.len(), 0, "no file or temp file may remain: {left:?}");
 }
 
 #[tokio::test]
@@ -211,7 +209,8 @@ async fn enforces_size_limit() {
         matches!(err, ArtifactError::TooLarge { limit: 4, .. }),
         "{err:?}"
     );
-    assert!(only_entry(dir.path()).is_empty());
+    let left = only_entry(dir.path());
+    assert_eq!(left.len(), 0, "{left:?}");
 }
 
 #[tokio::test]

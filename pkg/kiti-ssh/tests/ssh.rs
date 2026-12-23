@@ -185,9 +185,12 @@ impl server::Handler for Handler {
 
 async fn run_exec(ch: Channel<Msg>, line: String, path: String) {
     use std::process::Stdio;
+    // `exec` makes the result independent of the local `sh`: bash execs a
+    // lone simple command itself, dash does not, and only the former lets a
+    // signal-killed command surface as an SSH exit-signal.
     let mut child = tokio::process::Command::new("sh")
         .arg("-c")
-        .arg(&line)
+        .arg(format!("exec {line}"))
         .env("PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

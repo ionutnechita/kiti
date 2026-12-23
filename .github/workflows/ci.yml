@@ -11,22 +11,24 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Lint/format toolchain, pinned so new lints arrive by deliberate bumps.
+  LINT_TOOLCHAIN: "1.97"
 
 jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: rustfmt }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "${{ env.LINT_TOOLCHAIN }}", components: rustfmt }
       - run: cargo fmt --all --check
 
   clippy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: clippy }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "${{ env.LINT_TOOLCHAIN }}", components: clippy }
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
