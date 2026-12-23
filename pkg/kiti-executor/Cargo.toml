@@ -1,0 +1,28 @@
+[package]
+name = "kiti-executor"
+description = "Declarative multi-target command execution for kiti."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kiti-api.workspace = true
+kiti-core.workspace = true
+kiti-exec.workspace = true
+kiti-template.workspace = true
+miette.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

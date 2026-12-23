@@ -44,7 +44,8 @@ pkg/
   kiti-pki               CA and leaf certificates, expiry/renewal, rustls configs
   kiti-artifact          verified downloads, safe tar/gzip
   kiti-container         Docker / Podman runtime
-  kiti-registry          zot / Harbor / external registries, OCI artifacts
+  kiti-registry          local zot registry (config, credentials, probe); later Harbor/external, mirroring
+  kiti-day0              Day-0 host lifecycle: workspace, PKI, local registry (init/deinit)
   kiti-kube              server-side apply, typed waits, CRDs
   kiti-gotmpl            Go text/template + sprig engine (Helm charts only)
   kiti-helm              native Helm: charts, values, render, install/upgrade, hooks, release storage

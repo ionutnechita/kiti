@@ -50,7 +50,11 @@ impl Loader {
             .last()
             .and_then(|p| p.parent())
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        Ok(LoadedKit { kit, base_dir, sources })
+        Ok(LoadedKit {
+            kit,
+            base_dir,
+            sources,
+        })
     }
 
     /// Render and parse one file, then fold its imports below it.
@@ -60,20 +64,27 @@ impl Loader {
         stack: &mut Vec<PathBuf>,
         sources: &mut Vec<PathBuf>,
     ) -> Result<Value, ConfigError> {
-        let path = std::fs::canonicalize(path)
-            .map_err(|source| ConfigError::Io { path: path.to_owned(), source })?;
+        let path = std::fs::canonicalize(path).map_err(|source| ConfigError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
         if stack.contains(&path) {
             let mut chain = stack.clone();
             chain.push(path);
             return Err(ConfigError::ImportCycle { chain });
         }
         if stack.len() >= MAX_IMPORT_DEPTH {
-            return Err(ConfigError::ImportDepth { path, max: MAX_IMPORT_DEPTH });
+            return Err(ConfigError::ImportDepth {
+                path,
+                max: MAX_IMPORT_DEPTH,
+            });
         }
         let dir = path.parent().unwrap_or(Path::new("/")).to_owned();
 
-        let text = std::fs::read_to_string(&path)
-            .map_err(|source| ConfigError::Io { path: path.clone(), source })?;
+        let text = std::fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+            path: path.clone(),
+            source,
+        })?;
         let name = path.display().to_string();
         let ctx = BTreeMap::from([
             ("kit_dir", dir.display().to_string()),
@@ -101,8 +112,11 @@ impl Loader {
 fn parse_yaml(path: &Path, text: &str, was_rendered: bool) -> Result<Value, ConfigError> {
     serde_norway::from_str(text).map_err(|e| {
         let span = e.location().map(|l| SourceSpan::from(l.index()..l.index()));
-        let label =
-            if was_rendered { format!("{} (rendered)", path.display()) } else { path.display().to_string() };
+        let label = if was_rendered {
+            format!("{} (rendered)", path.display())
+        } else {
+            path.display().to_string()
+        };
         ConfigError::Yaml {
             path: path.to_owned(),
             message: e.to_string(),
@@ -114,8 +128,13 @@ fn parse_yaml(path: &Path, text: &str, was_rendered: bool) -> Result<Value, Conf
 
 /// Check `apiVersion`/`kind` and remove `imports`, returning it.
 fn take_header(path: &Path, doc: &mut Value) -> Result<Vec<String>, ConfigError> {
-    let header = |message: String| ConfigError::Header { path: path.to_owned(), message };
-    let map = doc.as_mapping_mut().ok_or_else(|| header("top level must be a mapping".into()))?;
+    let header = |message: String| ConfigError::Header {
+        path: path.to_owned(),
+        message,
+    };
+    let map = doc
+        .as_mapping_mut()
+        .ok_or_else(|| header("top level must be a mapping".into()))?;
     match map.get("apiVersion").and_then(Value::as_str) {
         Some(API_VERSION) => {}
         Some(other) => return Err(header(format!("unsupported apiVersion `{other}`"))),

@@ -23,6 +23,20 @@ impl Workspace {
         &self.root
     }
 
+    /// Short stable identifier of this workspace (12 hex chars derived from
+    /// its absolute path). Labels resources kiti creates on the host so two
+    /// workspaces never touch each other's containers.
+    pub fn id(&self) -> String {
+        let abs = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        // FNV-1a 64: tiny, deterministic, good enough for a namespace label.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in abs.as_os_str().as_encoded_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{:012x}", h >> 16)
+    }
+
     /// `<root>/.kiti` — everything kiti generates lives below this.
     pub fn state_dir(&self) -> PathBuf {
         self.root.join(STATE_DIR)
@@ -51,6 +65,14 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn id_is_stable_and_distinct() {
+        let a = Workspace::new("/w/a");
+        assert_eq!(a.id(), Workspace::new("/w/a").id());
+        assert_ne!(a.id(), Workspace::new("/w/b").id());
+        assert_eq!(a.id().len(), 12);
+    }
 
     #[test]
     fn layout_is_below_state_dir() {

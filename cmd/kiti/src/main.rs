@@ -3,6 +3,8 @@
 //! formatting and exit codes live here; behaviour lives in `pkg/*`.
 
 mod cli;
+mod day0;
+mod exec;
 mod kit;
 
 use std::process::ExitCode;
@@ -33,12 +35,23 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Kit(cmd) => kit::run(cmd, cli.output),
+        Command::Init(kit) => block_on(day0::init(kit, cli.output)),
+        Command::Deinit { kit, purge } => block_on(day0::deinit(kit, *purge, cli.output)),
+        Command::Exec(cli::ExecCommand::Run(args)) => block_on(exec::run(args, cli.output)),
         Command::Completion { shell } => {
             let mut cmd = <Cli as clap::CommandFactory>::command();
             clap_complete::generate(*shell, &mut cmd, "kiti", &mut std::io::stdout());
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime starts")
+        .block_on(f)
 }
 
 fn version(output: Output) {

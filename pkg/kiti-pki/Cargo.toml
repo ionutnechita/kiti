@@ -1,0 +1,29 @@
+[package]
+name = "kiti-pki"
+description = "PKI for kiti: CA and leaf certificates, renewal, rustls configs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hex.workspace = true
+kiti-core.workspace = true
+miette.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true
+# `verify` checks leaf signatures against the CA without a TLS handshake.
+x509-parser = { workspace = true, features = ["verify"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

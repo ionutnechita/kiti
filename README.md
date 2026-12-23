@@ -10,8 +10,9 @@ providers (KIND, RKE2, kubeadm, Cluster API + Metal3), native Helm, and safety
 by default (strict SSH host keys, verified downloads, secrets never written to
 disk or logs).
 
-> **Status: early development (phase 1).** The kit format, loader and
-> validator work; deployment is not implemented yet. See
+> **Status: early development (phase 2).** Kits load and validate; `kiti init`
+> brings up the Day-0 host (PKI + local TLS registry); `kiti exec run` runs
+> declarative command specs over SSH. Cluster deployment comes next. See
 > [doc/architecture.md](doc/architecture.md) and [doc/roadmap.md](doc/roadmap.md).
 
 ## Quick start
@@ -22,6 +23,14 @@ cargo build --release
 ./target/release/kiti kit render   data/kits/rke2.yaml     # merged, secrets redacted
 ./target/release/kiti kit schema > kit.schema.json         # for editor validation
 ./target/release/kiti -o json kit validate data/kits/capi-metal3.yaml
+
+# Day-0 host: workspace state, CA, registry certificate, zot registry (TLS + auth)
+./target/release/kiti init -k kit.yaml
+./target/release/kiti deinit -k kit.yaml --purge
+
+# Run an executor spec on the kit's nodes (SSH, strict host keys)
+./target/release/kiti exec run data/executor/node-time-sync.yaml -k kit.yaml \
+    --var ntp=pool.ntp.org --dry-run
 ```
 
 A minimal kit:
@@ -47,8 +56,16 @@ pkg/             library crates
   kiti-api/        versioned data models + JSON Schema
   kiti-template/   strict minijinja templating
   kiti-config/     kit loading, layering (imports), validation
+  kiti-exec/       Transport contract, local execution, shell quoting
+  kiti-ssh/        SSH transport: strict host keys, SFTP, escaped sudo
+  kiti-executor/   declarative multi-target command specs
+  kiti-pki/        CA and leaf certificates, renewal, rustls configs
+  kiti-artifact/   verified downloads, content-addressed cache, safe tar
+  kiti-container/  Docker/Podman runtime with locked-down defaults
+  kiti-registry/   local zot registry: config, credentials, probe
+  kiti-day0/       Day-0 host lifecycle (init/deinit)
 internal/        private helpers (as needed)
-data/            shipped content: kits, schemas (later: catalogs, workflows)
+data/            shipped content: kits, executor specs, schemas
 doc/             design and user documentation
 tests/           cross-crate acceptance tests (later)
 tools/xtask/     maintenance tasks: `cargo xtask schema [--check]`
@@ -59,6 +76,7 @@ completions/     shell completions (`kiti completion <shell>`)
 
 ```sh
 cargo test --workspace
+KITI_TEST_CONTAINER=1 cargo test --workspace   # also run Docker/Podman tests
 cargo xtask schema            # after changing models in kiti-api
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 ```

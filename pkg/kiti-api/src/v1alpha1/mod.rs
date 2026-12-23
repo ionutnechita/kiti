@@ -2,6 +2,7 @@
 //! `kiti.dev/v1alpha1` — first, unstable API version.
 
 mod cluster;
+mod executor;
 mod extensions;
 mod host;
 mod node;
@@ -15,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use cluster::*;
+pub use executor::*;
 pub use extensions::*;
 pub use host::*;
 pub use node::*;
@@ -25,9 +27,9 @@ pub use services::*;
 /// The `apiVersion` of every document in this module.
 pub const API_VERSION: &str = "kiti.dev/v1alpha1";
 
-/// Document kinds known to this API version.
+/// `kind` of a [`Kit`] document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum Kind {
+pub enum KitKind {
     Kit,
 }
 
@@ -37,7 +39,7 @@ pub enum Kind {
 pub struct Kit {
     /// Must be `kiti.dev/v1alpha1`.
     pub api_version: String,
-    pub kind: Kind,
+    pub kind: KitKind,
     /// Other kit files layered *below* this one, in order. Relative paths
     /// are resolved against this file's directory. Consumed by the loader.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -5,6 +5,8 @@
 //! home and that almost every other crate needs (workspace layout, secret
 //! references). Domain errors live in the crate that owns the domain.
 
+pub mod fs;
+pub mod net;
 pub mod paths;
 pub mod secret;
 

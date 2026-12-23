@@ -62,7 +62,10 @@ mod tests {
 
     #[test]
     fn mappings_merge_deeply() {
-        assert_eq!(merged("a: {b: 1, c: 2}", "a: {c: 3, d: 4}"), y("a: {b: 1, c: 3, d: 4}"));
+        assert_eq!(
+            merged("a: {b: 1, c: 2}", "a: {c: 3, d: 4}"),
+            y("a: {b: 1, c: 3, d: 4}")
+        );
     }
 
     #[test]
@@ -76,7 +79,10 @@ mod tests {
             "s: [{name: x, v: 1}, {name: y, v: 1}]",
             "s: [{name: y, v: 2, w: 3}, {name: z}]",
         );
-        assert_eq!(out, y("s: [{name: x, v: 1}, {name: y, v: 2, w: 3}, {name: z}]"));
+        assert_eq!(
+            out,
+            y("s: [{name: x, v: 1}, {name: y, v: 2, w: 3}, {name: z}]")
+        );
     }
 
     #[test]

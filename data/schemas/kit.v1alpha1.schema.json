@@ -16,7 +16,7 @@
       }
     },
     "kind": {
-      "$ref": "#/$defs/Kind"
+      "$ref": "#/$defs/KitKind"
     },
     "metadata": {
       "$ref": "#/$defs/Metadata"
@@ -401,8 +401,8 @@
       },
       "additionalProperties": false
     },
-    "Kind": {
-      "description": "Document kinds known to this API version.",
+    "KitKind": {
+      "description": "`kind` of a [`Kit`] document.",
       "type": "string",
       "enum": [
         "Kit"

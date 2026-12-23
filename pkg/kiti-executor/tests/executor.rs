@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Executor behaviour, using local transports as stand-in nodes.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use kiti_api::v1alpha1::{Executor, Node};
+use kiti_exec::Local;
+use kiti_executor::{ExecutorError, Inventory, RunOptions, Runner, Status, Target};
+use serde_json::json;
+
+fn node(name: &str, ip: &str, roles: &str, labels: &str) -> Node {
+    serde_norway::from_str(&format!(
+        "{{name: {name}, address: {ip}, roles: [{roles}], labels: {{{labels}}}}}"
+    ))
+    .unwrap()
+}
+
+fn inventory() -> Inventory {
+    let nodes = [
+        node("cp-1", "10.0.0.1", "control-plane, etcd", ""),
+        node("w-1", "10.0.0.2", "worker", "gpu: 'true'"),
+        node("w-2", "10.0.0.3", "worker", ""),
+    ];
+    Inventory {
+        day0: Some(Target::day0(Arc::new(Local::default()))),
+        nodes: nodes
+            .into_iter()
+            .map(|n| {
+                let t = Arc::new(Local::new(n.name.clone()));
+                Target::node(n, t)
+            })
+            .collect(),
+    }
+}
+
+fn spec(yaml: &str) -> Executor {
+    let doc = format!(
+        "apiVersion: kiti.dev/v1alpha1\nkind: Executor\nmetadata: {{name: t}}\nspec:\n{yaml}"
+    );
+    serde_norway::from_str(&doc).unwrap_or_else(|e| panic!("{e}\n{doc}"))
+}
+
+fn opts(dir: &Path) -> RunOptions {
+    RunOptions {
+        vars: BTreeMap::from([("dir".to_owned(), json!(dir.display().to_string()))]),
+        base_dir: dir.to_owned(),
+        dry_run: false,
+    }
+}
+
+fn exists(dir: &Path, f: &str) -> bool {
+    dir.join(f).exists()
+}
+
+#[tokio::test]
+async fn selects_by_role_and_templates_per_target() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: mark
+      targets: { roles: [worker] }
+      commands:
+        - type: run
+          argv: [touch, "{{ vars.dir }}/{{ node.name }}-{{ node.address }}"]
+"#,
+    );
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    assert!(exists(d.path(), "w-1-10.0.0.2") && exists(d.path(), "w-2-10.0.0.3"));
+    assert!(!exists(d.path(), "cp-1-10.0.0.1"));
+}
+
+#[tokio::test]
+async fn when_skips_and_first_limits() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: gpu
+      when: node.labels.gpu is defined and node.labels.gpu == "true"
+      commands: [{ type: run, argv: [touch, "{{ vars.dir }}/gpu-{{ target }}"] }]
+    - name: init
+      targets: { first: true }
+      commands: [{ type: run, argv: [touch, "{{ vars.dir }}/init-{{ target }}"] }]
+"#,
+    );
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    let gpu: Vec<_> = rep.steps[0]
+        .results
+        .iter()
+        .map(|r| (&r.target[..], &r.status))
+        .collect();
+    assert_eq!(
+        gpu,
+        [
+            ("cp-1", &Status::Skipped),
+            ("w-1", &Status::Ok),
+            ("w-2", &Status::Skipped)
+        ]
+    );
+    assert_eq!(rep.steps[1].results.len(), 1);
+    assert!(exists(d.path(), "init-cp-1"));
+}
+
+#[tokio::test]
+async fn failure_stops_later_steps_unless_continue() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: soft
+      continueOnError: true
+      targets: { nodes: [w-1] }
+      commands: [{ type: script, script: "echo soft-fail >&2; exit 2" }]
+    - name: hard
+      targets: { nodes: [w-2] }
+      commands: [{ type: run, argv: ["false"] }]
+    - name: never
+      targets: { day0: true }
+      commands: [{ type: run, argv: [touch, "{{ vars.dir }}/never"] }]
+"#,
+    );
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(!rep.success());
+    assert_eq!(rep.steps.len(), 2);
+    assert_eq!(rep.stopped_at.as_deref(), Some("hard"));
+    let Status::Failed(e) = &rep.steps[0].results[0].status else {
+        panic!()
+    };
+    assert!(e.contains("soft-fail"), "{e}");
+    assert!(!exists(d.path(), "never"));
+}
+
+#[tokio::test]
+async fn selector_errors_abort_before_anything_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: ok
+      targets: { day0: true }
+      commands: [{ type: run, argv: [touch, "{{ vars.dir }}/ran"] }]
+    - name: typo
+      targets: { nodes: [w-9] }
+      commands: [{ type: run, argv: ["true"] }]
+"#,
+    );
+    let err = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecutorError::Selector { .. }), "{err}");
+    assert!(!exists(d.path(), "ran"));
+}
+
+#[tokio::test]
+async fn dry_run_renders_without_executing() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: plan
+      targets: { roles: [control-plane] }
+      commands:
+        - { type: run, sudo: true, argv: [touch, "{{ vars.dir }}/x y"] }
+        - { type: put, dst: "{{ vars.dir }}/f", content: "hello {{ target }}", mode: "0600" }
+"#,
+    );
+    let mut o = opts(d.path());
+    o.dry_run = true;
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    let Status::Planned(cmds) = &rep.steps[0].results[0].status else {
+        panic!("{rep}")
+    };
+    assert!(
+        cmds[0].starts_with("sudo touch '") && cmds[0].ends_with("x y'"),
+        "{cmds:?}"
+    );
+    assert!(cmds[1].contains("10 bytes, mode 600"), "{cmds:?}");
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn put_and_fetch() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("local.txt"), "from-src").unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: files
+      targets: { nodes: [cp-1] }
+      commands:
+        - { type: put, dst: "{{ vars.dir }}/remote-{{ target }}", content: "hi {{ node.name }}" }
+        - { type: put, dst: "{{ vars.dir }}/copied", src: local.txt }
+        - { type: fetch, src: "{{ vars.dir }}/remote-{{ target }}", dst: "out/{{ target }}.txt" }
+"#,
+    );
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("out/cp-1.txt")).unwrap(),
+        "hi cp-1"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("copied")).unwrap(),
+        "from-src"
+    );
+}
+
+#[tokio::test]
+async fn targets_run_concurrently() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  concurrency: 3
+  steps:
+    - name: sleep
+      commands: [{ type: run, argv: [sleep, "0.4"] }]
+"#,
+    );
+    let start = Instant::now();
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(rep.success());
+    assert!(
+        start.elapsed().as_millis() < 1000,
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn structural_validation() {
+    let inv = inventory();
+    let d = tempfile::tempdir().unwrap();
+    for bad in [
+        "  steps:\n    - {name: a, commands: [{type: put, dst: x, content: c, src: y}]}\n",
+        "  steps:\n    - {name: a, targets: {day0: true, roles: [worker]}, commands: [{type: run, argv: [x]}]}\n",
+        "  steps:\n    - {name: a, commands: []}\n",
+        "  steps:\n    - {name: a, commands: [{type: put, dst: x, content: c, mode: '999'}]}\n",
+        "  concurrency: 0\n  steps: []\n",
+    ] {
+        let err = Runner::default()
+            .run(&spec(bad).spec, &inv, &opts(d.path()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ExecutorError::Invalid(_)), "{bad}: {err}");
+    }
+}

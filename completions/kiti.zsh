@@ -34,7 +34,110 @@ _kiti() {
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:kiti-command-$line[1]:"
         case $line[1] in
-            (kit)
+            (init)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(deinit)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--purge[Also delete the workspace state (PKI, registry data, secrets)]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(exec)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__exec_commands" \
+"*::: :->exec" \
+&& ret=0
+
+    case $state in
+    (exec)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-exec-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'*--var=[Template variable, \`name=value\` (repeatable). Available as \`vars.name\`]:NAME=VALUE:_default' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--dry-run[Render and show the commands without running anything or connecting]' \
+'--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':spec -- Executor spec file:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__exec__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-exec-help-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(kit)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
@@ -179,7 +282,35 @@ _arguments "${_arguments_options[@]}" : \
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:kiti-help-command-$line[1]:"
         case $line[1] in
-            (kit)
+            (init)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(deinit)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(exec)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__exec_commands" \
+"*::: :->exec" \
+&& ret=0
+
+    case $state in
+    (exec)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-exec-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(kit)
 _arguments "${_arguments_options[@]}" : \
 ":: :_kiti__subcmd__help__subcmd__kit_commands" \
 "*::: :->kit" \
@@ -231,6 +362,9 @@ esac
 (( $+functions[_kiti_commands] )) ||
 _kiti_commands() {
     local commands; commands=(
+'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
+'deinit:Remove what \`init\` started on the Day-0 host' \
+'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
 'kit:Work with kit files' \
 'version:Print version information' \
 'completion:Generate shell completions' \
@@ -243,9 +377,48 @@ _kiti__subcmd__completion_commands() {
     local commands; commands=()
     _describe -t commands 'kiti completion commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__deinit_commands] )) ||
+_kiti__subcmd__deinit_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti deinit commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__exec_commands] )) ||
+_kiti__subcmd__exec_commands() {
+    local commands; commands=(
+'run:Run an executor spec' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti exec commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__exec__subcmd__help_commands] )) ||
+_kiti__subcmd__exec__subcmd__help_commands() {
+    local commands; commands=(
+'run:Run an executor spec' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti exec help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__exec__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__exec__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti exec help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__exec__subcmd__help__subcmd__run_commands] )) ||
+_kiti__subcmd__exec__subcmd__help__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti exec help run commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__exec__subcmd__run_commands] )) ||
+_kiti__subcmd__exec__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti exec run commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__help_commands] )) ||
 _kiti__subcmd__help_commands() {
     local commands; commands=(
+'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
+'deinit:Remove what \`init\` started on the Day-0 host' \
+'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
 'kit:Work with kit files' \
 'version:Print version information' \
 'completion:Generate shell completions' \
@@ -258,10 +431,32 @@ _kiti__subcmd__help__subcmd__completion_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help completion commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__help__subcmd__deinit_commands] )) ||
+_kiti__subcmd__help__subcmd__deinit_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help deinit commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__exec_commands] )) ||
+_kiti__subcmd__help__subcmd__exec_commands() {
+    local commands; commands=(
+'run:Run an executor spec' \
+    )
+    _describe -t commands 'kiti help exec commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__exec__subcmd__run_commands] )) ||
+_kiti__subcmd__help__subcmd__exec__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help exec run commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__help__subcmd__help_commands] )) ||
 _kiti__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__init_commands] )) ||
+_kiti__subcmd__help__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help init commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__kit_commands] )) ||
 _kiti__subcmd__help__subcmd__kit_commands() {
@@ -291,6 +486,11 @@ _kiti__subcmd__help__subcmd__kit__subcmd__validate_commands() {
 _kiti__subcmd__help__subcmd__version_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help version commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__init_commands] )) ||
+_kiti__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti init commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__kit_commands] )) ||
 _kiti__subcmd__kit_commands() {

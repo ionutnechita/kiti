@@ -13,7 +13,10 @@ pub(crate) fn run(cmd: &KitCommand, output: Output) -> miette::Result<ExitCode> 
         KitCommand::Render(args) => render_cmd(args, output),
         KitCommand::Schema => {
             let schema = kiti_api::kit_schema();
-            println!("{}", serde_json::to_string_pretty(&schema).into_diagnostic()?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&schema).into_diagnostic()?
+            );
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -45,13 +48,19 @@ fn validate_cmd(args: &KitFile, output: Output) -> miette::Result<ExitCode> {
                 sources: &loaded.sources,
                 findings: &findings,
             };
-            println!("{}", serde_json::to_string_pretty(&report).into_diagnostic()?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).into_diagnostic()?
+            );
         }
         Output::Text => {
             for f in &findings {
                 println!("{f}");
             }
-            let errors = findings.iter().filter(|f| f.severity == Severity::Error).count();
+            let errors = findings
+                .iter()
+                .filter(|f| f.severity == Severity::Error)
+                .count();
             let warnings = findings.len() - errors;
             println!(
                 "{}: kit `{}` ({} file{}): {errors} error(s), {warnings} warning(s)",
@@ -62,14 +71,24 @@ fn validate_cmd(args: &KitFile, output: Output) -> miette::Result<ExitCode> {
             );
         }
     }
-    Ok(if valid { ExitCode::SUCCESS } else { ExitCode::from(crate::EXIT_FAILURE) })
+    Ok(if valid {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(crate::EXIT_FAILURE)
+    })
 }
 
 fn render_cmd(args: &KitFile, output: Output) -> miette::Result<ExitCode> {
     let loaded = load(args)?;
     match output {
-        Output::Text => print!("{}", serde_norway::to_string(&loaded.kit).into_diagnostic()?),
-        Output::Json => println!("{}", serde_json::to_string_pretty(&loaded.kit).into_diagnostic()?),
+        Output::Text => print!(
+            "{}",
+            serde_norway::to_string(&loaded.kit).into_diagnostic()?
+        ),
+        Output::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&loaded.kit).into_diagnostic()?
+        ),
     }
     Ok(ExitCode::SUCCESS)
 }

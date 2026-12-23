@@ -59,7 +59,10 @@ pub struct ClusterNetwork {
 
 impl Default for ClusterNetwork {
     fn default() -> Self {
-        Self { pod_cidr: default_pod_cidr(), service_cidr: default_service_cidr() }
+        Self {
+            pod_cidr: default_pod_cidr(),
+            service_cidr: default_service_cidr(),
+        }
     }
 }
 

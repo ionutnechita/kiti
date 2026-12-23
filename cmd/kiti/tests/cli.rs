@@ -5,11 +5,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn kiti(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_kiti")).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_kiti"))
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn kit(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/kits").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/kits")
+        .join(name)
 }
 
 fn stdout(o: &Output) -> String {
@@ -20,7 +25,11 @@ fn stdout(o: &Output) -> String {
 fn validates_shipped_kit() {
     let o = kiti(&["kit", "validate", kit("kind.yaml").to_str().unwrap()]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert!(stdout(&o).starts_with("ok: kit `dev-kind`"), "{}", stdout(&o));
+    assert!(
+        stdout(&o).starts_with("ok: kit `dev-kind`"),
+        "{}",
+        stdout(&o)
+    );
 }
 
 #[test]

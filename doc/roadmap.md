@@ -3,7 +3,7 @@
 | Phase | Scope | Exit criterion |
 |---|---|---|
 | **1 — Skeleton** ✅ | workspace, CI, `kiti-core`, `kiti-api`, `kiti-template`, `kiti-config`; `kiti kit validate/render/schema` | sample kits load and validate |
-| **2 — Foundations** | `kiti-exec`, `kiti-ssh`, `kiti-pki`, `kiti-artifact`, `kiti-container`, `kiti-executor` | `kiti init` (PKI + local registry up); executor specs run locally and over SSH |
+| **2 — Foundations** ✅ | `kiti-exec`, `kiti-ssh`, `kiti-pki`, `kiti-artifact`, `kiti-container`, `kiti-executor`, `kiti-registry` (local zot), `kiti-day0` | `kiti init` (PKI + local registry up); executor specs run locally and over SSH |
 | **3 — Engine** | `kiti-workflow`, `kiti-plugin`, state file, plan/dry-run | workflows in `data/workflows` run end-to-end against mocks |
 | **4 — KIND path** | `kiti-registry` (zot), `kiti-kube`, KIND provider, artifact mirror, service pipeline | `init → cluster build/deploy → service build/deploy/list` on KIND, offline |
 | **4b — Helm** (parallel) | `kiti-gotmpl` + sprig, chart loading, render; then install/upgrade/hooks/storage | reference charts render identically to `helm template` |

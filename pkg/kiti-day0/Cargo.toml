@@ -1,0 +1,31 @@
+[package]
+name = "kiti-day0"
+description = "Day-0 host lifecycle for kiti: workspace, PKI, local registry."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bcrypt.workspace = true
+kiti-api.workspace = true
+kiti-config.workspace = true
+kiti-container.workspace = true
+kiti-core.workspace = true
+kiti-pki.workspace = true
+kiti-registry.workspace = true
+miette.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

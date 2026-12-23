@@ -1,0 +1,328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Executor",
+  "type": "object",
+  "properties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ExecutorKind"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/ExecutorSpec"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "$defs": {
+    "Command": {
+      "description": "One command, selected by `type`.",
+      "oneOf": [
+        {
+          "description": "Run a program. No shell is involved; each element is one argument.",
+          "type": "object",
+          "properties": {
+            "argv": {
+              "description": "Program and arguments (templated).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "env": {
+              "description": "Environment variables (values templated, never logged).",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "sudo": {
+              "type": "boolean",
+              "default": false
+            },
+            "timeout": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "run"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "argv"
+          ]
+        },
+        {
+          "description": "Run a POSIX `sh` script (`sh -euc <script>`).",
+          "type": "object",
+          "properties": {
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "script": {
+              "description": "Script body (templated).",
+              "type": "string"
+            },
+            "sudo": {
+              "type": "boolean",
+              "default": false
+            },
+            "timeout": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "script"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "script"
+          ]
+        },
+        {
+          "description": "Write a file on the target.",
+          "type": "object",
+          "properties": {
+            "content": {
+              "description": "File content (templated). Exactly one of `content` / `src`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dst": {
+              "description": "Destination path on the target (templated).",
+              "type": "string"
+            },
+            "mode": {
+              "description": "Octal mode, e.g. `\"0644\"`.",
+              "type": "string",
+              "default": "0644"
+            },
+            "src": {
+              "description": "Local file to copy, relative to the spec file (not templated).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sudo": {
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "put"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "dst"
+          ]
+        },
+        {
+          "description": "Copy a file from the target to the Day-0 host.",
+          "type": "object",
+          "properties": {
+            "dst": {
+              "description": "Local destination (templated, e.g. `out/{{ target }}.log`), relative\nto the spec file.",
+              "type": "string"
+            },
+            "src": {
+              "description": "Path on the target (templated).",
+              "type": "string"
+            },
+            "sudo": {
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "fetch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "src",
+            "dst"
+          ]
+        }
+      ]
+    },
+    "ExecutorKind": {
+      "description": "`kind` of an [`Executor`] document.",
+      "type": "string",
+      "enum": [
+        "Executor"
+      ]
+    },
+    "ExecutorSpec": {
+      "type": "object",
+      "properties": {
+        "concurrency": {
+          "description": "Maximum targets worked on at the same time within a step.",
+          "type": "integer",
+          "format": "uint",
+          "default": 8,
+          "minimum": 0
+        },
+        "steps": {
+          "description": "Steps run in order; a step starts when the previous one finished on\nevery target.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "timeout": {
+          "description": "Default per-command timeout.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "steps"
+      ]
+    },
+    "Metadata": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "description": "DNS-1123 label identifying the kit (and, by default, the cluster).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "Role": {
+      "type": "string",
+      "enum": [
+        "control-plane",
+        "etcd",
+        "worker"
+      ]
+    },
+    "Step": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Command"
+          }
+        },
+        "continueOnError": {
+          "description": "Keep going with later steps even if this one failed somewhere.",
+          "type": "boolean",
+          "default": false
+        },
+        "name": {
+          "type": "string"
+        },
+        "targets": {
+          "$ref": "#/$defs/Targets",
+          "default": {
+            "day0": false,
+            "first": false,
+            "optional": false
+          }
+        },
+        "when": {
+          "description": "minijinja expression evaluated per target; the step is skipped on\ntargets where it is false. Example: `node.labels.gpu == \"true\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "commands"
+      ]
+    },
+    "Targets": {
+      "description": "Which machines a step runs on.\n\nWith no field set the step runs on every node. `day0` selects the\nDay-0 host only and cannot be combined with node selectors.",
+      "type": "object",
+      "properties": {
+        "day0": {
+          "type": "boolean",
+          "default": false
+        },
+        "excludeRoles": {
+          "description": "Drop nodes having any of these roles.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Role"
+          }
+        },
+        "first": {
+          "description": "Only the first selected node (in kit order), e.g. to initialise a\ncluster once.",
+          "type": "boolean",
+          "default": false
+        },
+        "nodes": {
+          "description": "Nodes by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "optional": {
+          "description": "Matching nothing is an error unless set.",
+          "type": "boolean",
+          "default": false
+        },
+        "roles": {
+          "description": "Nodes having at least one of these roles.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Role"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

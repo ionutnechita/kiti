@@ -57,7 +57,9 @@ impl TryFrom<SecretRefRepr> for SecretRef {
 
 impl<'de> Deserialize<'de> for SecretRef {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        SecretRefRepr::deserialize(d)?.try_into().map_err(serde::de::Error::custom)
+        SecretRefRepr::deserialize(d)?
+            .try_into()
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -95,9 +97,15 @@ impl SecretRef {
                 std::env::var(name).map_err(|_| SecretError::EnvMissing(name.clone()))?
             }
             Self::File(p) => {
-                let path = if p.is_absolute() { p.clone() } else { base.join(p) };
-                let mut s = std::fs::read_to_string(&path)
-                    .map_err(|source| SecretError::File { path: path.clone(), source })?;
+                let path = if p.is_absolute() {
+                    p.clone()
+                } else {
+                    base.join(p)
+                };
+                let mut s = std::fs::read_to_string(&path).map_err(|source| SecretError::File {
+                    path: path.clone(),
+                    source,
+                })?;
                 if s.ends_with('\n') {
                     s.pop();
                     if s.ends_with('\r') {

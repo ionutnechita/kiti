@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Day-0 host lifecycle.
+//!
+//! [`init`] prepares the host a kit is deployed from: workspace state
+//! directory, PKI (root CA and the registry certificate) and the local
+//! registry, verified end to end over TLS with authentication.
+//! [`deinit`] removes what `init` started. Both are idempotent.
+
+mod error;
+mod init;
+mod state;
+
+pub use error::Day0Error;
+pub use init::{DeinitReport, InitOptions, InitReport, RegistryReport, deinit, init};
+pub use state::{DAY0_STATE_FILE, Day0State};
+
+/// Compile-time check: the lifecycle futures can run on a multi-threaded
+/// runtime (`tokio::spawn`).
+#[cfg(test)]
+mod send_check {
+    fn assert_send<T: Send>(_: T) {}
+
+    #[expect(dead_code, reason = "only needs to type-check")]
+    fn futures_are_send(l: &kiti_config::LoadedKit) {
+        assert_send(super::init(l, &super::InitOptions::default()));
+        assert_send(super::deinit(l, false));
+    }
+}

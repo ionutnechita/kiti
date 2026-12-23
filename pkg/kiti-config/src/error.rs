@@ -51,5 +51,9 @@ pub enum ConfigError {
         help("merged from: {}", sources.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")),
         url("https://github.com/ionutnechita/kiti/blob/main/doc/configuration.md")
     )]
-    Schema { field: String, message: String, sources: Vec<PathBuf> },
+    Schema {
+        field: String,
+        message: String,
+        sources: Vec<PathBuf>,
+    },
 }

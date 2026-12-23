@@ -24,9 +24,13 @@ fn shipped_kits_load_without_errors() {
     for entry in std::fs::read_dir(data_kits()).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "yaml") {
-            let loaded = loader.load(&path).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
-            let errors: Vec<_> =
-                validate(&loaded.kit).into_iter().filter(|f| f.severity == Severity::Error).collect();
+            let loaded = loader
+                .load(&path)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+            let errors: Vec<_> = validate(&loaded.kit)
+                .into_iter()
+                .filter(|f| f.severity == Severity::Error)
+                .collect();
             assert!(errors.is_empty(), "{}: {errors:#?}", path.display());
             count += 1;
         }
@@ -68,7 +72,10 @@ fn import_cycle_is_detected() {
     write(d.path(), "a.yaml", &format!("{HEAD}imports: [b.yaml]\n"));
     write(d.path(), "b.yaml", &format!("{HEAD}imports: [a.yaml]\n"));
     let err = Loader::new().load(&d.path().join("a.yaml")).unwrap_err();
-    assert!(matches!(err, ConfigError::ImportCycle { ref chain } if chain.len() == 3), "{err:?}");
+    assert!(
+        matches!(err, ConfigError::ImportCycle { ref chain } if chain.len() == 3),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -77,7 +84,9 @@ fn schema_error_names_the_field() {
     let p = write(
         d.path(),
         "k.yaml",
-        &format!("{HEAD}metadata: {{name: x}}\nspec:\n  cluster: {{provider: kind, workers: many}}\n"),
+        &format!(
+            "{HEAD}metadata: {{name: x}}\nspec:\n  cluster: {{provider: kind, workers: many}}\n"
+        ),
     );
     match Loader::new().load(&p).unwrap_err() {
         // Paths stop at internally tagged enums (`provider:`); the message
@@ -94,14 +103,24 @@ fn schema_error_names_the_field() {
 fn wrong_header_is_rejected() {
     let d = tempfile::tempdir().unwrap();
     let p = write(d.path(), "k.yaml", "apiVersion: v1\nkind: ConfigMap\n");
-    assert!(matches!(Loader::new().load(&p).unwrap_err(), ConfigError::Header { .. }));
+    assert!(matches!(
+        Loader::new().load(&p).unwrap_err(),
+        ConfigError::Header { .. }
+    ));
 }
 
 #[test]
 fn undefined_template_variable_is_an_error() {
     let d = tempfile::tempdir().unwrap();
-    let p = write(d.path(), "k.yaml", &format!("{HEAD}metadata: {{name: '{{{{ nope }}}}'}}\n"));
-    assert!(matches!(Loader::new().load(&p).unwrap_err(), ConfigError::Template(_)));
+    let p = write(
+        d.path(),
+        "k.yaml",
+        &format!("{HEAD}metadata: {{name: '{{{{ nope }}}}'}}\n"),
+    );
+    assert!(matches!(
+        Loader::new().load(&p).unwrap_err(),
+        ConfigError::Template(_)
+    ));
 }
 
 #[test]

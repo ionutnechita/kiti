@@ -9,6 +9,11 @@ pub mod v1alpha1;
 
 pub use kiti_core::SecretRef;
 
+/// JSON Schema for [`v1alpha1::Executor`].
+pub fn executor_schema() -> schemars::Schema {
+    schemars::schema_for!(v1alpha1::Executor)
+}
+
 /// JSON Schema for [`v1alpha1::Kit`].
 pub fn kit_schema() -> schemars::Schema {
     schemars::schema_for!(v1alpha1::Kit)
@@ -31,7 +36,9 @@ spec:
         let kit: Kit = serde_norway::from_str(MINIMAL).unwrap();
         assert_eq!(kit.spec.registry.backend, RegistryBackend::Zot);
         assert_eq!(kit.spec.registry.port, 9000);
-        let Cluster::Kind(k) = &kit.spec.cluster else { panic!("not kind") };
+        let Cluster::Kind(k) = &kit.spec.cluster else {
+            panic!("not kind")
+        };
         assert_eq!((k.control_planes, k.workers), (1, 1));
     }
 

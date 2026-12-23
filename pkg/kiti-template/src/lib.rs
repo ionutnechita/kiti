@@ -88,6 +88,32 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Evaluate a minijinja expression (e.g. `node.labels.gpu == "true"`)
+    /// to a boolean using Jinja truthiness.
+    pub fn eval_bool<S: Serialize>(
+        &self,
+        name: &str,
+        expr: &str,
+        ctx: S,
+    ) -> Result<bool, TemplateError> {
+        self.env
+            .compile_expression(expr)
+            .and_then(|e| e.eval(Value::from(minijinja::value::Serde(&ctx))))
+            .and_then(|v| {
+                if v.is_undefined() {
+                    Err(minijinja::Error::new(
+                        ErrorKind::UndefinedError,
+                        "expression evaluates to an undefined value",
+                    ))
+                } else {
+                    Ok(v.is_true())
+                }
+            })
+            .map_err(|e| to_error(name, expr, &e))
+    }
+}
+
 fn to_error(name: &str, source: &str, e: &minijinja::Error) -> TemplateError {
     let span = e
         .range()
@@ -107,8 +133,14 @@ fn to_error(name: &str, source: &str, e: &minijinja::Error) -> TemplateError {
 
 /// Span covering 1-based line `line` of `src`.
 fn line_span(src: &str, line: usize) -> SourceSpan {
-    let start: usize = src.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum();
-    let len = src[start.min(src.len())..].find('\n').unwrap_or(src.len() - start.min(src.len()));
+    let start: usize = src
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1))
+        .map(str::len)
+        .sum();
+    let len = src[start.min(src.len())..]
+        .find('\n')
+        .unwrap_or(src.len() - start.min(src.len()));
     SourceSpan::from(start..start + len)
 }
 
@@ -143,11 +175,13 @@ fn b64decode(s: &str) -> Result<String, minijinja::Error> {
 }
 
 fn sha256(s: &str) -> String {
-    Sha256::digest(s.as_bytes()).iter().fold(String::with_capacity(64), |mut acc, b| {
-        use fmt::Write;
-        let _ = write!(acc, "{b:02x}");
-        acc
-    })
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut acc, b| {
+            use fmt::Write;
+            let _ = write!(acc, "{b:02x}");
+            acc
+        })
 }
 
 #[cfg(test)]
@@ -163,29 +197,55 @@ mod tests {
     #[test]
     fn renders_variables_and_filters() {
         let e = Engine::new();
-        assert_eq!(e.render("t", "{{ name }}-{{ n }}\n", ctx()).unwrap(), "kiti-3\n");
-        assert_eq!(e.render("t", "{{ name | b64encode }}", ctx()).unwrap(), "a2l0aQ==");
-        assert_eq!(e.render("t", "{{ 'a2l0aQ==' | b64decode }}", ctx()).unwrap(), "kiti");
+        assert_eq!(
+            e.render("t", "{{ name }}-{{ n }}\n", ctx()).unwrap(),
+            "kiti-3\n"
+        );
+        assert_eq!(
+            e.render("t", "{{ name | b64encode }}", ctx()).unwrap(),
+            "a2l0aQ=="
+        );
+        assert_eq!(
+            e.render("t", "{{ 'a2l0aQ==' | b64decode }}", ctx())
+                .unwrap(),
+            "kiti"
+        );
         assert_eq!(
             e.render("t", "{{ '' | sha256 }}", ctx()).unwrap(),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
-        assert_eq!(e.render("t", "{{ {'a': 1} | to_yaml }}", ctx()).unwrap(), "a: 1");
+        assert_eq!(
+            e.render("t", "{{ {'a': 1} | to_yaml }}", ctx()).unwrap(),
+            "a: 1"
+        );
     }
 
     #[test]
     fn yaml_named_templates_are_not_escaped() {
         let e = Engine::new();
-        assert_eq!(e.render("k.yaml", "p: \"{{ name }}\"", ctx()).unwrap(), "p: \"kiti\"");
+        assert_eq!(
+            e.render("k.yaml", "p: \"{{ name }}\"", ctx()).unwrap(),
+            "p: \"kiti\""
+        );
     }
 
     #[test]
     fn undefined_is_an_error_with_location() {
         let e = Engine::new();
-        let err = e.render("kit.yaml", "a: 1\nb: {{ nope }}\n", ctx()).unwrap_err();
+        let err = e
+            .render("kit.yaml", "a: 1\nb: {{ nope }}\n", ctx())
+            .unwrap_err();
         assert!(err.message.contains("undefined"), "{}", err.message);
         let span = err.span.unwrap();
         assert!(span.offset() >= 5, "span should be on line 2: {span:?}");
+    }
+
+    #[test]
+    fn expressions() {
+        let e = Engine::new();
+        assert!(e.eval_bool("w", "n > 2 and name == 'kiti'", ctx()).unwrap());
+        assert!(!e.eval_bool("w", "n > 5", ctx()).unwrap());
+        assert!(e.eval_bool("w", "missing", ctx()).is_err());
     }
 
     #[test]

@@ -1,0 +1,38 @@
+# Configure chrony on every node so certificates and etcd see the same time.
+apiVersion: kiti.dev/v1alpha1
+kind: Executor
+metadata:
+  name: node-time-sync
+spec:
+  concurrency: 8
+  timeout: 2m
+  steps:
+    - name: install-chrony
+      commands:
+        - type: script
+          sudo: true
+          script: |
+            if command -v chronyd >/dev/null; then exit 0; fi
+            if command -v apt-get >/dev/null; then
+              DEBIAN_FRONTEND=noninteractive apt-get install -y chrony
+            else
+              dnf install -y chrony
+            fi
+    - name: configure
+      commands:
+        - type: put
+          sudo: true
+          dst: /etc/chrony.d/kiti.conf
+          mode: "0644"
+          content: |
+            # Managed by kiti ({{ target }})
+            {% for s in vars.ntp | split(",") %}
+            server {{ s }} iburst
+            {% endfor %}
+        - type: run
+          sudo: true
+          argv: [systemctl, enable, --now, chronyd]
+    - name: check
+      commands:
+        - type: run
+          argv: [chronyc, tracking]

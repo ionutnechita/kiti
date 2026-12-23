@@ -44,7 +44,7 @@ impl fmt::Display for Finding {
 pub fn validate(kit: &Kit) -> Vec<Finding> {
     let mut v = Validator::default();
     v.kit(kit);
-    v.out.sort_by(|a, b| b.severity.cmp(&a.severity));
+    v.out.sort_by_key(|f| std::cmp::Reverse(f.severity));
     v.out
 }
 
@@ -63,15 +63,28 @@ impl Validator {
     }
 
     fn push(&mut self, severity: Severity, code: &'static str, path: String, message: String) {
-        self.out.push(Finding { severity, code, path, message });
+        self.out.push(Finding {
+            severity,
+            code,
+            path,
+            message,
+        });
     }
 
     fn kit(&mut self, kit: &Kit) {
         if kit.api_version != API_VERSION {
-            self.error("api-version", "apiVersion", format!("must be `{API_VERSION}`"));
+            self.error(
+                "api-version",
+                "apiVersion",
+                format!("must be `{API_VERSION}`"),
+            );
         }
         if !is_dns_label(&kit.metadata.name) {
-            self.error("name", "metadata.name", "must be a DNS-1123 label (a-z, 0-9, '-')");
+            self.error(
+                "name",
+                "metadata.name",
+                "must be a DNS-1123 label (a-z, 0-9, '-')",
+            );
         }
         self.registry(kit);
         self.nodes(kit);
@@ -88,7 +101,11 @@ impl Validator {
         let r = &kit.spec.registry;
         match (r.backend, &r.url) {
             (RegistryBackend::External, None) => {
-                self.error("registry.url", "spec.registry.url", "required for backend `external`");
+                self.error(
+                    "registry.url",
+                    "spec.registry.url",
+                    "required for backend `external`",
+                );
             }
             (RegistryBackend::Zot | RegistryBackend::Harbor, Some(_)) => self.error(
                 "registry.url",
@@ -101,7 +118,11 @@ impl Validator {
             self.error("port", "spec.registry.port", "must not be 0");
         }
         if r.ca_file.is_some() && r.backend != RegistryBackend::External {
-            self.warn("registry.ca", "spec.registry.caFile", "ignored: kiti issues the CA for local registries");
+            self.warn(
+                "registry.ca",
+                "spec.registry.caFile",
+                "ignored: kiti issues the CA for local registries",
+            );
         }
         self.secret("spec.registry.password", r.password.as_ref());
     }
@@ -115,18 +136,34 @@ impl Validator {
                 self.error("node.name", format!("{p}.name"), "must be a DNS-1123 label");
             }
             if !names.insert(n.name.as_str()) {
-                self.error("node.duplicate-name", format!("{p}.name"), format!("`{}` used twice", n.name));
+                self.error(
+                    "node.duplicate-name",
+                    format!("{p}.name"),
+                    format!("`{}` used twice", n.name),
+                );
             }
             if !addrs.insert(n.address) {
-                self.error("node.duplicate-address", format!("{p}.address"), format!("{} used twice", n.address));
+                self.error(
+                    "node.duplicate-address",
+                    format!("{p}.address"),
+                    format!("{} used twice", n.address),
+                );
             }
             if n.roles.is_empty() {
-                self.error("node.roles", format!("{p}.roles"), "at least one role is required");
+                self.error(
+                    "node.roles",
+                    format!("{p}.roles"),
+                    "at least one role is required",
+                );
             }
             if let Some(mac) = &n.mac
                 && !is_mac(mac)
             {
-                self.error("node.mac", format!("{p}.mac"), "expected `aa:bb:cc:dd:ee:ff`");
+                self.error(
+                    "node.mac",
+                    format!("{p}.mac"),
+                    "expected `aa:bb:cc:dd:ee:ff`",
+                );
             }
             if let Some(ssh) = &n.ssh {
                 if ssh.port == 0 {
@@ -138,7 +175,11 @@ impl Validator {
             if let Some(bmc) = &n.bmc {
                 self.secret(&format!("{p}.bmc.password"), Some(&bmc.password));
                 if bmc.insecure {
-                    self.warn("bmc.insecure", format!("{p}.bmc.insecure"), "BMC TLS verification disabled");
+                    self.warn(
+                        "bmc.insecure",
+                        format!("{p}.bmc.insecure"),
+                        "BMC TLS verification disabled",
+                    );
                 }
             }
         }
@@ -150,24 +191,47 @@ impl Validator {
         if let Some(v) = c.version()
             && !is_kube_version(v)
         {
-            self.error("cluster.version", "spec.cluster.version", "expected `vMAJOR.MINOR.PATCH[+suffix]`");
+            self.error(
+                "cluster.version",
+                "spec.cluster.version",
+                "expected `vMAJOR.MINOR.PATCH[+suffix]`",
+            );
         }
         if !c.uses_nodes() && !nodes.is_empty() {
-            self.warn("nodes.ignored", "spec.nodes", format!("ignored by provider `{}`", c.provider_name()));
+            self.warn(
+                "nodes.ignored",
+                "spec.nodes",
+                format!("ignored by provider `{}`", c.provider_name()),
+            );
         }
-        let cps = nodes.iter().filter(|n| n.has_role(Role::ControlPlane)).count();
+        let cps = nodes
+            .iter()
+            .filter(|n| n.has_role(Role::ControlPlane))
+            .count();
         if c.uses_nodes() && cps == 0 {
-            self.error("cluster.control-plane", "spec.nodes", "at least one node needs role `control-plane`");
+            self.error(
+                "cluster.control-plane",
+                "spec.nodes",
+                "at least one node needs role `control-plane`",
+            );
         }
         match c {
             Cluster::Kind(k) => {
                 self.network("spec.cluster.network", &k.network);
                 if k.control_planes == 0 {
-                    self.error("kind.control-planes", "spec.cluster.controlPlanes", "must be at least 1");
+                    self.error(
+                        "kind.control-planes",
+                        "spec.cluster.controlPlanes",
+                        "must be at least 1",
+                    );
                 }
                 for (i, m) in k.port_mappings.iter().enumerate() {
                     if m.host_port == 0 || m.container_port == 0 {
-                        self.error("port", format!("spec.cluster.portMappings[{i}]"), "ports must not be 0");
+                        self.error(
+                            "port",
+                            format!("spec.cluster.portMappings[{i}]"),
+                            "ports must not be 0",
+                        );
                     }
                 }
             }
@@ -192,7 +256,10 @@ impl Validator {
             Cluster::Capi(capi) => {
                 self.network("spec.cluster.network", &capi.network);
                 self.quorum(cps);
-                if nodes.iter().any(|n| n.address == capi.control_plane_endpoint) {
+                if nodes
+                    .iter()
+                    .any(|n| n.address == capi.control_plane_endpoint)
+                {
                     self.error(
                         "capi.endpoint",
                         "spec.cluster.controlPlaneEndpoint",
@@ -208,13 +275,25 @@ impl Validator {
                     );
                 }
                 let p = &m3.provisioning;
-                self.range("spec.cluster.infrastructure.provisioning", p.range_start, p.range_end);
+                self.range(
+                    "spec.cluster.infrastructure.provisioning",
+                    p.range_start,
+                    p.range_end,
+                );
                 for (i, n) in nodes.iter().enumerate() {
                     if n.bmc.is_none() {
-                        self.error("metal3.bmc", format!("spec.nodes[{i}].bmc"), "required by Metal3");
+                        self.error(
+                            "metal3.bmc",
+                            format!("spec.nodes[{i}].bmc"),
+                            "required by Metal3",
+                        );
                     }
                     if n.mac.is_none() {
-                        self.error("metal3.mac", format!("spec.nodes[{i}].mac"), "required by Metal3");
+                        self.error(
+                            "metal3.mac",
+                            format!("spec.nodes[{i}].mac"),
+                            "required by Metal3",
+                        );
                     }
                 }
             }
@@ -223,10 +302,18 @@ impl Validator {
 
     fn os(&mut self, kit: &Kit, os: &Os) {
         let Os::Esp(esp) = os;
-        self.range("spec.os.network", esp.network.range_start, esp.network.range_end);
+        self.range(
+            "spec.os.network",
+            esp.network.range_start,
+            esp.network.range_end,
+        );
         for (i, n) in kit.spec.nodes.iter().enumerate() {
             if n.mac.is_none() {
-                self.error("os.mac", format!("spec.nodes[{i}].mac"), "required for OS provisioning");
+                self.error(
+                    "os.mac",
+                    format!("spec.nodes[{i}].mac"),
+                    "required for OS provisioning",
+                );
             }
         }
     }
@@ -245,16 +332,26 @@ impl Validator {
     }
 
     fn extensions(&mut self, kit: &Kit) {
-        let Some(sriov) = &kit.spec.extensions.sriov else { return };
+        let Some(sriov) = &kit.spec.extensions.sriov else {
+            return;
+        };
         let mut resources = HashSet::new();
         for (i, p) in sriov.policies.iter().enumerate() {
             let path = format!("spec.extensions.sriov.policies[{i}]");
             if p.num_vfs == 0 {
-                self.error("sriov.num-vfs", format!("{path}.numVfs"), "must be at least 1");
+                self.error(
+                    "sriov.num-vfs",
+                    format!("{path}.numVfs"),
+                    "must be at least 1",
+                );
             }
             let sel = &p.nic_selector;
             if sel.vendor.is_none() && sel.device_id.is_none() && sel.pf_names.is_empty() {
-                self.error("sriov.selector", format!("{path}.nicSelector"), "selects every NIC; set at least one field");
+                self.error(
+                    "sriov.selector",
+                    format!("{path}.nicSelector"),
+                    "selects every NIC; set at least one field",
+                );
             }
             resources.insert(p.resource_name.as_str());
         }
@@ -270,7 +367,8 @@ impl Validator {
     }
 
     fn host(&mut self, kit: &Kit) {
-        if kit.spec.cluster.uses_nodes() && kit.spec.nodes.len() > 1 && kit.spec.host.ntp.is_empty() {
+        if kit.spec.cluster.uses_nodes() && kit.spec.nodes.len() > 1 && kit.spec.host.ntp.is_empty()
+        {
             self.warn(
                 "host.ntp",
                 "spec.host.ntp",
@@ -282,13 +380,17 @@ impl Validator {
     fn ssh_required(&mut self, nodes: &[Node]) {
         for (i, n) in nodes.iter().enumerate() {
             if n.ssh.is_none() {
-                self.error("node.ssh", format!("spec.nodes[{i}].ssh"), "required: the provider installs over SSH");
+                self.error(
+                    "node.ssh",
+                    format!("spec.nodes[{i}].ssh"),
+                    "required: the provider installs over SSH",
+                );
             }
         }
     }
 
     fn quorum(&mut self, control_planes: usize) {
-        if control_planes > 1 && control_planes % 2 == 0 {
+        if control_planes > 1 && control_planes.is_multiple_of(2) {
             self.warn(
                 "cluster.quorum",
                 "spec.nodes",
@@ -300,25 +402,45 @@ impl Validator {
     fn network(&mut self, path: &str, n: &ClusterNetwork) {
         for (field, cidr) in [("podCidr", &n.pod_cidr), ("serviceCidr", &n.service_cidr)] {
             if !is_cidr(cidr) {
-                self.error("cidr", format!("{path}.{field}"), format!("`{cidr}` is not a CIDR"));
+                self.error(
+                    "cidr",
+                    format!("{path}.{field}"),
+                    format!("`{cidr}` is not a CIDR"),
+                );
             }
         }
         if n.pod_cidr == n.service_cidr {
-            self.error("cidr.overlap", format!("{path}.serviceCidr"), "must differ from podCidr");
+            self.error(
+                "cidr.overlap",
+                format!("{path}.serviceCidr"),
+                "must differ from podCidr",
+            );
         }
     }
 
     fn range(&mut self, path: &str, start: IpAddr, end: IpAddr) {
         if start.is_ipv4() != end.is_ipv4() {
-            self.error("range.family", format!("{path}.rangeEnd"), "start and end differ in address family");
+            self.error(
+                "range.family",
+                format!("{path}.rangeEnd"),
+                "start and end differ in address family",
+            );
         } else if start > end {
-            self.error("range.order", format!("{path}.rangeEnd"), "must not be below rangeStart");
+            self.error(
+                "range.order",
+                format!("{path}.rangeEnd"),
+                "must not be below rangeStart",
+            );
         }
     }
 
     fn secret(&mut self, path: &str, s: Option<&SecretRef>) {
         if s.is_some_and(SecretRef::is_inline) {
-            self.warn("secret.inline", path, "inline secret; prefer `env:` or `file:`");
+            self.warn(
+                "secret.inline",
+                path,
+                "inline secret; prefer `env:` or `file:`",
+            );
         }
     }
 }
@@ -327,26 +449,39 @@ fn is_dns_label(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= 63
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
         && b[0] != b'-'
         && b[b.len() - 1] != b'-'
 }
 
 fn is_mac(s: &str) -> bool {
     let parts: Vec<_> = s.split(':').collect();
-    parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()))
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn is_kube_version(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix('v') else { return false };
+    let Some(rest) = s.strip_prefix('v') else {
+        return false;
+    };
     let core = rest.split(['+', '-']).next().unwrap_or_default();
     let parts: Vec<_> = core.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
 }
 
 fn is_cidr(s: &str) -> bool {
-    let Some((ip, prefix)) = s.split_once('/') else { return false };
-    let (Ok(ip), Ok(prefix)) = (ip.parse::<IpAddr>(), prefix.parse::<u8>()) else { return false };
+    let Some((ip, prefix)) = s.split_once('/') else {
+        return false;
+    };
+    let (Ok(ip), Ok(prefix)) = (ip.parse::<IpAddr>(), prefix.parse::<u8>()) else {
+        return false;
+    };
     prefix <= if ip.is_ipv4() { 32 } else { 128 }
 }
 

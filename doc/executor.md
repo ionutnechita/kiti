@@ -1,0 +1,90 @@
+# Executor specs (`kind: Executor`)
+
+An executor spec is an ordered list of steps. Each step selects targets, may filter them
+with an expression, and runs typed commands on each target. Run it with:
+
+```sh
+kiti exec run spec.yaml -k kit.yaml [--var name=value]... [--dry-run] [--accept-new-host-keys]
+```
+
+Schema: [`data/schemas/executor.v1alpha1.schema.json`](../data/schemas/executor.v1alpha1.schema.json).
+
+```yaml
+apiVersion: kiti.dev/v1alpha1
+kind: Executor
+metadata:
+  name: example
+spec:
+  concurrency: 8          # targets worked on at once within a step
+  timeout: 2m             # default per-command timeout
+  steps:
+    - name: prepare
+      targets: { roles: [worker], excludeRoles: [control-plane] }
+      when: node.labels.gpu is defined and node.labels.gpu == "true"
+      continueOnError: false
+      commands:
+        - { type: run, argv: [modprobe, vfio-pci], sudo: true }
+        - type: script
+          sudo: true
+          script: |
+            echo "configuring {{ node.name }}"
+        - { type: put, dst: /etc/example.conf, content: "id={{ target }}\n", mode: "0644", sudo: true }
+        - { type: put, dst: /usr/local/bin/tool, src: files/tool, mode: "0755", sudo: true }
+        - { type: fetch, src: /var/log/example.log, dst: "logs/{{ target }}.log" }
+```
+
+## Targets
+
+| Field | Meaning |
+|---|---|
+| *(none)* | every node of the kit |
+| `day0: true` | the Day-0 host only (cannot be combined with node fields) |
+| `roles: [...]` | nodes having at least one of these roles |
+| `nodes: [...]` | nodes by name (unknown names are errors) |
+| `excludeRoles: [...]` | drop nodes having any of these roles |
+| `first: true` | only the first selected node, in kit order |
+| `optional: true` | selecting nothing is allowed (otherwise an error) |
+
+All selectors are resolved **before** the first step runs, so a typo in a late step never
+leaves machines half-configured.
+
+## Commands
+
+| `type` | Fields | Notes |
+|---|---|---|
+| `run` | `argv`, `sudo`, `env`, `timeout` | no shell; each element is one argument |
+| `script` | `script`, `sudo`, `env`, `timeout` | runs `sh -euc <script>` (errors and unset variables abort) |
+| `put` | `dst`, `content` \| `src`, `mode`, `sudo` | atomic write; `src` is relative to the spec file |
+| `fetch` | `src`, `dst`, `sudo` | copies to the Day-0 host; `dst` relative to the spec file |
+
+`sudo` uses `sudo -n` (never prompts). Over SSH, arguments are quoted so that values reach
+the program unchanged; nothing is concatenated into a shell line.
+
+## Templating
+
+`argv` elements, `script`, `content`, `dst`/`src` (fetch) and `env` values are minijinja
+templates rendered per target, with strict undefined variables. Context:
+
+| Name | Value |
+|---|---|
+| `target` | target name (`day0` for the Day-0 host) |
+| `node.name`, `node.address`, `node.roles`, `node.labels` | the node (absent on Day-0) |
+| `vars.<name>` | values passed with `--var name=value` |
+
+`when` is a minijinja expression with the same context.
+
+## Execution and results
+
+Steps run in order; within a step, targets run concurrently up to `concurrency`, and the
+commands for one target run in order, stopping at the first failure. A step that failed on
+any target stops the run unless `continueOnError: true`. The report lists every target of
+every executed step as `ok`, `skipped`, `failed` (with the error and stderr tail) or, in a
+dry run, `plan` with the rendered commands. Exit code 1 when anything failed;
+`-o json` prints the report as JSON.
+
+## SSH
+
+Nodes are reached with their kit `ssh` settings: `key` (a secret reference) or `password`,
+otherwise the SSH agent. Host keys are verified against `hostKey` when set, else against
+`~/.ssh/known_hosts`; unknown hosts are rejected unless `--accept-new-host-keys` is given
+(which records them; a changed key is always rejected).

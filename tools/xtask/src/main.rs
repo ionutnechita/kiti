@@ -27,17 +27,26 @@ fn root() -> PathBuf {
 }
 
 fn schema(check: bool) -> Result<(), String> {
-    let path = root().join("data/schemas/kit.v1alpha1.schema.json");
-    let mut want = serde_json::to_string_pretty(&kiti_api::kit_schema()).map_err(|e| e.to_string())?;
-    want.push('\n');
-    if check {
-        let have = std::fs::read_to_string(&path).unwrap_or_default();
-        if have != want {
-            return Err(format!("{} is stale; run `cargo xtask schema`", path.display()));
+    let schemas = [
+        ("kit.v1alpha1.schema.json", kiti_api::kit_schema()),
+        ("executor.v1alpha1.schema.json", kiti_api::executor_schema()),
+    ];
+    for (file, schema) in schemas {
+        let path = root().join("data/schemas").join(file);
+        let mut want = serde_json::to_string_pretty(&schema).map_err(|e| e.to_string())?;
+        want.push('\n');
+        if check {
+            let have = std::fs::read_to_string(&path).unwrap_or_default();
+            if have != want {
+                return Err(format!(
+                    "{} is stale; run `cargo xtask schema`",
+                    path.display()
+                ));
+            }
+            continue;
         }
-        return Ok(());
+        std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("wrote {}", path.display());
     }
-    std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
-    println!("wrote {}", path.display());
     Ok(())
 }

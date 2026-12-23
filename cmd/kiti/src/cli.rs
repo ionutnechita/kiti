@@ -34,6 +34,22 @@ pub(crate) enum Output {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Prepare the Day-0 host: workspace, PKI and local registry.
+    Init(KitArg),
+
+    /// Remove what `init` started on the Day-0 host.
+    Deinit {
+        #[command(flatten)]
+        kit: KitArg,
+        /// Also delete the workspace state (PKI, registry data, secrets).
+        #[arg(long)]
+        purge: bool,
+    },
+
+    /// Run executor specs on the Day-0 host and the kit's nodes.
+    #[command(subcommand)]
+    Exec(ExecCommand),
+
     /// Work with kit files.
     #[command(subcommand)]
     Kit(KitCommand),
@@ -58,6 +74,48 @@ pub(crate) enum KitCommand {
 
     /// Print the JSON Schema of the kit format.
     Schema,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct KitArg {
+    /// Path to the kit file.
+    #[arg(short = 'k', long = "kit", default_value = "kit.yaml")]
+    pub file: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ExecCommand {
+    /// Run an executor spec.
+    Run(ExecRun),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ExecRun {
+    /// Executor spec file.
+    pub spec: PathBuf,
+
+    #[command(flatten)]
+    pub kit: KitArg,
+
+    /// Render and show the commands without running anything or connecting.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Template variable, `name=value` (repeatable). Available as `vars.name`.
+    #[arg(long = "var", value_name = "NAME=VALUE", value_parser = parse_var)]
+    pub vars: Vec<(String, String)>,
+
+    /// Trust and record SSH host keys of nodes not yet in `known_hosts`
+    /// (a changed key is still rejected).
+    #[arg(long)]
+    pub accept_new_host_keys: bool,
+}
+
+fn parse_var(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .filter(|(k, _)| !k.is_empty())
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| format!("expected NAME=VALUE, got `{s}`"))
 }
 
 #[derive(Debug, Args)]
