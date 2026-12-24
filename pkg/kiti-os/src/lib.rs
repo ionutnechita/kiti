@@ -82,6 +82,14 @@ pub enum OsError {
         )
     )]
     KernelArgs { node: String, reason: String },
+    #[error("node `{node}`: Ironic cannot manage it through its BMC: {error}")]
+    #[diagnostic(
+        code(kiti::os::bmc),
+        help(
+            "check `bmc.address`, `bmc.protocol`, the credentials and, for HTTPS, `bmc.caFile` (the CA that signed the BMC certificate)"
+        )
+    )]
+    Bmc { node: String, error: String },
     #[error(transparent)]
     #[diagnostic(transparent)]
     Nodes(#[from] kiti_nodes::NodesError),
@@ -454,23 +462,55 @@ async fn enrolled(
     Ok(node)
 }
 
+/// What [`to_available`] does next for a settled node.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Done,
+    /// Request this provision target.
+    Request(&'static str),
+    /// Stop: the node cannot get there by itself.
+    Fail,
+}
+
+/// The way from a settled `state` to `available`. `managing`: `manage`
+/// was already requested, so `enroll` again means it failed (BMC
+/// unreachable, bad credentials or certificate).
+fn next_step(state: &str, managing: bool) -> Step {
+    match state {
+        "available" => Step::Done,
+        "enroll" if managing => Step::Fail,
+        "enroll" => Step::Request("manage"),
+        "manageable" => Step::Request("provide"),
+        // A failed earlier attempt: tear down, then start over.
+        "deploy failed" | "active" | "wait call-back" => Step::Request("deleted"),
+        _ => Step::Fail,
+    }
+}
+
 /// Walk the node to `available` (verify BMC access; no cleaning).
 async fn to_available(c: &IronicClient, id: &str) -> Result<(), OsError> {
     let t = Duration::from_mins(10);
+    let mut managing = false;
     loop {
         let node = c.wait_settled(id, t).await?;
-        match node.provision_state.as_str() {
-            "available" => return Ok(()),
-            "enroll" => c.provision(id, "manage", None).await?,
-            "manageable" => c.provision(id, "provide", None).await?,
-            // A failed earlier attempt: tear down, then start over.
-            "deploy failed" | "active" | "wait call-back" => {
-                c.provision(id, "deleted", None).await?;
+        match next_step(&node.provision_state, managing) {
+            Step::Done => return Ok(()),
+            Step::Request(target) => {
+                managing |= target == "manage";
+                c.provision(id, target, None).await?;
             }
-            other => {
+            Step::Fail if node.provision_state == "enroll" => {
+                return Err(OsError::Bmc {
+                    node: id.to_owned(),
+                    error: node
+                        .last_error
+                        .unwrap_or_else(|| "verification failed".into()),
+                });
+            }
+            Step::Fail => {
                 return Err(kiti_ironic::IronicError::Provision {
                     node: id.to_owned(),
-                    state: other.to_owned(),
+                    state: node.provision_state,
                     error: node.last_error.unwrap_or_default(),
                 }
                 .into());
@@ -569,6 +609,35 @@ async fn kernel_args(
     Ok(())
 }
 
+/// Undeploy one node (enrolled again if Ironic lost it) and delete it
+/// from Ironic.
+async fn undeploy(loaded: &LoadedKit, c: &IronicClient, n: &Node) -> Result<(), OsError> {
+    let node = enrolled(loaded, c, n).await?;
+    let t = Duration::from_mins(15);
+    let mut node = c.wait_settled(&n.name, t).await.unwrap_or(node);
+    if node.provision_state == "enroll" {
+        c.provision(&n.name, "manage", None).await?;
+        node = c.wait_settled(&n.name, t).await?;
+    }
+    match node.provision_state.as_str() {
+        "active" | "deploy failed" | "wait call-back" => {
+            tracing::info!(node = %n.name, "undeploying");
+            c.provision(&n.name, "deleted", None).await?;
+            c.wait_provision(&n.name, "available", t).await?;
+        }
+        // `manage` failed: the BMC cannot be reached, so the machine
+        // cannot be powered off either.
+        "enroll" => tracing::warn!(
+            node = %n.name,
+            error = node.last_error.as_deref().unwrap_or_default(),
+            "BMC not usable: the machine was not powered off"
+        ),
+        _ => c.power(&n.name, "power off").await?,
+    }
+    c.delete_node(&n.name).await?;
+    Ok(())
+}
+
 /// Undeploy the selected nodes (all when `names` is empty) and remove them
 /// from Ironic; stops Ironic when no provisioned node is left.
 pub async fn deprovision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport, OsError> {
@@ -581,23 +650,12 @@ pub async fn deprovision(loaded: &LoadedKit, names: &[String]) -> Result<OsRepor
     let c = IronicClient::new(&endpoint)?;
     let mut reports = Vec::new();
     for n in nodes {
-        let node = enrolled(loaded, &c, n).await?;
-        let t = Duration::from_mins(15);
-        let node = c.wait_settled(&n.name, t).await.unwrap_or(node);
-        match node.provision_state.as_str() {
-            "active" | "deploy failed" | "wait call-back" => {
-                tracing::info!(node = %n.name, "undeploying");
-                c.provision(&n.name, "deleted", None).await?;
-                c.wait_provision(&n.name, "available", t).await?;
-            }
-            "enroll" => {
-                c.provision(&n.name, "manage", None).await?;
-                c.wait_provision(&n.name, "manageable", t).await?;
-                c.power(&n.name, "power off").await?;
-            }
-            _ => c.power(&n.name, "power off").await?,
+        // Unknown to Ironic and not provisioned (a failed first attempt):
+        // nothing to undo, and its BMC may not even be usable.
+        let known = c.node(&n.name).await?.is_some();
+        if known || marker(&ws, &n.name).exists() {
+            undeploy(loaded, &c, n).await?;
         }
-        c.delete_node(&n.name).await?;
         let dir = node_dir(&ws, &n.name);
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dir)(e)),
@@ -683,6 +741,17 @@ mod tests {
             matches!(e, OsError::Unsupported { ref node, .. } if node == "b"),
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn steps_to_available() {
+        assert_eq!(next_step("enroll", false), Step::Request("manage"));
+        assert_eq!(next_step("manageable", true), Step::Request("provide"));
+        assert_eq!(next_step("available", true), Step::Done);
+        assert_eq!(next_step("deploy failed", false), Step::Request("deleted"));
+        // `manage` failed: back in `enroll`; stop instead of looping.
+        assert_eq!(next_step("enroll", true), Step::Fail);
+        assert_eq!(next_step("clean failed", true), Step::Fail);
     }
 
     #[test]

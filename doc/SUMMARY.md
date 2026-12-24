@@ -17,8 +17,11 @@
 
 # Reference
 
-- [Glossary](glossary.md)
+- [Troubleshooting](troubleshooting.md)
+- [Error codes](errors.md)
+- [Security operations](hardening.md)
 - [Security](security.md)
+- [Glossary](glossary.md)
 
 # Project
 

@@ -57,6 +57,7 @@ impl WaitFor {
 /// - `Node`, `Pod`: `Ready` (a `Succeeded` pod counts as ready, `Failed` is terminal).
 /// - `Namespace`: phase `Active`. `PersistentVolumeClaim`: phase `Bound`.
 /// - `APIService`: `Available`.
+/// - Rook `CephCluster`, `CephBlockPool`: phase `Ready`.
 /// - anything else: ready as soon as it exists.
 pub fn readiness(obj: &Value) -> Readiness {
     let kind = obj["kind"].as_str().unwrap_or_default();
@@ -78,6 +79,14 @@ pub fn readiness(obj: &Value) -> Readiness {
                 .is_some_and(|v| v.starts_with("cert-manager.io/")) =>
         {
             condition_is(obj, "Ready", "True")
+        }
+        // Rook: a Ceph cluster with its mons, mgr and OSDs; usable pools.
+        "CephCluster" | "CephBlockPool"
+            if obj["apiVersion"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("ceph.rook.io/")) =>
+        {
+            phase_is(obj, "Ready")
         }
         _ => Readiness::Ready,
     }
@@ -506,6 +515,18 @@ mod tests {
         let ns = json!({"kind": "Namespace", "status": {"phase": "Terminating"}});
         assert_eq!(pending(&readiness(&ns)), "phase Terminating");
         assert_eq!(readiness(&json!({"kind": "ConfigMap"})), Readiness::Ready);
+    }
+
+    #[test]
+    fn rook_ceph_phases() {
+        let c = |phase: &str| {
+            json!({"apiVersion": "ceph.rook.io/v1", "kind": "CephCluster",
+                   "status": {"phase": phase}})
+        };
+        assert_eq!(pending(&readiness(&c("Progressing"))), "phase Progressing");
+        assert_eq!(readiness(&c("Ready")), Readiness::Ready);
+        let other = json!({"apiVersion": "example.com/v1", "kind": "CephCluster"});
+        assert_eq!(readiness(&other), Readiness::Ready);
     }
 
     #[test]

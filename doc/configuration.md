@@ -119,14 +119,27 @@ host:
   pki:
     ca: {cert: pki/ca.crt, key: {file: pki/ca.key}}
     registry: {cert: pki/registry.crt, key: {file: pki/registry.key}}   # optional
+    issuer: {cert: pki/issuer.crt, key: {file: pki/issuer.key}}         # optional
 ```
 
 `kiti init` imports this CA instead of generating one. It must be a CA that
 can sign certificates, match its key and be valid now; an intermediate is
 fine. The registry certificate must be signed by it and should name the Day-0
-address. A CA with path length 0 cannot sign the cluster issuer's
-intermediate (see [Services](services.md)). Certificates are listed and
-rotated with `kiti pki` (see [Operations](operations.md)).
+address. Certificates are listed and rotated with `kiti pki` (see
+[Operations](operations.md)).
+
+`issuer` is the intermediate CA that cert-manager's `kiti-ca` ClusterIssuer
+signs service certificates with, used instead of one kiti issues from the CA
+(see [Services](services.md#service-certificates)). `key` is a secret
+reference. You need it when the CA allows no intermediate CAs (path length
+0): have a CA without that limit, usually the organisation's root, issue the
+intermediate, and put that root after the CA in the `ca.cert` file so that
+nodes trust it as well. The intermediate must be a CA, be valid now, and chain
+to the CA file, directly or through certificates that follow it in either
+file. `kiti kit validate` checks the chain (error `pki.issuer`). It also warns
+(`pki.issuer`) when cert-manager is selected and the CA has path length 0 but
+no issuer is given. `issuer` requires `ca`, and is ignored without
+cert-manager.
 
 ## Nodes
 
@@ -218,6 +231,7 @@ With `backend: harbor`, kiti creates a private project per source registry
 | `kubeadm.endpoint` | error | endpoint required for HA |
 | `capi.endpoint` | error | VIP must not be a node address |
 | `metal3.bmc`, `metal3.mac` | error | every node needs BMC and MAC |
+| `os.bmc.protocol`, `metal3.bmc.protocol` | error | `irmc` is refused: the bundled Ironic has no iRMC driver (use `redfish`) |
 | `image.checksum` | error | `sha256:<64 hex>` |
 | `os.mac` | error | MAC required for OS provisioning |
 | `range.family`, `range.order` | error | DHCP ranges |
@@ -238,6 +252,7 @@ With `backend: harbor`, kiti creates a private project per source registry
 | `ssh.jump.host-key` | warning | the jump host's key is not pinned (it must then be in `known_hosts`) |
 | `bmc.ca` | warning | `bmc.caFile` with Cluster API serves `kiti doctor` only |
 | `pki.registry` | warning | the imported registry certificate does not name the Day-0 address |
+| `pki.issuer` | error / warning | error: `issuer` without `ca`, or it does not chain to the CA; warning: cert-manager selected with a path-length-0 CA and no `issuer`, or `issuer` set without cert-manager |
 | `host.proxy.url`, `host.proxy.login` | error | proxy URLs are http(s) with a host and no login; a password needs a username |
 | `registry.upstream.host`, `registry.upstream.duplicate` | error | source-registry logins: a host name, once each |
 | `service.unknown`, `service.version`, `service.provider`, `service.catalog`, `service.resolve` | error | selections resolve against the catalogs: known service and version, offered on this provider |

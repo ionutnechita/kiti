@@ -2109,7 +2109,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__pki__subcmd__rotate)
-            opts="-k -v -q -o -h -V --kit --ca --finish --verbose --quiet --output --log-file --help --version"
+            opts="-k -v -q -o -h -V --kit --ca --finish --force --verbose --quiet --output --log-file --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

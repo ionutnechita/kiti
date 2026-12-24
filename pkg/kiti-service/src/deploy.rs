@@ -38,11 +38,14 @@ pub struct DeployReport {
 
 /// Apply `objects` (a rendered service) as the service's apply set,
 /// prune what the previous version had and this one has not, then wait
-/// until every workload is ready.
+/// until every workload is ready. With `own_namespace` the service's
+/// namespace joins the set (unless the chart has it or it is a system
+/// namespace).
 pub async fn deploy_service(
     client: &KubeClient,
     svc: &ResolvedService,
     mut objects: Vec<DynamicObject>,
+    own_namespace: bool,
     opts: &DeployOptions,
 ) -> Result<DeployReport, ServiceError> {
     let ns_present = objects.iter().any(|o| {
@@ -51,7 +54,10 @@ pub async fn deploy_service(
     });
     // System namespaces exist already and must never join a service's set
     // (removing the service would try to delete them).
-    if !ns_present && !kiti_kube::SYSTEM_NAMESPACES.contains(&svc.namespace.as_str()) {
+    if own_namespace
+        && !ns_present
+        && !kiti_kube::SYSTEM_NAMESPACES.contains(&svc.namespace.as_str())
+    {
         let ns: DynamicObject = serde_json::from_value(json!({
             "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": svc.namespace},
         }))

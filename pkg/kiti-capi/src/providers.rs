@@ -21,8 +21,8 @@ use crate::CapiError;
 pub struct Provider {
     pub name: &'static str,
     pub version: &'static str,
-    url: &'static str,
-    sha256: &'static str,
+    pub(crate) url: &'static str,
+    pub(crate) sha256: &'static str,
 }
 
 /// Every provider, in install order. cert-manager comes first: the others

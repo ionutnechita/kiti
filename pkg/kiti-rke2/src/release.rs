@@ -108,7 +108,8 @@ impl Release {
         Ok(format!("sha256:{sha}").parse().expect("pinned digest"))
     }
 
-    fn tarball_url(&self, arch: Arch) -> url::Url {
+    /// Download URL of the tarball for `arch`.
+    pub fn tarball_url(&self, arch: Arch) -> url::Url {
         format!(
             "https://github.com/rancher/rke2/releases/download/{}/{}",
             self.version.replace('+', "%2B"),

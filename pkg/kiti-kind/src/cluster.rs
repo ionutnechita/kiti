@@ -7,7 +7,6 @@ use std::time::Duration;
 use kiti_api::v1alpha1::{Cluster, ContainerRuntime, KindCluster};
 use kiti_artifact::DownloaderOptions;
 use kiti_config::LoadedKit;
-use kiti_container::PullPolicy;
 use kiti_container::{Runtime, RuntimeKind, RuntimePreference};
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
@@ -85,16 +84,20 @@ impl Kind {
         self.ws.run_dir().join("kubeconfig")
     }
 
-    async fn kind_cmd(&self, bin: &Path, args: &[&str]) -> Result<Cmd, KindError> {
-        let mut argv = vec![bin.to_string_lossy().into_owned()];
-        argv.extend(args.iter().map(|a| (*a).to_owned()));
-        let mut cmd = Cmd::new(argv);
+    async fn runtime_kind(&self) -> Result<RuntimeKind, KindError> {
         let pref = match self.runtime {
             ContainerRuntime::Auto => RuntimePreference::Auto,
             ContainerRuntime::Docker => RuntimePreference::Docker,
             ContainerRuntime::Podman => RuntimePreference::Podman,
         };
-        if Runtime::connect(pref).await?.kind() == RuntimeKind::Podman {
+        Ok(Runtime::connect(pref).await?.kind())
+    }
+
+    async fn kind_cmd(&self, bin: &Path, args: &[&str]) -> Result<Cmd, KindError> {
+        let mut argv = vec![bin.to_string_lossy().into_owned()];
+        argv.extend(args.iter().map(|a| (*a).to_owned()));
+        let mut cmd = Cmd::new(argv);
+        if self.runtime_kind().await? == RuntimeKind::Podman {
             cmd = cmd.env("KIND_EXPERIMENTAL_PROVIDER", "podman");
         }
         Ok(cmd)
@@ -181,6 +184,8 @@ impl Kind {
                 Err(_) => return Err(KindError::Foreign(self.name.clone())),
             }
         } else {
+            kiti_day0::ensure_host_image(&self.ws, self.runtime_kind().await?, access, image)
+                .await?;
             write_atomic(&config_path, config.as_bytes(), MODE_SECRET).map_err(io(&config_path))?;
             let cp = config_path.to_string_lossy().into_owned();
             let mut cmd = self
@@ -230,25 +235,16 @@ impl Kind {
         })
     }
 
-    /// Download only: the `kind` binary into the workspace, and the node
-    /// image into the Day-0 registry and the host's image store (where
-    /// `kind` takes it from), so a later [`Kind::build`] needs no internet.
+    /// Download only: the `kind` binary into the workspace and the node
+    /// image into the Day-0 registry, which [`Kind::build`] loads it from
+    /// when the host's image store lacks it, so a later build needs no
+    /// internet.
     pub async fn fetch(&self, access: &RegistryAccess) -> Result<Vec<MirroredImage>, KindError> {
         let image = node_image(self.spec.version.as_deref())?;
         ensure_kind(&self.ws, &access.downloader_options()).await?;
         let client = kiti_day0::oci_client(access)?;
         let images = std::collections::BTreeSet::from([image.to_owned()]);
-        let mirrored = kiti_day0::mirror_images(&client, access, &images).await?;
-        let pref = match self.runtime {
-            ContainerRuntime::Auto => RuntimePreference::Auto,
-            ContainerRuntime::Docker => RuntimePreference::Docker,
-            ContainerRuntime::Podman => RuntimePreference::Podman,
-        };
-        Runtime::connect(pref)
-            .await?
-            .ensure_image(image, PullPolicy::IfNotPresent, None)
-            .await?;
-        Ok(mirrored)
+        Ok(kiti_day0::mirror_images(&client, access, &images).await?)
     }
 
     /// Delete the cluster and its files. Returns whether a cluster existed.

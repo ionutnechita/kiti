@@ -78,6 +78,16 @@ fn bmc_address_must_match_protocol() {
 }
 
 #[test]
+fn irmc_is_refused_for_pxe() {
+    let irmc = "bmc: {address: 'irmc://10.0.0.1', protocol: irmc, username: a, password: {env: P}}";
+    let c = codes(NET, &node("172.30.61.11", &format!("{irmc}, {SSH}")));
+    assert!(c.contains(&"os.bmc.protocol"), "{c:?}");
+    assert!(!c.contains(&"os.bmc.address"), "{c:?}");
+    let c = codes(NET, &node("172.30.61.11", &format!("{BMC}, {SSH}")));
+    assert!(!c.contains(&"os.bmc.protocol"), "{c:?}");
+}
+
+#[test]
 fn network_shape() {
     let bad = "{interface: br, address: 172.30.61.1, prefixLength: 40, rangeStart: 172.30.61.100, rangeEnd: 172.30.62.199}";
     let c = codes(bad, &node("172.30.61.11", &format!("{BMC}, {SSH}")));

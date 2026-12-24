@@ -45,12 +45,47 @@ fn resolve_selection(
     resolve_for(&selection, catalogs, Some(spec.cluster.provider_name()))
 }
 
-/// Every service name in the kit's catalogs.
-fn catalog_names(loaded: &LoadedKit) -> Result<BTreeSet<String>, ServiceError> {
-    Ok(load_catalogs(loaded)?
+/// Every service name in the kit's catalogs, in the order to remove them:
+/// dependents before what they depend on, so that operators outlive their
+/// custom resources.
+fn catalog_names(loaded: &LoadedKit) -> Result<Vec<String>, ServiceError> {
+    let catalogs = load_catalogs(loaded)?;
+    // A later catalog's entry overrides an earlier one.
+    let deps = catalogs
         .iter()
-        .flat_map(|c| c.catalog.spec.services.iter().map(|s| s.name.clone()))
-        .collect())
+        .flat_map(|c| c.catalog.spec.services.iter())
+        .map(|s| (s.name.as_str(), s.depends_on.as_slice()))
+        .collect();
+    Ok(removal_order(&deps))
+}
+
+/// Names of `deps` (name to `dependsOn`), each after every name that
+/// depends on it; otherwise by name. Unknown dependencies and cycles are
+/// ignored.
+fn removal_order(deps: &BTreeMap<&str, &[String]>) -> Vec<String> {
+    fn visit<'a>(
+        name: &'a str,
+        deps: &BTreeMap<&'a str, &'a [String]>,
+        seen: &mut BTreeSet<&'a str>,
+        out: &mut Vec<String>,
+    ) {
+        let Some((&name, ds)) = deps.get_key_value(name) else {
+            return;
+        };
+        if !seen.insert(name) {
+            return;
+        }
+        for d in *ds {
+            visit(d, deps, seen, out);
+        }
+        out.push(name.to_owned());
+    }
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    for name in deps.keys() {
+        visit(name, deps, &mut seen, &mut out);
+    }
+    out.reverse();
+    out
 }
 
 /// Local copy of the chart or manifests (OCI charts pulled into the cache);
@@ -432,19 +467,28 @@ pub async fn deploy(
             .map_or_else(String::new, |s| s.namespace.clone())
     };
     let mut sets = kiti_extensions::object_sets(&loaded.kit.spec.extensions, namespace_of);
-    if !dry_run {
-        sets.extend(tls::issuer_set(&loaded.base_dir, &services)?);
+    let mut issuer_pem = None;
+    if !dry_run && let Some((set, pem)) = tls::issuer_set(loaded, &services)? {
+        sets.push(set);
+        issuer_pem = Some(pem);
     }
     let mut ready = BTreeSet::new();
     let mut deployed = Vec::new();
-    for svc in &services {
+    for (i, svc) in services.iter().enumerate() {
+        // A namespace shared by several services belongs to the first one
+        // (a dependency, usually): removing a dependent keeps it. A dry run
+        // creates nothing, so each service brings its namespace along.
+        let own_namespace = dry_run || !services[..i].iter().any(|s| s.namespace == svc.namespace);
         let upgrade = is_installed(&client, svc.name()).await?;
         let RenderedService { objects, pre, post } =
             render_live(loaded, svc, &client, &caps, upgrade).await?;
         let mut objects = objects;
-        objects.splice(0..0, tls::issue_certificates(&client, svc, &opts).await?);
+        objects.splice(
+            0..0,
+            tls::issue_certificates(&client, svc, &opts, issuer_pem.as_deref()).await?,
+        );
         run_hooks(&client, svc, &pre, &opts).await?;
-        deployed.push(deploy_service(&client, svc, objects, &opts).await?);
+        deployed.push(deploy_service(&client, svc, objects, own_namespace, &opts).await?);
         run_hooks(&client, svc, &post, &opts).await?;
         if !dry_run && let Some(spec) = svc.entry.executor.as_ref().and_then(|e| e.deploy.as_ref())
         {
@@ -526,4 +570,36 @@ async fn remove_one(
 pub async fn remove(loaded: &LoadedKit, name: &str) -> Result<usize, ServiceError> {
     let client = ClusterAccess::for_kit(loaded).client().await?;
     remove_one(loaded, &client, name).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependents_are_removed_first() {
+        let op = vec!["rook-ceph".to_owned()];
+        let cm = vec!["cert-manager".to_owned()];
+        let none: Vec<String> = Vec::new();
+        let missing = vec!["gone".to_owned()];
+        let deps = BTreeMap::from([
+            ("akri", none.as_slice()),
+            ("cert-manager", none.as_slice()),
+            ("kube-prometheus-stack", cm.as_slice()),
+            ("rook-ceph", none.as_slice()),
+            ("rook-ceph-cluster", op.as_slice()),
+            ("x", missing.as_slice()),
+        ]);
+        assert_eq!(
+            removal_order(&deps),
+            [
+                "x",
+                "rook-ceph-cluster",
+                "rook-ceph",
+                "kube-prometheus-stack",
+                "cert-manager",
+                "akri"
+            ]
+        );
+    }
 }

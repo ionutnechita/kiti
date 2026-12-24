@@ -314,6 +314,7 @@ fn kit_checks(l: &LoadedKit) -> Vec<Check> {
         ),
     });
     out.extend(certificates(&ws));
+    out.extend(ca_checks(l, &ws));
     if let Some(net) = &network_of(l) {
         out.push(check::dhcp_range(net));
     }
@@ -392,6 +393,50 @@ fn certificates(ws: &Workspace) -> Vec<Check> {
             }
         })
         .collect()
+}
+
+/// `pki.ca`: path length and expiry of the workspace CA and of the
+/// cluster issuer intermediate, when they exist.
+fn ca_checks(l: &LoadedKit, ws: &Workspace) -> Vec<Check> {
+    let pki = kiti_pki::Pki::for_workspace(ws);
+    let info = |p: std::path::PathBuf| {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|pem| kiti_pki::CertInfo::from_pem(&pem).ok())
+    };
+    let Some(ca) = info(pki.ca_dir().join(kiti_pki::CA_CERT)) else {
+        return Vec::new();
+    };
+    let issuer = pki
+        .bundle_dir(kiti_service::ISSUER_BUNDLE)
+        .ok()
+        .and_then(|d| info(d.join(kiti_pki::TLS_CERT)));
+    let cert_manager = l
+        .kit
+        .spec
+        .services
+        .selected
+        .iter()
+        .any(|s| s.enabled && s.name == kiti_extensions::CERT_MANAGER);
+    let issuer_missing = cert_manager && issuer.is_none() && l.kit.spec.host.pki.issuer.is_none();
+    let now = time::OffsetDateTime::now_utc();
+    let mut out = vec![check::ca_limits(
+        "ca",
+        ca.path_len,
+        ca.not_after,
+        issuer_missing,
+        now,
+    )];
+    if let Some(i) = issuer {
+        out.push(check::ca_limits(
+            kiti_service::ISSUER_BUNDLE,
+            i.path_len,
+            i.not_after,
+            false,
+            now,
+        ));
+    }
+    out
 }
 
 /// The provisioning network of the kit (OS provisioning or Metal3).

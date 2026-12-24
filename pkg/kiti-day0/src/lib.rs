@@ -9,6 +9,7 @@
 mod access;
 mod containerd;
 mod error;
+mod host_image;
 mod import;
 mod init;
 mod mirror;
@@ -22,6 +23,7 @@ pub use access::{
 };
 pub use containerd::{CERTS_D, MIRRORED_UPSTREAMS, containerd_hosts};
 pub use error::Day0Error;
+pub use host_image::{HostImageSource, ensure_host_image};
 pub use import::{ImportOptions, ImportedImage, import_archives};
 pub use init::{
     DeinitOptions, DeinitReport, InitOptions, InitReport, RegistryReport, deinit, deinit_with,

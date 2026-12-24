@@ -49,8 +49,9 @@ pub enum PkiError {
     #[diagnostic(
         code(kiti::pki::ca_path_len),
         help(
-            "CAs created by kiti before this version allow no intermediates; {}",
-            ROTATE_HELP
+            "give cert-manager an intermediate your organisation issued \
+             (`spec.host.pki.issuer`), or replace the CA with `kiti pki rotate --ca` \
+             (CAs created by kiti before this version allow no intermediates)"
         )
     )]
     CaPathLen { path: PathBuf },
@@ -67,6 +68,36 @@ pub enum PkiError {
     #[error("cannot use the certificate for `{name}`: {reason}")]
     #[diagnostic(code(kiti::pki::leaf_import))]
     LeafImport { name: String, reason: String },
+
+    #[error("cannot use the issuer certificate for `{name}`: {reason}")]
+    #[diagnostic(
+        code(kiti::pki::issuer),
+        help(
+            "`spec.host.pki.issuer` must be an intermediate CA that chains to the workspace CA \
+             (after `kiti pki rotate --ca`: one issued for the new CA)"
+        )
+    )]
+    IssuerImport { name: String, reason: String },
+
+    #[error("a rotation is in progress (`{}` exists)", dir.display())]
+    #[diagnostic(
+        code(kiti::pki::rotation_in_progress),
+        help(
+            "finish it first: redeploy what uses the certificates, then `kiti pki rotate --finish`"
+        )
+    )]
+    RotationInProgress { dir: PathBuf },
+
+    #[error("certificates still signed by the previous CA: {}", bundles.join(", "))]
+    #[diagnostic(
+        code(kiti::pki::rotation_unfinished),
+        help(
+            "redeploy what uses them first (`kiti init` for the registry, `kiti service deploy` \
+             for `cluster-issuer`, `kiti os provision`/`kiti cluster build` for `ironic`), \
+             or pass `--force` to stop trusting the previous CA anyway"
+        )
+    )]
+    RotationUnfinished { bundles: Vec<String> },
 
     #[error("invalid certificate bundle name {name:?}: {reason}")]
     #[diagnostic(

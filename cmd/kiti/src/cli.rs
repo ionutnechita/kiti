@@ -120,15 +120,18 @@ pub(crate) enum Command {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum PkiCommand {
-    /// List the CA, the previous CA during a rotation, and every
-    /// certificate bundle with its expiry.
+    /// List the CA and every certificate bundle with its expiry and the CA
+    /// that signed it; during a rotation, the previous generation too.
     List(KitArg),
 
-    /// Reissue every certificate (with `--ca`: replace the CA first), then
-    /// restart the local registry with its new certificate.
+    /// Begin a rotation: every certificate is reissued (with `--ca`: from
+    /// a new CA) when what uses it is next deployed. Without `--ca` the
+    /// local registry is restarted with its new one right away; with it,
+    /// by `kiti init` once `kiti cluster build` made nodes trust the new CA.
     ///
-    /// After `--ca` the previous CA stays trusted (nodes get both) until
-    /// `--finish`; run `kiti cluster build` so nodes receive the new CA.
+    /// Nothing is deleted: the previous generation is kept, and its CA
+    /// stays trusted (nodes get both on `kiti cluster build`), until
+    /// `--finish`.
     Rotate {
         #[command(flatten)]
         kit: KitArg,
@@ -136,9 +139,13 @@ pub(crate) enum PkiCommand {
         /// else a newly generated one.
         #[arg(long, conflicts_with = "finish")]
         ca: bool,
-        /// End a CA rotation: stop trusting the previous CA.
+        /// End the rotation: drop the previous generation and stop trusting
+        /// the previous CA. Refused while a certificate still needs it.
         #[arg(long)]
         finish: bool,
+        /// With `--finish`: even when certificates still need the previous CA.
+        #[arg(long, requires = "finish")]
+        force: bool,
     },
 }
 

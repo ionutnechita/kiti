@@ -15,6 +15,8 @@ spec:
       values:
         crds:
           enabled: true
+        # Secrets of Certificates are deleted with them (`tls:` removed).
+        enableCertificateOwnerRef: true
         image:
           digest: sha256:cf1702d844d598bb53e8a4dd4effe4f841b3794859283f82fb8f450dd0e46802
         webhook:
@@ -301,6 +303,32 @@ spec:
         - quay.io/csiaddons/k8s-sidecar:v0.15.1@sha256:f342ecd54c9c1ff7b42582c54f4deaa64310f96bcf73891d88744da0f72426b3
       timeout: 10m
 
+    # The CSI drivers (RBD, CephFS) run by the Ceph CSI operator, with
+    # Rook's values; volumes of the `ceph-block` StorageClass need them.
+    - name: ceph-csi-drivers
+      version: 1.1.1
+      description: Ceph CSI drivers for Rook-Ceph volumes.
+      namespace: rook-ceph
+      providers: [rke2, kubeadm, capi]
+      chart:
+        url: https://github.com/ceph/ceph-csi-operator/releases/download/v1.1.1/ceph-csi-drivers-1.1.1.tgz
+        digest: sha256:7177a68cff57481f04fb62bfca128ef5493472b71a2b9a9847c1fd25fbb14b4e
+      values:
+        operatorConfig:
+          namespace: rook-ceph
+          driverSpecDefaults:
+            # The images pinned by `rook-ceph`.
+            imageSet: {name: rook-csi-operator-image-set-configmap}
+            nodePlugin: {priorityClassName: system-node-critical}
+            controllerPlugin: {priorityClassName: system-cluster-critical}
+        drivers:
+          rbd: {enabled: true, name: rook-ceph.rbd.csi.ceph.com}
+          cephfs: {enabled: true, name: rook-ceph.cephfs.csi.ceph.com}
+          nfs: {enabled: false, name: rook-ceph.nfs.csi.ceph.com}
+          nvmeof: {enabled: false, name: rook-ceph.nvmeof.csi.ceph.com}
+      dependsOn: [rook-ceph]
+      timeout: 5m
+
     - name: rook-ceph-cluster
       version: 1.21.5
       description: A Ceph cluster on the nodes' empty disks, with the default StorageClass `ceph-block`.
@@ -315,7 +343,7 @@ spec:
       # Started by the operator (mons, mgr, OSDs, …) from `cephImage`.
       images:
         - quay.io/ceph/ceph:v20.2.4@sha256:6bb1c8a42fbc0bf87938946990b65174466997bc11c31eb5a323225a779fd8f9
-      dependsOn: [rook-ceph]
+      dependsOn: [rook-ceph, ceph-csi-drivers]
       timeout: 15m
 
     - name: portainer
@@ -406,7 +434,10 @@ spec:
       values:
         useDevelopmentContainers: false
         useLatestContainers: false
-        # Its image cannot be pinned (`kubectl:latest`).
+        # Its pre-delete Job's image is fixed in the chart (no value, a
+        # moving `bitnami/kubectl:latest`), and kiti runs no delete hooks:
+        # removal deletes the Configurations it installed before the
+        # controller.
         cleanupHook:
           enabled: false
         controller:

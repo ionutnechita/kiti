@@ -44,6 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-targets
       - run: cargo xtask schema --check
+      - run: cargo xtask codes --check
       - name: Every shipped kit validates strictly (services resolved against the catalogs)
         env: { KITI_REGISTRY_PASSWORD: x, KITI_BMC_PASSWORD: x }
         run: for k in data/kits/*.yaml; do cargo run -q -p kiti -- kit validate --strict "$k"; done

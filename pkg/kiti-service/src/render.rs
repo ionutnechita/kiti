@@ -99,8 +99,11 @@ pub fn render_service(
     opts.lookup = ro.lookup;
     let r = kiti_helm::render(&chart, &opts)?;
     let mut objects = Vec::new();
+    // Helm ends every manifest with a newline (the split trims it), which
+    // a final block scalar keeps (e.g. `config: |` as the last key).
+    let parse = |content: &str, source: &str| parse_manifests(&format!("{content}\n"), source);
     for m in r.crds.iter().chain(&r.manifests) {
-        objects.extend(parse_manifests(&m.content, &m.source)?);
+        objects.extend(parse(&m.content, &m.source)?);
     }
     let (want_pre, want_post) = if upgrade {
         ("pre-upgrade", "post-upgrade")
@@ -120,7 +123,7 @@ pub fn render_service(
         let step = HookStep {
             name: h.name.clone(),
             weight: h.weight,
-            objects: parse_manifests(&h.content, &h.source)?,
+            objects: parse(&h.content, &h.source)?,
             delete_on_success: h.delete_policies.iter().any(|p| p == "hook-succeeded"),
             delete_before: h.delete_policies.is_empty()
                 || h.delete_policies

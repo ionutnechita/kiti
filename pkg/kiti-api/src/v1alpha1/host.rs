@@ -78,11 +78,18 @@ pub struct HostPki {
     /// issues. It must chain to the CA and name the Day-0 host address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<CertKeyPair>,
+    /// Intermediate CA for cert-manager's `kiti-ca` `ClusterIssuer`, used
+    /// instead of one kiti issues from the CA (needed when the CA allows
+    /// no intermediates, path length 0). It must be a CA chaining to `ca`
+    /// (directly, or through certificates that follow it in either file,
+    /// e.g. the organisation's root) and be valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<CertKeyPair>,
 }
 
 impl HostPki {
     pub fn is_empty(&self) -> bool {
-        self.ca.is_none() && self.registry.is_none()
+        self.ca.is_none() && self.registry.is_none() && self.issuer.is_none()
     }
 }
 

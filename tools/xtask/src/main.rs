@@ -3,12 +3,15 @@
 //!
 //! - `schema [--check]`: (re)generate `data/schemas/*.json` from the models;
 //!   `--check` fails if the committed files are stale (used in CI).
+//! - `codes [--check]`: (re)generate the error-code reference
+//!   `doc/errors.md` from the crates' diagnostics.
 //! - `nodes up --dir DIR [--count N]` / `nodes down`: systemd containers
 //!   reachable over SSH, standing in for VMs in multi-node tests.
 //! - `bmc up --dir DIR [--count N]` / `bmc down`: empty network-booting
 //!   machines behind Redfish BMCs (bare-metal provisioning tests).
 
 mod bmc;
+mod codes;
 mod nodes;
 
 use std::path::{Path, PathBuf};
@@ -18,9 +21,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("schema") => schema(args.iter().any(|a| a == "--check")),
+        Some("codes") => codes::main(args.iter().any(|a| a == "--check")),
         Some("nodes") => nodes::main(&args[1..]),
         Some("bmc") => bmc::main(&args[1..]),
-        _ => Err("usage: cargo xtask schema [--check] | nodes up|down | bmc up|down".to_owned()),
+        _ => Err(
+            "usage: cargo xtask schema [--check] | codes [--check] | nodes up|down | bmc up|down"
+                .to_owned(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

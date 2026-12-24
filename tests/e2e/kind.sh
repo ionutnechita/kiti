@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end on KIND: Day-0 host, cluster, services with a kiti-ca
-# certificate, status, then teardown. Used by CI; runs locally as well:
+# certificate, status, removal of a service, then teardown. Used by CI;
+# runs locally as well:
 #   tests/e2e/kind.sh [path/to/kiti]
 set -euo pipefail
 
@@ -35,6 +36,8 @@ spec:
 KIT
 
 cd "$work"
+# Every step also logs to a file: it must stay free of terminal colours.
+export KITI_LOG_FILE="$work/kiti.log" KITI_LOG=info
 step() { echo "::group::$*"; "$kiti" "$@"; echo "::endgroup::"; }
 step kit validate --strict kit.yaml
 step init -k kit.yaml
@@ -58,9 +61,42 @@ assert all(n["ready"] for n in st["cluster"]["nodes"]), st["cluster"]["nodes"]
 print("status: services and nodes ready")
 PY
 
-# A second deploy changes nothing.
+# A second deploy creates and prunes nothing (it may re-apply cert-manager's
+# webhook configurations once, after their CA injection). Deselecting
+# metrics-server removes it and its certificate's Secret (owned by the
+# Certificate), though its namespace (kube-system) stays; deploying again
+# changes nothing.
 "$kiti" -o json service deploy -k kit.yaml > second.json
+sed -i '/- name: metrics-server/,$d' kit.yaml
+"$kiti" -o json service deploy -k kit.yaml > third.json
+"$kiti" -o json service deploy -k kit.yaml > fourth.json
+python3 - "$("$kiti" cluster kubeconfig -k kit.yaml)" <<'PY'
+import base64, json, re, ssl, sys, tempfile, urllib.error, urllib.request
+for f, keys in (("second.json", ("created", "pruned")), ("fourth.json", ("created", "configured", "pruned"))):
+    r = json.load(open(f))
+    assert not r["removed"] and not any(d[k] for d in r["deployed"] for k in keys), (f, r)
+assert json.load(open("third.json"))["removed"] == ["metrics-server"]
+kc, tmp = open(sys.argv[1]).read(), tempfile.mkdtemp(dir=".")
+def get(key):
+    return re.search(rf"{key}: (\S+)", kc).group(1)
+def file(key):
+    open(f"{tmp}/{key}", "wb").write(base64.b64decode(get(key)))
+    return f"{tmp}/{key}"
+ctx = ssl.create_default_context(cafile=file("certificate-authority-data"))
+ctx.load_cert_chain(file("client-certificate-data"), file("client-key-data"))
+try:
+    urllib.request.urlopen(f"{get('server')}/api/v1/namespaces/kube-system/secrets/e2e-tls", context=ctx)
+    sys.exit("Secret e2e-tls is still there")
+except urllib.error.HTTPError as e:
+    assert e.code == 404, e
+print("deploy: idempotent; removal took the certificate's Secret")
+PY
 
 step cluster remove -k kit.yaml
 step deinit -k kit.yaml --purge
+test -s "$KITI_LOG_FILE"
+if grep -q $'\x1b\[' "$KITI_LOG_FILE"; then
+  echo "log file contains ANSI escapes" >&2
+  exit 1
+fi
 echo "e2e: ok (${root##*/})"

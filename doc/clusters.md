@@ -14,10 +14,28 @@ atomically). `--merge` merges it into the first file of `$KUBECONFIG` (else
 `~/.kube/config`) and makes it current. The cluster, user and context are
 named `kiti-<kit>`, and merging replaces only entries of that name.
 
-`--download-only` (kind, rke2, kubeadm) caches the provider's artifacts and
-mirrors its images, so a later `kiti cluster build` works with the Day-0 host
-offline. For KIND it also puts the node image in the host's image store, where
-`kind` takes it from.
+`--download-only` (kind, rke2, kubeadm, capi) caches the provider's artifacts
+in the workspace and mirrors its images into the Day-0 registry, every one
+verified by digest, touching no node; a later `kiti cluster build` then works
+with the Day-0 host offline. Running it again downloads and copies nothing.
+
+Images the Day-0 host runs itself, the KIND node image and Ironic, are taken
+from the host's image store when it has the pinned digest. Otherwise kiti
+loads them from the Day-0 registry: it copies the image for the host's
+platform out of the registry, verifies every manifest and blob, and loads it
+so that the pinned reference resolves as after `docker pull <repo>@<digest>`
+(Docker with the containerd image store, or Podman). Only when the registry
+does not hold the image either is it pulled from upstream. To bring such an
+image in with `kiti image import`, use an archive that holds all its platforms
+(`skopeo copy --all docker://kindest/node@sha256:… oci-archive:node.tar`); a
+single-platform `docker save` changes the digest, and kiti will not use it.
+
+For `provider: capi`, `--download-only` fetches the Cluster API, RKE2
+bootstrap and control-plane, Metal3 IPAM, CAPM3, Bare Metal Operator and
+cert-manager manifests, the deploy kernel and ramdisk, the OS image, the RKE2
+tarball and `install.sh`, and mirrors every image they use: the provider
+controllers, RKE2 and its CNI, kube-vip, Ironic, and the management cluster's
+KIND node image (with the `kind` binary).
 
 Every provider applies `spec.host.ntp` and `spec.host.proxy` on its nodes (see
 [Kit configuration](configuration.md)).

@@ -97,3 +97,13 @@ fn nodes_must_be_in_the_provisioning_network() {
     let c = codes(&cluster(""), &nodes, "");
     assert!(c.contains(&"metal3.network"), "{c:?}");
 }
+
+#[test]
+fn irmc_is_refused_for_metal3() {
+    let nodes = node(1, "control-plane, etcd", "52:54:00:00:00:01").replace(
+        "address: 'redfish+http://10.0.0.1:8000/redfish/v1/Systems/1'",
+        "address: 'irmc://10.0.0.50', protocol: irmc",
+    );
+    let c = codes(&cluster(""), &nodes, "");
+    assert!(c.contains(&"metal3.bmc.protocol"), "{c:?}");
+}

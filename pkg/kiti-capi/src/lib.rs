@@ -18,6 +18,7 @@
 //!   `Running` and `Ready`, every kit node a `Ready` workload Node.
 
 mod error;
+mod fetch;
 pub mod providers;
 pub mod render;
 pub mod status;
@@ -48,6 +49,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
 pub use error::CapiError;
+pub use fetch::{FetchPlan, PlannedFile};
 use providers::{BmoConfig, PROVIDERS};
 use render::{CLUSTER_LABEL, Served, Workload};
 use status::Progress;

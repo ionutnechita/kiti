@@ -11,6 +11,7 @@ Design: `doc/architecture.md`. Plan: `doc/roadmap.md`. Kit format: `doc/configur
 - **Typed config.** Models in `kiti-api` use `deny_unknown_fields`; semantic checks go in
   `kiti-config/src/validate.rs` with a stable finding `code`.
 - After changing models: `cargo xtask schema` and commit `data/schemas/`.
+- After adding or changing error codes: `cargo xtask codes` and commit `doc/errors.md`.
 - Libraries return `thiserror` + `miette::Diagnostic` errors; only `cmd/kiti` formats them.
 - No globals, no `chdir`, no relative-path assumptions: pass `Workspace`/paths explicitly.
 - Security rules in `SECURITY.md` are non-negotiable.

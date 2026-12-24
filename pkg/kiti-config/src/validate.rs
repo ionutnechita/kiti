@@ -462,6 +462,16 @@ impl Validator {
             if n.bmc.as_ref().is_none_or(|b| b.address.is_empty()) {
                 self.error("metal3.bmc", format!("{path}.bmc"), "required by Metal3");
             }
+            if n.bmc
+                .as_ref()
+                .is_some_and(|b| b.protocol == kiti_api::v1alpha1::BmcProtocol::Irmc)
+            {
+                self.error(
+                    "metal3.bmc.protocol",
+                    format!("{path}.bmc.protocol"),
+                    "the bundled Ironic has no iRMC driver: use `redfish` (iRMC S5 and later speak Redfish)",
+                );
+            }
             match &n.mac {
                 None => self.error("metal3.mac", format!("{path}.mac"), "required by Metal3"),
                 Some(mac) if !macs.insert(mac.to_ascii_lowercase()) => self.error(
@@ -557,6 +567,13 @@ impl Validator {
                             "os.bmc.address",
                             format!("{p}.bmc.address"),
                             "expected <protocol>[+http|+https]://host/redfish/v1/Systems/<id> (redfish, idrac-redfish, …), irmc://host or ipmi://host",
+                        );
+                    }
+                    if b.protocol == kiti_api::v1alpha1::BmcProtocol::Irmc {
+                        self.error(
+                            "os.bmc.protocol",
+                            format!("{p}.bmc.protocol"),
+                            "the bundled Ironic has no iRMC driver: use `redfish` (iRMC S5 and later speak Redfish)",
                         );
                     }
                 }
@@ -1125,7 +1142,11 @@ impl Validator {
             }
         }
         let pki = &kit.spec.host.pki;
-        for (field, pair) in [("ca", &pki.ca), ("registry", &pki.registry)] {
+        for (field, pair) in [
+            ("ca", &pki.ca),
+            ("registry", &pki.registry),
+            ("issuer", &pki.issuer),
+        ] {
             if let Some(pair) = pair {
                 self.secret(&format!("spec.host.pki.{field}.key"), Some(&pair.key));
             }
@@ -1142,6 +1163,36 @@ impl Validator {
                 "pki.registry",
                 "spec.host.pki.registry",
                 "requires `spec.host.pki.ca`: the certificate must chain to the workspace CA",
+            );
+        }
+        self.pki_issuer(kit);
+    }
+
+    /// `spec.host.pki.issuer`; its certificate is checked against the CA
+    /// by `kiti kit validate` (files) and at `kiti service deploy`.
+    fn pki_issuer(&mut self, kit: &Kit) {
+        let pki = &kit.spec.host.pki;
+        if pki.issuer.is_none() {
+            return;
+        }
+        if pki.ca.is_none() {
+            self.error(
+                "pki.issuer",
+                "spec.host.pki.issuer",
+                "requires `spec.host.pki.ca`: the intermediate must chain to the workspace CA",
+            );
+        }
+        let cert_manager = kit
+            .spec
+            .services
+            .selected
+            .iter()
+            .any(|s| s.enabled && s.name == "cert-manager");
+        if !cert_manager {
+            self.warn(
+                "pki.issuer",
+                "spec.host.pki.issuer",
+                "ignored: only cert-manager's `kiti-ca` ClusterIssuer uses it",
             );
         }
     }

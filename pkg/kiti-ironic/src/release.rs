@@ -29,7 +29,7 @@ pub const IPA_INITRAMFS_SHA256: &str =
     "2cb739979c97ed784eefa56689c87f4ce5d75c97e360fe63a3d10fa95823efd9";
 
 /// (download URL, sha256, name served as) of the deploy kernel and ramdisk.
-pub(crate) fn ipa_files() -> [(String, &'static str, &'static str); 2] {
+pub fn ipa_files() -> [(String, &'static str, &'static str); 2] {
     [
         (
             format!("{IPA_BASE_URL}/{IPA_BUILD}.kernel"),

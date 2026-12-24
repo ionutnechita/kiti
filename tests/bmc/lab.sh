@@ -19,4 +19,23 @@ if ! ip link show br0 >/dev/null 2>&1; then
     ip route add default via "$gw" dev br0
 fi
 
-exec python3 -u /usr/local/lib/bmc/redfish.py "$@"
+# BMC_TLS=<ip>: serve HTTPS with a certificate for <ip> from a test CA,
+# both made once into /var/lib/bmc/tls (ca.crt is what clients trust).
+tls=()
+if [ -n "${BMC_TLS:-}" ]; then
+    d=/var/lib/bmc/tls
+    if [ ! -f "$d/tls.crt" ]; then
+        mkdir -p "$d"
+        openssl req -x509 -newkey rsa:3072 -nodes -days 30 \
+            -subj "/CN=kiti lab BMC test CA" -keyout "$d/ca.key" -out "$d/ca.crt" \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign
+        openssl req -newkey rsa:3072 -nodes \
+            -subj "/CN=$BMC_TLS" -keyout "$d/tls.key" -out "$d/tls.csr"
+        openssl x509 -req -in "$d/tls.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -days 30 \
+            -extfile <(printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$BMC_TLS") \
+            -out "$d/tls.crt"
+    fi
+    tls=(--tls-dir "$d")
+fi
+
+exec python3 -u /usr/local/lib/bmc/redfish.py "${tls[@]}" "$@"

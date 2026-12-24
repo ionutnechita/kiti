@@ -656,6 +656,17 @@
             }
           ]
         },
+        "issuer": {
+          "description": "Intermediate CA for cert-manager's `kiti-ca` `ClusterIssuer`, used\ninstead of one kiti issues from the CA (needed when the CA allows\nno intermediates, path length 0). It must be a CA chaining to `ca`\n(directly, or through certificates that follow it in either file,\ne.g. the organisation's root) and be valid.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CertKeyPair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "registry": {
           "description": "Server certificate of the local registry, used instead of one kiti\nissues. It must chain to the CA and name the Day-0 host address.",
           "anyOf": [

@@ -385,8 +385,8 @@ complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subco
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -s q -l quiet -d 'Only log errors'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -s h -l help -d 'Print help'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -s V -l version -d 'Print version'
-complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -f -a "list" -d 'List the CA, the previous CA during a rotation, and every certificate bundle with its expiry'
-complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -f -a "rotate" -d 'Reissue every certificate (with `--ca`: replace the CA first), then restart the local registry with its new certificate'
+complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -f -a "list" -d 'List the CA and every certificate bundle with its expiry and the CA that signed it; during a rotation, the previous generation too'
+complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -f -a "rotate" -d 'Begin a rotation: every certificate is reissued (with `--ca`: from a new CA) when what uses it is next deployed. Without `--ca` the local registry is restarted with its new one right away; with it, by `kiti init` once `kiti cluster build` made nodes trust the new CA'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and not __fish_seen_subcommand_from list rotate help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from list" -s k -l kit -d 'Path to the kit file' -r -F
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from list" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
@@ -401,13 +401,14 @@ complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcomman
 json\t''"
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -l log-file -d 'Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr' -r -F
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -l ca -d 'Replace the CA: with the kit\'s `spec.host.pki.ca` when set, else a newly generated one'
-complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -l finish -d 'End a CA rotation: stop trusting the previous CA'
+complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -l finish -d 'End the rotation: drop the previous generation and stop trusting the previous CA. Refused while a certificate still needs it'
+complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -l force -d 'With `--finish`: even when certificates still need the previous CA'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -s v -l verbose -d 'Increase log verbosity (-v info, -vv debug, -vvv trace)'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -s q -l quiet -d 'Only log errors'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from rotate" -s V -l version -d 'Print version'
-complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from help" -f -a "list" -d 'List the CA, the previous CA during a rotation, and every certificate bundle with its expiry'
-complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from help" -f -a "rotate" -d 'Reissue every certificate (with `--ca`: replace the CA first), then restart the local registry with its new certificate'
+complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from help" -f -a "list" -d 'List the CA and every certificate bundle with its expiry and the CA that signed it; during a rotation, the previous generation too'
+complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from help" -f -a "rotate" -d 'Begin a rotation: every certificate is reissued (with `--ca`: from a new CA) when what uses it is next deployed. Without `--ca` the local registry is restarted with its new one right away; with it, by `kiti init` once `kiti cluster build` made nodes trust the new CA'
 complete -c kiti -n "__fish_kiti_using_subcommand pki; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c kiti -n "__fish_kiti_using_subcommand version" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
 json\t''"
@@ -460,5 +461,5 @@ complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcomma
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from kit" -f -a "validate" -d 'Load a kit (with imports) and report every problem found'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from kit" -f -a "render" -d 'Print the fully merged kit, secrets redacted'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from kit" -f -a "schema" -d 'Print the JSON Schema of the kit format'
-complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from pki" -f -a "list" -d 'List the CA, the previous CA during a rotation, and every certificate bundle with its expiry'
-complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from pki" -f -a "rotate" -d 'Reissue every certificate (with `--ca`: replace the CA first), then restart the local registry with its new certificate'
+complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from pki" -f -a "list" -d 'List the CA and every certificate bundle with its expiry and the CA that signed it; during a rotation, the previous generation too'
+complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from pki" -f -a "rotate" -d 'Begin a rotation: every certificate is reissued (with `--ca`: from a new CA) when what uses it is next deployed. Without `--ca` the local registry is restarted with its new one right away; with it, by `kiti init` once `kiti cluster build` made nodes trust the new CA'

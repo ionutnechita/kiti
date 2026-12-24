@@ -69,7 +69,7 @@ extension needs.
 | metrics-server | 3.14.0 | resource metrics |
 | local-path-provisioner | 0.0.39 | default StorageClass `local-path` (in the common layer; off on KIND, which has its own) |
 | kube-prometheus-stack | 96.9.5 | Prometheus, Alertmanager, Grafana in `monitoring`; needs cert-manager |
-| rook-ceph, rook-ceph-cluster | 1.21.5 | Ceph storage (rke2, kubeadm, capi) |
+| rook-ceph, ceph-csi-drivers, rook-ceph-cluster | 1.21.5, 1.1.1, 1.21.5 | Ceph storage (rke2, kubeadm, capi) |
 | node-feature-discovery | 0.20.1 | node labels (extensions) |
 | sriov-network-operator, multus | 1.7.0, 4.3.215 | SR-IOV (extensions) |
 | intel-device-plugins-operator | 0.37.3 | Intel GPU (extensions) |
@@ -83,16 +83,45 @@ control plane, which kiti labels); map ports with `spec.cluster.portMappings`.
 On RKE2, kubeadm and Cluster API it runs as a DaemonSet with hostPorts 80/443,
 and on RKE2 and Cluster API kiti disables RKE2's own `rke2-ingress-nginx`.
 
-Rook-Ceph on a single node needs, in the `rook-ceph-cluster` selection values:
+Rook-Ceph is three services:
+
+- `rook-ceph`: the Rook and Ceph CSI operators;
+- `ceph-csi-drivers`: the RBD and CephFS CSI drivers, which Rook 1.21 does not
+  start itself;
+- `rook-ceph-cluster`: the `CephCluster`, the pool `ceph-blockpool` and its
+  StorageClass `ceph-block`. It needs the other two.
+
+By default Rook uses every empty disk of every node and wants three nodes.
+`service deploy` waits until the `CephCluster` and its pools are `Ready`. On
+a single node, use
+[`examples/services/rook-ceph-single-node.yaml`](https://github.com/ionutnechita/kiti/blob/main/examples/services/rook-ceph-single-node.yaml)
+(one mon, one mgr, pools of size 1, no dashboard, small requests):
 
 ```yaml
-cephClusterSpec:
-  mon: {count: 1, allowMultiplePerNode: true}
-  mgr: {count: 1, allowMultiplePerNode: true}
-cephBlockPools: [{name: ceph-blockpool, spec: {replicated: {size: 1, requireSafeReplicaSize: false}}, storageClass: {enabled: true, name: ceph-block, isDefault: false}}]
-cephFileSystems: []
-cephObjectStores: []
+services:
+  selected:
+    - name: rook-ceph
+    - name: ceph-csi-drivers
+      values: {drivers: {cephfs: {enabled: false}}}   # no CephFS
+    - name: rook-ceph-cluster
+      valuesFiles: [rook-ceph-single-node.yaml]
 ```
+
+`cephBlockPools` replaces the chart's list as a whole, so the file repeats the
+StorageClass parameters (CSI secrets) of the chart's pool. Such a cluster
+reports `HEALTH_WARN`: there is no redundancy, and Ceph 20 also warns about
+legacy cephx key types. `ceph-block` is the default StorageClass; with
+`local-path-provisioner` also selected, set `storageClass.isDefault: false`
+on one of them.
+
+Removing the services deletes the cluster first, while the operators still
+run, then the drivers, then the operator with its CRDs and the namespace. Rook
+leaves its data on the hosts: `dataDirHostPath` (`/var/lib/rook`) and the
+Ceph labels on the OSD disks. Before building a new Ceph cluster on the same
+nodes, delete `/var/lib/rook` and wipe those disks (for example `wipefs -a`
+and zeroing the first 100 MiB). Rook's `cleanupPolicy` does not help: its
+cleanup Jobs start when the `CephCluster` is deleted, and they need the
+cluster service's ServiceAccount, which is removed with it.
 
 ## Catalogs
 
@@ -172,8 +201,19 @@ For each service, dependencies first:
    (field manager `kiti`, labels `app.kubernetes.io/managed-by: kiti`,
    `kiti.dev/inventory: svc-<name>`); objects of the previous version that
    are gone are pruned;
-3. wait until every workload is ready (rollouts, Jobs, CRDs);
+3. wait until every workload is ready (rollouts, Jobs, CRDs, cert-manager
+   certificates and issuers, Rook `CephCluster`s and pools);
 4. post-install (or post-upgrade) hooks.
+
+A namespace used by several services belongs to the first of them in deploy
+order (usually the one the others depend on), so removing the others keeps
+it. Services the kit no longer selects are removed dependents first. Within a
+set, custom resources are deleted before the operators that act on them. They
+are deleted in the background, so their finalizers run while the workloads
+they own still exist. Custom resources of the set's CRDs that kiti did not
+create (made at run time by operators or users) are deleted right after,
+unless they have an owner. Delete hooks are not run, so Akri's cleanup Job is
+off.
 
 At deploy time Helm's `lookup` reads the live cluster, and
 `.Capabilities.APIVersions`/`KubeVersion` reflect it. At build time (offline)
@@ -192,15 +232,26 @@ When cert-manager is deployed, `kiti service deploy` also installs a
 cluster issuer") that kiti issues from the workspace CA, so the root key never
 leaves the Day-0 host. The intermediate is stored in
 `.kiti/pki/cluster-issuer/`, is valid for two years, and is reissued by
-`service deploy` during its last 30 days. The chain in every issued Secret ends
-at the workspace CA, so clients trust the same `ca.crt` as for the registry. A
-CA created by an older kiti cannot sign intermediates
-(`kiti::pki::ca_path_len`): rotate it with `kiti pki rotate --ca`.
+`service deploy` during its last 30 days. Instead, the kit can bring its own
+intermediate, `spec.host.pki.issuer`: you need one when the CA allows no
+intermediates (path length 0). A CA created by an older kiti cannot sign
+intermediates either (`kiti::pki::ca_path_len`): rotate it with
+`kiti pki rotate --ca`.
+
+The issuer Secret's `ca.crt`, and so each service Secret's `ca.crt`, is the
+root of the intermediate's chain. After `kiti pki rotate`, the next
+`kiti service deploy` installs the new intermediate. It then asks cert-manager
+to reissue every `kiti-ca` certificate still signed by the old one, and waits
+until they are reissued. `kiti doctor` (`pki.ca`) reports the path length and
+expiry of the CA and of the intermediate.
 
 Certificates requested with `tls:` are Ready before the service is applied, and
 selecting `tls:` pulls in cert-manager. The Certificates belong to the
-service's apply set and are pruned with it. The Secrets cert-manager wrote
-stay until you delete them.
+service's apply set and are pruned with it. cert-manager runs with
+`enableCertificateOwnerRef`, so the Secret of a Certificate is deleted with
+it; Secrets issued earlier get their owner reference when cert-manager next
+reconciles them. The `kiti-ca` issuer's Secret is kiti's own, and stays while
+cert-manager is deployed.
 
 ## Extensions
 

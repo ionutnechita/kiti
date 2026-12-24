@@ -24,6 +24,7 @@ failed.
 | `kit.valid` | `-k` | `kiti kit validate` findings: fail on errors, warn on warnings |
 | `services.catalog` | `-k` | catalogs load, every chart/manifest is pinned by digest, the selection resolves |
 | `workspace.init` | `-k` | whether `kiti init` ran (ok either way); warn if the workspace belongs to another kit; fail if its state is unreadable |
+| `pki.ca` (target: `ca`, `cluster-issuer`) | initialized | path length and expiry of the workspace CA and the cluster issuer: warn for path length 0 when cert-manager is selected without `host.pki.issuer`, warn < 30 days, fail when expired |
 | `pki.cert` (target: `ca`, `registry`, …) | initialized | fail when expired or not yet valid, warn < 30 days to expiry |
 | `registry.port` | local registry | `spec.registry.port` on the host address is free, or held by this workspace's own registry; fail if another process holds it |
 | `registry.reachable` | initialized | `/v2/` over TLS verified against the workspace CA, anonymous access refused, credentials accepted (external registries: not probed) |
@@ -125,7 +126,8 @@ when they apply, and any part may carry an `error` string.
 ## Offline installs
 
 - `kiti cluster build --download-only` caches the provider's artifacts and
-  mirrors its images without touching any node (see [Clusters](clusters.md)).
+  mirrors its images without touching any node, for every provider kiti
+  builds (kind, rke2, kubeadm, capi); see [Clusters](clusters.md).
 - `kiti image import FILE... [--name IMAGE]` loads `docker save` tarballs and
   OCI layouts (directories or tarballs) into the Day-0 registry at
   `<registry>/<source-host>/<repository>`, where nodes pull them, and verifies
@@ -135,15 +137,28 @@ when they apply, and any part may carry an `error` string.
 
 ## Certificates: `kiti pki`
 
-- `kiti pki list` shows the CA, the previous CA during a rotation, and every
-  certificate with its names and expiry.
-- `kiti pki rotate` reissues every leaf certificate and restarts the registry.
-- `kiti pki rotate --ca` replaces the CA, with the kit's `host.pki.ca` if set.
-  The old CA stays trusted, and nodes receive both on the next
-  `kiti cluster build`. On bare metal, re-run `kiti os provision` /
-  `kiti cluster build` so that Ironic restarts with its new certificate.
-- When every node has been rebuilt, `kiti pki rotate --finish` stops trusting
-  the old CA. Run `kiti cluster build` once more.
+- `kiti pki list` shows the CA and every certificate with its names, expiry,
+  path length (CAs) and the CA that signed it. During a rotation it also shows
+  the previous generation (`previous`).
+- `kiti pki rotate` begins a rotation of every certificate under the same CA.
+  Nothing is deleted: the current certificates are kept under
+  `.kiti/pki/previous/`, and each one is reissued in place when what uses it is
+  next deployed. The registry is restarted with its new certificate right away.
+- `kiti pki rotate --ca` begins a rotation to a new CA: the kit's
+  `host.pki.ca` if set, else a newly generated one. Running services keep their
+  certificates, and the previous CA stays trusted. Then:
+  1. `kiti cluster build`: nodes trust both CAs.
+  2. `kiti init`: the registry gets a certificate from the new CA (a kit's own
+     `host.pki.registry` must be replaced by one from the new CA first).
+  3. `kiti service deploy`: cert-manager's `kiti-ca` intermediate is reissued
+     (or, with `host.pki.issuer`, replaced by the kit's new one), and every
+     service certificate it signed is reissued.
+  4. On bare metal, `kiti os provision` / `kiti cluster build` restart Ironic
+     with its new certificate.
+- `kiti pki rotate --finish` ends the rotation and stops trusting the previous
+  CA. It is refused while a certificate is still signed by the previous CA, and
+  names those certificates; `--force` finishes anyway. Run `kiti cluster build`
+  once more. A second `rotate` is refused until the first is finished.
 
 ## Deinit
 

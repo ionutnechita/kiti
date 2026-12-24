@@ -42,5 +42,5 @@ pub use pipeline::{
 };
 pub use render::{HookStep, RenderOptions, RenderedService, render_service};
 pub use resolve::{ResolvedService, resolve, resolve_for};
-pub use tls::{ISSUER_BUNDLE, ISSUER_SET, certificate_objects, issuer_objects};
+pub use tls::{ISSUER_BUNDLE, ISSUER_SET, certificate_objects, check_pki, issuer_objects};
 pub use values::{BUILD_PLACEHOLDER, has_secrets, with_placeholders, with_secrets};

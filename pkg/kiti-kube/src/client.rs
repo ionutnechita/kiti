@@ -213,6 +213,21 @@ impl KubeClient {
             .map_err(|e| KubeError::api("get", r, e))
     }
 
+    /// Merge-patches the `status` subresource of an object with `status`.
+    pub async fn patch_status(
+        &self,
+        r: &ObjectRef,
+        status: serde_json::Value,
+    ) -> Result<(), KubeError> {
+        let kind = self.resolve(&r.gvk()).await?;
+        let patch = kube::api::Patch::Merge(serde_json::json!({ "status": status }));
+        self.api_for(&kind, r.namespace.as_deref())
+            .patch_status(&r.name, &kube::api::PatchParams::default(), &patch)
+            .await
+            .map_err(|e| KubeError::api("patch status", r, e))?;
+        Ok(())
+    }
+
     /// Lists objects of a kind, in `namespace` or across all namespaces
     /// (`None`); `Ok(None)` when the kind does not exist.
     pub async fn list(

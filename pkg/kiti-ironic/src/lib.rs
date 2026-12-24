@@ -43,7 +43,7 @@ use url::Url;
 pub use bmc::{BMC_CA_DIR, DriverConfig, driver_config};
 pub use client::{IronicClient, Node};
 pub use release::{
-    IPA_BUILD, IPA_INITRAMFS_SHA256, IPA_KERNEL_SHA256, IRONIC_IMAGE, IRONIC_VERSION,
+    IPA_BUILD, IPA_INITRAMFS_SHA256, IPA_KERNEL_SHA256, IRONIC_IMAGE, IRONIC_VERSION, ipa_files,
 };
 pub use services::{API_PORT, HTTP_PORT, container_names};
 
@@ -71,6 +71,9 @@ pub enum IronicError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Credentials(#[from] kiti_registry::RegistryError),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Day0(#[from] kiti_day0::Day0Error),
     #[error("the workspace has no CA yet")]
     #[diagnostic(code(kiti::ironic::not_initialized), help("run `kiti init` first"))]
     NotInitialized,
@@ -95,7 +98,10 @@ pub enum IronicError {
         last: String,
     },
     #[error("node `{node}` ended in `{state}`: {error}")]
-    #[diagnostic(code(kiti::ironic::provision))]
+    #[diagnostic(
+        code(kiti::ironic::provision),
+        help("the details are in the log of the kiti-ironic-* container (`docker logs`)")
+    )]
     Provision {
         node: String,
         state: String,
@@ -259,10 +265,11 @@ impl Ironic {
     /// keep running; a changed configuration, certificate or password
     /// restarts them (Ironic's state then starts empty).
     ///
-    /// The image is pulled by the host's container engine (Docker; host
-    /// networking and DHCP need it) by digest, so `access` is not used.
+    /// The image runs in the host's container engine (Docker; host
+    /// networking and DHCP need it), by digest; when the engine lacks it, it
+    /// is loaded from the Day-0 registry of `access` (see
+    /// [`kiti_day0::ensure_host_image`]) before falling back to a pull.
     pub async fn up(&self, access: &RegistryAccess) -> Result<IronicEndpoint, IronicError> {
-        let _ = access;
         let pki = Pki::for_workspace(&self.ws);
         let ca = pki.load_ca()?.ok_or(IronicError::NotInitialized)?;
         let layout = self.layout(&pki)?;
@@ -314,6 +321,7 @@ impl Ironic {
         }
 
         let runtime = Runtime::connect(RuntimePreference::Docker).await?;
+        kiti_day0::ensure_host_image(&self.ws, runtime.kind(), access, IRONIC_IMAGE).await?;
         runtime
             .ensure_image(IRONIC_IMAGE, PullPolicy::IfNotPresent, None)
             .await?;

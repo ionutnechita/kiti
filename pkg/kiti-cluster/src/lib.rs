@@ -338,7 +338,8 @@ pub async fn fetch(loaded: &LoadedKit) -> Result<FetchReport, ClusterError> {
         Provider::Kind(k) => k.fetch(&access).await?,
         Provider::Rke2(p) => p.fetch(&access).await?,
         Provider::Kubeadm(p) => p.fetch(&access).await?,
-        Provider::Capi(_) | Provider::Existing(_) => {
+        Provider::Capi(p) => p.fetch(&access).await?,
+        Provider::Existing(_) => {
             return Err(ClusterError::Unsupported {
                 provider: name,
                 what: "download only (`--download-only`)",

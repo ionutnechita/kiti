@@ -1017,7 +1017,8 @@ _arguments "${_arguments_options[@]}" : \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
 '--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '(--finish)--ca[Replace the CA\: with the kit'\''s \`spec.host.pki.ca\` when set, else a newly generated one]' \
-'--finish[End a CA rotation\: stop trusting the previous CA]' \
+'--finish[End the rotation\: drop the previous generation and stop trusting the previous CA. Refused while a certificate still needs it]' \
+'--force[With \`--finish\`\: even when certificates still need the previous CA]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -1714,8 +1715,8 @@ _kiti__subcmd__help__subcmd__os__subcmd__provision_commands() {
 (( $+functions[_kiti__subcmd__help__subcmd__pki_commands] )) ||
 _kiti__subcmd__help__subcmd__pki_commands() {
     local commands; commands=(
-'list:List the CA, the previous CA during a rotation, and every certificate bundle with its expiry' \
-'rotate:Reissue every certificate (with \`--ca\`\: replace the CA first), then restart the local registry with its new certificate' \
+'list:List the CA and every certificate bundle with its expiry and the CA that signed it; during a rotation, the previous generation too' \
+'rotate:Begin a rotation\: every certificate is reissued (with \`--ca\`\: from a new CA) when what uses it is next deployed. Without \`--ca\` the local registry is restarted with its new one right away; with it, by \`kiti init\` once \`kiti cluster build\` made nodes trust the new CA' \
     )
     _describe -t commands 'kiti help pki commands' commands "$@"
 }
@@ -1942,8 +1943,8 @@ _kiti__subcmd__os__subcmd__provision_commands() {
 (( $+functions[_kiti__subcmd__pki_commands] )) ||
 _kiti__subcmd__pki_commands() {
     local commands; commands=(
-'list:List the CA, the previous CA during a rotation, and every certificate bundle with its expiry' \
-'rotate:Reissue every certificate (with \`--ca\`\: replace the CA first), then restart the local registry with its new certificate' \
+'list:List the CA and every certificate bundle with its expiry and the CA that signed it; during a rotation, the previous generation too' \
+'rotate:Begin a rotation\: every certificate is reissued (with \`--ca\`\: from a new CA) when what uses it is next deployed. Without \`--ca\` the local registry is restarted with its new one right away; with it, by \`kiti init\` once \`kiti cluster build\` made nodes trust the new CA' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti pki commands' commands "$@"
@@ -1951,8 +1952,8 @@ _kiti__subcmd__pki_commands() {
 (( $+functions[_kiti__subcmd__pki__subcmd__help_commands] )) ||
 _kiti__subcmd__pki__subcmd__help_commands() {
     local commands; commands=(
-'list:List the CA, the previous CA during a rotation, and every certificate bundle with its expiry' \
-'rotate:Reissue every certificate (with \`--ca\`\: replace the CA first), then restart the local registry with its new certificate' \
+'list:List the CA and every certificate bundle with its expiry and the CA that signed it; during a rotation, the previous generation too' \
+'rotate:Begin a rotation\: every certificate is reissued (with \`--ca\`\: from a new CA) when what uses it is next deployed. Without \`--ca\` the local registry is restarted with its new one right away; with it, by \`kiti init\` once \`kiti cluster build\` made nodes trust the new CA' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti pki help commands' commands "$@"

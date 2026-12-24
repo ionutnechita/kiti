@@ -36,6 +36,33 @@ pub enum Day0Error {
     )]
     Unsupported(&'static str),
 
+    #[error("image `{0}` is not pinned by digest")]
+    #[diagnostic(code(kiti::day0::host_image_unpinned))]
+    HostImageUnpinned(String),
+
+    #[error("image `{image}` has no manifest for {platform}")]
+    #[diagnostic(code(kiti::day0::host_image_platform))]
+    HostImagePlatform { image: String, platform: String },
+
+    #[error("no images for this architecture ({0})")]
+    #[diagnostic(code(kiti::day0::host_image_arch))]
+    HostImageArch(&'static str),
+
+    #[error(
+        "image `{image}` was loaded from the Day-0 registry, but the image store does not resolve it"
+    )]
+    #[diagnostic(
+        code(kiti::day0::host_image_not_loaded),
+        help(
+            "the image store must keep manifest digests ({digest}); Docker with the containerd image store and Podman do"
+        )
+    )]
+    HostImageNotLoaded { image: String, digest: String },
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Exec(#[from] kiti_exec::ExecError),
+
     #[error(transparent)]
     #[diagnostic(transparent)]
     Secret(#[from] kiti_core::SecretError),

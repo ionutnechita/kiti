@@ -8,11 +8,14 @@
 //! <workspace>/.kiti/pki/
 //!   ca/ca.crt, ca/ca.key            the CA (key mode 0600)
 //!   <name>/tls.crt, tls.key, ca.crt one bundle per leaf
+//!   previous/ca/ca.crt, previous/<name>/tls.crt
+//!                                   the generation before a rotation
 //! ```
 //!
 //! - [`Pki::ensure_ca`] creates the CA once and afterwards only loads it; a
 //!   damaged, mismatched or expired CA is an error, never silently replaced.
-//!   Replacing it is the explicit [`Pki::rotate_ca`].
+//!   Replacing it is the explicit [`Pki::rotate_ca_to`], which keeps the
+//!   previous generation trusted until [`Pki::finish_rotation`].
 //! - [`Pki::ensure_leaf`] is idempotent: it reuses a bundle while it still fits
 //!   the request and reissues it otherwise, reporting why in [`Leaf::status`].
 //! - [`server_config`] / [`client_config`] turn bundles into rustls configs.
@@ -36,15 +39,15 @@ mod options;
 mod store;
 mod tls;
 
-pub use cert::{CLOCK_SKEW, CertInfo, spki_sha256};
+pub use cert::{CLOCK_SKEW, CertInfo, chain_to_ca, is_signed_by, spki_sha256};
 pub use error::{PkiError, Result};
 pub use options::{
     CaOptions, DEFAULT_CA_COMMON_NAME, DEFAULT_CA_VALIDITY, DEFAULT_LEAF_VALIDITY,
     DEFAULT_RENEW_BEFORE, KeyAlgorithm, LeafOptions, Usage,
 };
 pub use store::{
-    CA_CERT, CA_DIR, CA_KEY, Ca, IssueReason, Leaf, LeafStatus, PREVIOUS_CA, Pki, StoredCert,
-    TLS_CERT, TLS_KEY,
+    CA_CERT, CA_DIR, CA_KEY, Ca, Generation, IssueReason, Leaf, LeafStatus, PREVIOUS_DIR, Pki,
+    StoredCert, TLS_CERT, TLS_KEY,
 };
 pub use tls::{client_config, server_config};
 

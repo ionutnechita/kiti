@@ -145,3 +145,22 @@ fn own_pki() {
     );
     assert!(!c.contains(&"pki.registry"), "{c:?}");
 }
+
+#[test]
+fn own_issuer() {
+    let issuer = "issuer: {cert: i.pem, key: {file: i.key}}";
+    let ca = "ca: {cert: ca.pem, key: {file: ca.key}}";
+    let cm = "  services: {selected: [{name: cert-manager}]}\n";
+    let c = codes(&format!(
+        "spec:\n  host: {{pki: {{{issuer}}}}}\n  cluster: {{provider: kind}}\n{cm}"
+    ));
+    assert_eq!(c, ["pki.issuer"], "needs the CA");
+    let c = codes(&format!(
+        "spec:\n  host: {{pki: {{{ca}, {issuer}}}}}\n  cluster: {{provider: kind}}\n"
+    ));
+    assert_eq!(c, ["pki.issuer"], "unused without cert-manager");
+    let c = codes(&format!(
+        "spec:\n  host: {{pki: {{{ca}, {issuer}}}}}\n  cluster: {{provider: kind}}\n{cm}"
+    ));
+    assert!(c.is_empty(), "{c:?}");
+}

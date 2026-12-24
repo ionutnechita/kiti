@@ -6,7 +6,9 @@ Each system is a QEMU/KVM machine. "Power on" starts QEMU with the boot
 device currently requested (network or disk) and the boot mode (Legacy:
 SeaBIOS, UEFI: OVMF); "power off" stops it. Implements what Ironic's
 `redfish` hardware type uses: service root, Systems (power state, boot
-override, reset actions), Managers and Chassis, with HTTP Basic auth.
+override, reset actions), Managers (with a virtual CD drive) and Chassis,
+with HTTP Basic auth, over HTTP or HTTPS. Optionally a second disk
+(virtio or NVMe).
 Standard library only.
 """
 
@@ -18,17 +20,19 @@ import os
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
 RESET_TYPES = ["On", "ForceOff", "GracefulShutdown", "ForceRestart", "GracefulRestart", "PushPowerButton"]
-TARGETS = ["None", "Pxe", "Hdd"]
+TARGETS = ["None", "Pxe", "Hdd", "Cd"]
 ENABLED = ["Disabled", "Once", "Continuous"]
 MODES = ["Legacy", "UEFI"]
 
@@ -46,6 +50,10 @@ class Machine:
         self.cpus = args.cpus
         self.state = os.path.join(args.state, name)
         self.disk = os.path.join(self.state, "disk.qcow2")
+        self.disk2 = os.path.join(self.state, "disk2.qcow2") if args.disk2 else None
+        self.disk2_bus = args.disk2_bus
+        self.iso = os.path.join(self.state, "cd.iso")
+        self.media = None  # URL of the inserted virtual CD
         self.vars = os.path.join(self.state, "OVMF_VARS.fd")
         self.qmp = os.path.join(self.state, "qmp.sock")
         self.console = os.path.join(self.state, "console.log")
@@ -57,6 +65,8 @@ class Machine:
         os.makedirs(self.state, exist_ok=True)
         if not os.path.exists(self.disk):
             subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", self.disk, f"{args.disk}G"], check=True)
+        if self.disk2 and not os.path.exists(self.disk2):
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", self.disk2, f"{args.disk2}G"], check=True)
         if not os.path.exists(self.vars):
             shutil.copyfile(OVMF_VARS, self.vars)
         subprocess.run(["ip", "tuntap", "add", self.tap, "mode", "tap"], check=False, capture_output=True)
@@ -71,12 +81,14 @@ class Machine:
             if self.powered():
                 return
             target = self.boot["target"] if self.boot["enabled"] != "Disabled" else "None"
-            if target == "Pxe":
-                nic, disk = ",bootindex=1", ",bootindex=2"
-            elif target == "Hdd":
-                nic, disk = "", ",bootindex=1"
-            else:
-                nic, disk = ",bootindex=2", ",bootindex=1"
+            if target == "Cd" and not self.media:
+                target = "None"
+            # Boot order: (nic, first disk, second disk, CD). Like a BIOS,
+            # SeaBIOS only tries the first hard disk: the second disk (when
+            # present) comes first, as an operator would order the disks.
+            order = {"Pxe": (1, 3, 2, None), "Hdd": (None, 2, 1, None), "Cd": (None, 3, 2, 1)}
+            idx = ["" if i is None else f",bootindex={i}" for i in order.get(target, (3, 2, 1, None))]
+            nic, disk, disk2, cd = idx
             if self.boot["enabled"] == "Once":
                 self.boot["enabled"] = "Disabled"
             cmd = [
@@ -85,10 +97,26 @@ class Machine:
                 "-uuid", self.uuid, "-smbios", f"type=1,serial={self.name},uuid={self.uuid}",
                 "-drive", f"file={self.disk},if=none,id=disk0,format=qcow2,cache=unsafe,discard=unmap",
                 "-device", f"virtio-blk-pci,drive=disk0{disk}",
+            ]
+            if self.disk2:
+                # SeaBIOS cannot read NVMe disks of q35 machines with more
+                # than 2 GiB of memory: use virtio for legacy boot tests.
+                dev = f"nvme,serial={self.name}-nvme" if self.disk2_bus == "nvme" else "virtio-blk-pci"
+                cmd += [
+                    "-drive", f"file={self.disk2},if=none,id=disk2,format=qcow2,cache=unsafe,discard=unmap",
+                    "-device", f"{dev},drive=disk2{disk2}",
+                ]
+            if self.media:
+                cmd += [
+                    "-drive", f"file={self.iso},if=none,id=cd0,format=raw,media=cdrom,readonly=on",
+                    "-device", f"ide-cd,drive=cd0,bus=ide.0{cd}",
+                ]
+            cmd += [
                 "-netdev", f"tap,id=net0,ifname={self.tap},script=no,downscript=no",
                 "-device", f"virtio-net-pci,netdev=net0,mac={self.mac}{nic}",
                 "-display", "none", "-vga", "std",
-                "-serial", f"file:{self.console}",
+                "-chardev", f"file,id=console,path={self.console},append=on",
+                "-serial", "chardev:console",
                 "-qmp", f"unix:{self.qmp},server=on,wait=off",
             ]
             if self.boot["mode"] == "UEFI":
@@ -144,6 +172,40 @@ class Machine:
             self.start()
         else:
             raise ValueError(kind)
+
+    def insert(self, url):
+        """Download the image now, as BMCs do when the media is inserted."""
+        log(f"{self.name}: virtual media insert {url}")
+        tmp = self.iso + ".part"
+        with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        os.replace(tmp, self.iso)
+        self.media = url
+
+    def eject(self):
+        log(f"{self.name}: virtual media eject")
+        self.media = None
+
+    def cd(self):
+        return {
+            "@odata.type": "#VirtualMedia.v1_3_0.VirtualMedia",
+            "@odata.id": f"/redfish/v1/Managers/{self.name}/VirtualMedia/Cd",
+            "Id": "Cd",
+            "Name": "Virtual CD",
+            "MediaTypes": ["CD", "DVD"],
+            "ConnectedVia": "URI" if self.media else "NotConnected",
+            "Image": self.media,
+            "ImageName": os.path.basename(self.media) if self.media else None,
+            "Inserted": self.media is not None,
+            "WriteProtected": True,
+            "TransferProtocolType": None,
+            "Actions": {
+                "#VirtualMedia.InsertMedia": {
+                    "target": f"/redfish/v1/Managers/{self.name}/VirtualMedia/Cd/Actions/VirtualMedia.InsertMedia"},
+                "#VirtualMedia.EjectMedia": {
+                    "target": f"/redfish/v1/Managers/{self.name}/VirtualMedia/Cd/Actions/VirtualMedia.EjectMedia"},
+            },
+        }
 
     def system(self):
         sid = f"/redfish/v1/Systems/{self.name}"
@@ -202,6 +264,7 @@ class Machine:
             "ManagerType": "BMC",
             "UUID": self.uuid,
             "Status": {"State": "Enabled", "Health": "OK"},
+            "VirtualMedia": {"@odata.id": f"/redfish/v1/Managers/{self.name}/VirtualMedia"},
             "Links": {
                 "ManagerForServers": [{"@odata.id": f"/redfish/v1/Systems/{self.name}"}],
                 "ManagerForChassis": [{"@odata.id": f"/redfish/v1/Chassis/{self.name}"}],
@@ -321,6 +384,15 @@ class Handler(BaseHTTPRequestHandler):
                     [f"{path}/nic0"]))
             if len(parts) == 4 and parts[3] == "nic0":
                 return self.reply(200, m.nic())
+        if len(parts) >= 3 and parts[0] == "Managers" and parts[2] == "VirtualMedia" and self.machine(parts[1]):
+            m = self.machine(parts[1])
+            if len(parts) == 3:
+                return self.reply(200, collection(
+                    f"Managers/{m.name}/VirtualMedia",
+                    "VirtualMediaCollection.VirtualMediaCollection",
+                    [f"{path}/Cd"]))
+            if len(parts) == 4 and parts[3] == "Cd":
+                return self.reply(200, m.cd())
         self.error(404, f"{path} not found")
 
     def do_PATCH(self):
@@ -362,6 +434,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(400, f"ResetType {kind!r} not in {RESET_TYPES}")
             self.machine(parts[1]).reset(kind)
             return self.reply(204)
+        if len(parts) == 6 and parts[0] == "Managers" and parts[2:5] == ["VirtualMedia", "Cd", "Actions"] \
+                and self.machine(parts[1]):
+            m = self.machine(parts[1])
+            if parts[5] == "VirtualMedia.EjectMedia":
+                m.eject()
+                return self.reply(204)
+            if parts[5] == "VirtualMedia.InsertMedia":
+                image = (self.body() or {}).get("Image")
+                if not image:
+                    return self.error(400, "Image is required")
+                try:
+                    m.insert(image)
+                except (OSError, ValueError) as e:
+                    log(f"{m.name}: virtual media: {e}")
+                    return self.error(400, f"cannot fetch {image}: {e}")
+                return self.reply(204)
         self.error(404, f"{path} not found")
 
 
@@ -375,6 +463,9 @@ def main():
     p.add_argument("--memory", type=int, default=3072, help="MiB")
     p.add_argument("--cpus", type=int, default=2)
     p.add_argument("--disk", type=int, default=20, help="GiB")
+    p.add_argument("--disk2", type=int, default=0, help="GiB of a second disk; 0: none")
+    p.add_argument("--disk2-bus", choices=["virtio", "nvme"], default="virtio")
+    p.add_argument("--tls-dir", help="serve HTTPS with tls.crt/tls.key from here")
     p.add_argument("--boot-mode", choices=MODES, default="Legacy")
     p.add_argument("--state", default="/var/lib/bmc")
     args = p.parse_args()
@@ -391,6 +482,12 @@ def main():
     srv.daemon_threads = True
     srv.machines = machines
     srv.auth = f"Basic {token}"
+    scheme = "http"
+    if args.tls_dir:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(os.path.join(args.tls_dir, "tls.crt"), os.path.join(args.tls_dir, "tls.key"))
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        scheme = "https"
 
     def shutdown(*_):
         for m in machines.values():
@@ -399,7 +496,7 @@ def main():
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
-    log(f"Redfish on {args.listen}:{args.port}: {', '.join(machines)}")
+    log(f"Redfish on {scheme}://{args.listen}:{args.port}: {', '.join(machines)}")
     srv.serve_forever()
 
 

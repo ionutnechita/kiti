@@ -26,7 +26,10 @@ kiti runs Ironic (standalone) on the Day-0 host in three containers:
 Each node network-boots into the Ironic agent (pinned by sha256, trusting the
 workspace CA), which writes the image to its disk over TLS. The node then
 boots the image from disk. Only the iPXE hop (agent kernel and initramfs) uses
-plain HTTP, because firmware cannot do TLS.
+plain HTTP, because firmware cannot do TLS. With virtual-media protocols the
+BMC fetches the deploy ISO from the same plain-HTTP port
+(`http://<address>:6180/redfish/…`); the ISO carries only the agent and the
+kiti CA.
 
 The image is downloaded once into the cache and verified against
 `spec.os.image.checksum`. qcow2 images are converted to raw before they are
@@ -79,18 +82,21 @@ BMC addresses: `redfish://`, `redfish+https://` (TLS verified against
 `bmc.caFile` or the system roots, unless `bmc.insecure`), `redfish+http://`,
 `ipmi://host[:port]` and `irmc://host[:port]`. Protocols:
 
-| `bmc.protocol` | Ironic driver | boot |
-|---|---|---|
-| `redfish` | `redfish` | iPXE |
-| `redfish-virtualmedia` | `redfish` | virtual media |
-| `idrac-redfish` | `idrac` | iPXE |
-| `idrac-virtualmedia` | `idrac` | virtual media |
-| `ilo5-redfish` | `redfish` | iPXE |
-| `irmc` | `irmc` | iPXE |
-| `ipmi` | `ipmi` | iPXE | Nodes without a BMC are rejected
-(`os.bmc`).
+| `bmc.protocol` | Ironic driver | boot | tested in the lab |
+|---|---|---|---|
+| `redfish` | `redfish` | iPXE | yes (HTTP and HTTPS with `caFile`) |
+| `redfish-virtualmedia` | `redfish` | virtual media | yes |
+| `idrac-redfish` | `idrac` | iPXE | yes (standard Redfish only) |
+| `idrac-virtualmedia` | `idrac` | virtual media | no: needs Dell's OEM `ImportSystemConfiguration`, which only a real iDRAC has |
+| `ilo5-redfish` | `redfish` | iPXE | yes |
+| `irmc` | — | — | refused (`os.bmc.protocol`, `metal3.bmc.protocol`): the bundled Ironic has no iRMC driver; iRMC S5 and later speak Redfish, use `redfish` |
+| `ipmi` | `ipmi` | iPXE | no |
 
-Findings: `os.bmc`, `os.bmc.address`, `os.ssh`, `os.ssh.key`, `os.ssh.user`,
+Nodes without a BMC are rejected (`os.bmc`). If Ironic cannot verify a BMC
+(address, credentials or certificate), `kiti os provision` stops with
+`kiti::os::bmc` and Ironic's reason.
+
+Findings: `os.bmc`, `os.bmc.address`, `os.bmc.protocol`, `os.ssh`, `os.ssh.key`, `os.ssh.user`,
 `os.ssh.host-key`, `os.address`, `os.address.range`, `os.network.prefix`,
 `os.network.range`, `os.mac`, `image.checksum`.
 
@@ -122,7 +128,8 @@ kiti applies `kernelArgs` over SSH after the first boot (with `grubby`, or a
 ## Bare-metal lab
 
 ```sh
-cargo xtask bmc up --dir DIR --prefix P --subnet S [--count N] [--memory 3072] [--boot-mode legacy|uefi]
+cargo xtask bmc up --dir DIR --prefix P --subnet S [--count N] [--memory 3072] [--boot-mode legacy|uefi] \
+    [--disk GiB] [--disk2 GiB [--disk2-bus virtio|nvme]] [--tls]
 cargo xtask bmc down --prefix P
 ```
 
@@ -130,4 +137,18 @@ starts empty QEMU/KVM VMs in a container, each behind a Redfish emulator, on
 the Docker network `P-net` (172.30.S.0/24; the host is 172.30.S.1 on the
 bridge `P-br`). It writes `DIR/nodes.yaml`: the `spec.nodes` fragment and the
 provisioning network values to copy into the kit. Each VM needs about 3 GiB of
-memory. Legacy BIOS boot is the tested path.
+memory. The host's NAT gives the nodes internet access (for `packages`).
+
+The emulator implements standard Redfish (power, boot override, a virtual CD
+for virtual media), no vendor OEM extensions. `--tls` serves it over HTTPS
+with a certificate from a test CA, written to `DIR/bmc-ca.crt` and set as
+`caFile` in `nodes.yaml`. `--disk2` adds a second disk that comes first in the
+firmware's disk order, to test `rootDevice` (`/dev/vdb`, or `/dev/nvme0n1`
+with `--disk2-bus nvme`). SeaBIOS cannot read NVMe disks of VMs with more than
+2 GiB of memory: use NVMe with `--boot-mode uefi`.
+
+Tested end to end on the lab: legacy and UEFI boot, `rootDevice`,
+`kernelArgs`, `packages`, `userData`, `spec.host.ntp`, and the `redfish`,
+`redfish-virtualmedia`, `idrac-redfish` and `ilo5-redfish` protocols
+(Redfish over HTTPS verified with `caFile`). Not covered: `uefi-secure-boot`
+(the lab firmware is not secure-boot), IPMI, and more than one VM at a time.

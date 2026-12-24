@@ -262,6 +262,9 @@ pub struct CertInfo {
     pub serial: String,
     /// Whether `basicConstraints` says `CA:true`.
     pub is_ca: bool,
+    /// `pathLenConstraint` of a CA: how many intermediate CAs may follow
+    /// it (`None` when unconstrained or not a CA).
+    pub path_len: Option<u32>,
     /// Public-key pin, see [`spki_sha256`].
     pub spki_sha256: String,
 }
@@ -288,6 +291,7 @@ impl CertInfo {
             not_after: to_datetime(cert.validity().not_after),
             serial: hex::encode(cert.raw_serial()),
             is_ca: cert.is_ca(),
+            path_len: path_len(&cert),
             spki_sha256: spki_pin(&cert),
         })
     }
@@ -295,5 +299,158 @@ impl CertInfo {
     /// Whether the certificate is within its validity period at `at`.
     pub fn is_valid_at(&self, at: OffsetDateTime) -> bool {
         self.not_before <= at && at < self.not_after
+    }
+}
+
+/// `pathLenConstraint` of a certificate, `None` when unconstrained.
+pub(crate) fn path_len(cert: &X509Certificate<'_>) -> Option<u32> {
+    match cert.basic_constraints() {
+        Ok(Some(bc)) => bc.value.path_len_constraint,
+        _ => None,
+    }
+}
+
+/// Whether `child` names `parent` as its issuer and carries its signature.
+pub(crate) fn verifies(child: &X509Certificate<'_>, parent: &X509Certificate<'_>) -> bool {
+    child.issuer().as_raw() == parent.subject().as_raw()
+        && child.verify_signature(Some(parent.public_key())).is_ok()
+}
+
+/// Whether the first certificate of `cert_pem` was signed by the first
+/// certificate of `issuer_pem`. Unparsable input is `false`.
+pub fn is_signed_by(cert_pem: &str, issuer_pem: &str) -> bool {
+    let (Ok(c), Ok(i)) = (pem_to_der(cert_pem), pem_to_der(issuer_pem)) else {
+        return false;
+    };
+    match (parse_der(&c), parse_der(&i)) {
+        (Ok(c), Ok(i)) => verifies(&c, &i),
+        _ => false,
+    }
+}
+
+/// Whether any certificate of the CA file `ca_pem` (the CA, then e.g. its
+/// root) signed the first certificate of `cert_pem`.
+pub(crate) fn signed_by_any(cert_pem: &str, ca_pem: &str) -> bool {
+    pem_blocks(ca_pem)
+        .iter()
+        .any(|ca| is_signed_by(cert_pem, ca))
+}
+
+/// The `CERTIFICATE` blocks of a PEM text, each with its armour lines.
+pub(crate) fn pem_blocks(pem: &str) -> Vec<String> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let mut out = Vec::new();
+    let mut rest = pem;
+    while let Some(start) = rest.find(BEGIN) {
+        let Some(len) = rest[start..].find(END) else {
+            break;
+        };
+        let end = start + len + END.len();
+        out.push(format!("{}\n", &rest[start..end]));
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// Check that the intermediate CA at the start of `cert_pem` chains to
+/// the workspace CA file `ca_pem` (its first certificate or one that
+/// follows it there, e.g. the organisation's root), through the other
+/// certificates of `cert_pem` if needed, with every path-length
+/// constraint respected and every certificate valid now.
+///
+/// Returns the chain to hand to an issuer: the intermediate, the
+/// certificates linking it, then the anchor and what follows it in
+/// `ca_pem`. Errors are human-readable reasons.
+pub fn chain_to_ca(ca_pem: &str, cert_pem: &str) -> Result<String, String> {
+    chain_at(ca_pem, cert_pem, OffsetDateTime::now_utc())
+}
+
+/// [`chain_to_ca`] at `now`.
+pub(crate) fn chain_at(
+    ca_pem: &str,
+    cert_pem: &str,
+    now: OffsetDateTime,
+) -> Result<String, String> {
+    let parse_all = |pem: &str| -> Result<Vec<(String, CertificateDer<'static>)>, String> {
+        pem_blocks(pem)
+            .into_iter()
+            .map(|b| pem_to_der(&b).map(|d| (b, d)))
+            .collect()
+    };
+    let anchors = parse_all(ca_pem)?;
+    let given = parse_all(cert_pem)?;
+    if anchors.is_empty() {
+        return Err("the CA file holds no certificate".into());
+    }
+    let Some((first_pem, _)) = given.first() else {
+        return Err("no certificate found".into());
+    };
+    let anchors_x: Vec<_> = anchors
+        .iter()
+        .map(|(_, d)| parse_der(d))
+        .collect::<Result<_, _>>()?;
+    let given_x: Vec<_> = given
+        .iter()
+        .map(|(_, d)| parse_der(d))
+        .collect::<Result<_, _>>()?;
+    let at = ASN1Time::from(now);
+    let usable_ca = |c: &X509Certificate<'_>| -> Result<(), String> {
+        let can_sign = matches!(c.key_usage(), Ok(Some(ku)) if ku.value.key_cert_sign());
+        if !c.is_ca() || !can_sign {
+            return Err(format!(
+                "`{}` is not a CA (needs CA:true and keyCertSign)",
+                c.subject()
+            ));
+        }
+        if !c.validity().is_valid_at(at) {
+            return Err(format!(
+                "`{}` is not valid now (expired or not yet valid)",
+                c.subject()
+            ));
+        }
+        Ok(())
+    };
+    usable_ca(&given_x[0])?;
+    let mut path = vec![first_pem.clone()];
+    let mut used = vec![0usize];
+    let mut cur = 0usize;
+    loop {
+        let child = &given_x[cur];
+        if let Some(k) = anchors_x.iter().position(|a| verifies(child, a)) {
+            let anchor = &anchors_x[k];
+            if path_len(anchor).is_some_and(|n| (n as usize) < path.len()) {
+                return Err(format!(
+                    "`{}` allows {} intermediate CA(s) below it (path length); have a CA \
+                     without that limit (e.g. the organisation's root) issue the intermediate",
+                    anchor.subject(),
+                    path_len(anchor).unwrap_or_default()
+                ));
+            }
+            if !anchor.validity().is_valid_at(at) {
+                return Err(format!("`{}` is not valid now", anchor.subject()));
+            }
+            let mut out = path.concat();
+            for (pem, _) in &anchors[k..] {
+                out.push_str(pem);
+            }
+            return Ok(out);
+        }
+        let next = (0..given_x.len()).find(|i| !used.contains(i) && verifies(child, &given_x[*i]));
+        let Some(next) = next else {
+            return Err(format!(
+                "`{}` does not chain to the workspace CA `{}`",
+                child.subject(),
+                anchors_x[0].subject()
+            ));
+        };
+        let parent = &given_x[next];
+        usable_ca(parent)?;
+        if path_len(parent).is_some_and(|n| (n as usize) < path.len()) {
+            return Err(format!("path length of `{}` exceeded", parent.subject()));
+        }
+        path.push(given[next].0.clone());
+        used.push(next);
+        cur = next;
     }
 }

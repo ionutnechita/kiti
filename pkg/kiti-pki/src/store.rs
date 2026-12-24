@@ -29,8 +29,9 @@ pub const TLS_KEY: &str = "tls.key";
 
 /// The PKI store of one workspace.
 ///
-/// Layout: `<root>/ca/{ca.crt,ca.key}` and `<root>/<name>/{tls.crt,tls.key,ca.crt}`.
-/// Keys are written with mode `0600`, directories with `0700`.
+/// Layout: `<root>/ca/{ca.crt,ca.key}` and `<root>/<name>/{tls.crt,tls.key,ca.crt}`;
+/// during a rotation `<root>/previous/` keeps the certificates as they
+/// were before it. Keys are written with mode `0600`, directories with `0700`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pki {
     root: PathBuf,
@@ -109,13 +110,10 @@ impl Pki {
         .map(Some)
     }
 
-    /// Replace the CA with a newly generated one.
-    ///
-    /// Every leaf issued by the previous CA stops verifying; [`Pki::ensure_leaf`]
-    /// reissues them on its next call.
+    /// Replace the CA with a newly generated one: [`Pki::rotate_ca_to`]
+    /// without an imported CA.
     pub fn rotate_ca(&self, opts: &CaOptions) -> Result<Ca> {
-        tracing::warn!(dir = %self.ca_dir().display(), "rotating workspace CA");
-        self.write_ca(opts)
+        self.rotate_ca_to(opts, None)
     }
 
     fn write_ca(&self, opts: &CaOptions) -> Result<Ca> {
@@ -154,7 +152,9 @@ impl Pki {
         let reason = match read_bundle(&paths)? {
             None => IssueReason::Missing,
             Some((cert_pem, key_pem)) => {
-                match check_leaf(ca, opts, &sans, &cert_pem, &key_pem, now) {
+                match check_leaf(ca, opts, &sans, &cert_pem, &key_pem, now)
+                    .and_then(|()| self.not_rotating(name, &cert_pem))
+                {
                     Ok(()) => {
                         tracing::debug!(bundle = name, "reusing certificate");
                         if read_optional(&paths.ca)?.as_deref() != Some(ca.cert_pem()) {
@@ -197,7 +197,9 @@ impl Pki {
         let reason = match read_bundle(&paths)? {
             None => IssueReason::Missing,
             Some((cert_pem, key_pem)) => {
-                match check_intermediate(ca, opts, &cert_pem, &key_pem, now) {
+                match check_intermediate(ca, opts, &cert_pem, &key_pem, now)
+                    .and_then(|()| self.not_rotating(name, &cert_pem))
+                {
                     Ok(()) => {
                         if read_optional(&paths.ca)?.as_deref() != Some(ca.cert_pem()) {
                             write(&paths.ca, ca.cert_pem(), MODE_PUBLIC)?;
@@ -273,10 +275,7 @@ impl Ca {
                 not_after,
             });
         }
-        let path_len = match x509.basic_constraints() {
-            Ok(Some(bc)) => bc.value.path_len_constraint,
-            _ => None,
-        };
+        let path_len = cert::path_len(&x509);
         let lifetime = not_after - cert::to_datetime(x509.validity().not_before);
         if not_after - now < lifetime / 10 {
             tracing::warn!(%not_after, "workspace CA expires soon; plan a rotation");
@@ -458,6 +457,8 @@ pub enum IssueReason {
     AlgorithmChanged,
     /// The certificate was not signed by the current CA (e.g. after rotation).
     NotSignedByCa,
+    /// A rotation is in progress and this certificate predates it.
+    Rotated,
     /// Common name or organization differ.
     SubjectChanged,
     /// A requested SAN is missing.
@@ -480,6 +481,7 @@ impl fmt::Display for IssueReason {
             Self::KeyMismatch => f.write_str("key does not match certificate"),
             Self::AlgorithmChanged => f.write_str("key algorithm changed"),
             Self::NotSignedByCa => f.write_str("not signed by the current CA"),
+            Self::Rotated => f.write_str("issued before the rotation in progress"),
             Self::SubjectChanged => f.write_str("subject changed"),
             Self::SansChanged => f.write_str("subject alternative names changed"),
             Self::UsageChanged => f.write_str("key usage changed"),
@@ -636,6 +638,9 @@ fn check_bundle_name(name: &str) -> Result<()> {
     if name == CA_DIR {
         return invalid("is reserved for the CA");
     }
+    if name == PREVIOUS_DIR {
+        return invalid("is reserved for the previous generation during a rotation");
+    }
     let mut bytes = name.bytes();
     let first_ok = bytes
         .next()
@@ -698,6 +703,7 @@ mod tests {
         for bad in [
             "",
             "ca",
+            "previous",
             "..",
             ".hidden",
             "a/b",
@@ -725,4 +731,4 @@ mod tests {
 // Bring-your-own CA, rotation and listing (needs this module's internals).
 #[path = "import.rs"]
 mod import;
-pub use import::{PREVIOUS_CA, StoredCert};
+pub use import::{Generation, PREVIOUS_DIR, StoredCert};

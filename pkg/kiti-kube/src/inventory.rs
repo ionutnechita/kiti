@@ -85,7 +85,8 @@ pub enum Propagation {
 /// Options for deleting objects and sets.
 #[derive(Debug, Clone)]
 pub struct DeleteOptions {
-    /// Propagation policy (default foreground).
+    /// Propagation policy (default foreground). Custom resources are
+    /// always deleted in the background (their operators clean up).
     pub propagation: Propagation,
     /// How long to wait for each tier of objects to disappear.
     pub wait: WaitOptions,
@@ -186,6 +187,31 @@ pub(crate) fn deletion_tiers(refs: Vec<ObjectRef>) -> Vec<Vec<ObjectRef>> {
         tiers.entry(std::cmp::Reverse(tier)).or_default().push(r);
     }
     tiers.into_values().collect()
+}
+
+/// Custom resources are deleted in the background whatever `default`:
+/// their operators clean up (finalizers) while the workloads the resource
+/// owns still run. In the foreground those would go first (a `CephCluster`
+/// would lose its mons before Rook could delete its pools).
+fn propagation_for(r: &ObjectRef, default: Propagation) -> Propagation {
+    if Tier::of(r, r.namespace.is_some()) == Tier::Custom {
+        Propagation::Background
+    } else {
+        default
+    }
+}
+
+/// `(apiVersion, kind)` of a CRD's stored version.
+fn crd_storage_kind(crd: &serde_json::Value) -> Option<(String, String)> {
+    let spec = &crd["spec"];
+    let group = spec["group"].as_str()?;
+    let kind = spec["names"]["kind"].as_str()?;
+    let version = spec["versions"]
+        .as_array()?
+        .iter()
+        .find(|v| v["storage"].as_bool() == Some(true))?["name"]
+        .as_str()?;
+    Some((format!("{group}/{version}"), kind.to_owned()))
 }
 
 fn encode_record(refs: &[ObjectRef]) -> String {
@@ -338,17 +364,42 @@ impl KubeClient {
         owner: Option<&str>,
         opts: &DeleteOptions,
     ) -> Result<Vec<DeleteResult>, KubeError> {
-        let params = DeleteParams {
-            propagation_policy: Some(match opts.propagation {
+        let params = |propagation| DeleteParams {
+            propagation_policy: Some(match propagation {
                 Propagation::Foreground => PropagationPolicy::Foreground,
                 Propagation::Background => PropagationPolicy::Background,
             }),
             ..DeleteParams::default()
         };
+        // Custom resources of CRDs about to go that are not members (made
+        // at runtime, by operators or users) go right after the members'
+        // own: the API server would delete them with their CRD anyway, once
+        // the operators that clear their finalizers are gone. Owned ones are
+        // left to the garbage collector (their owner's finalizer may need
+        // them).
+        let mut others = if opts.dry_run {
+            Vec::new()
+        } else {
+            self.instances_of_doomed_crds(&objects, owner).await?
+        };
         let mut results = Vec::new();
+        let mut tiers: Vec<(Vec<ObjectRef>, Option<&str>)> = Vec::new();
         for tier in deletion_tiers(objects) {
+            let custom = tier
+                .first()
+                .is_some_and(|r| Tier::of(r, r.namespace.is_some()) == Tier::Custom);
+            if !custom && !others.is_empty() {
+                tiers.push((std::mem::take(&mut others), None));
+            }
+            tiers.push((tier, owner));
+        }
+        if !others.is_empty() {
+            tiers.push((others, None));
+        }
+        for (tier, owner) in tiers {
             let mut waiting = Vec::new();
             for r in tier {
+                let params = params(propagation_for(&r, opts.propagation));
                 let action = self.delete_one(&r, owner, &params, opts.dry_run).await?;
                 if action == DeleteAction::Deleted {
                     waiting.push(r.clone());
@@ -360,6 +411,58 @@ impl KubeClient {
             }
         }
         Ok(results)
+    }
+
+    /// Instances of the CRDs among `objects` that will be deleted (they
+    /// exist and, with `owner`, carry its label), other than `objects` and
+    /// other than those with an owner.
+    async fn instances_of_doomed_crds(
+        &self,
+        objects: &[ObjectRef],
+        owner: Option<&str>,
+    ) -> Result<Vec<ObjectRef>, KubeError> {
+        let mut out = Vec::new();
+        for r in objects.iter().filter(|r| r.is_crd()) {
+            let Some(crd) = self.get(r).await? else {
+                continue;
+            };
+            let label = crd
+                .metadata
+                .labels
+                .as_ref()
+                .and_then(|l| l.get(INVENTORY_LABEL));
+            if owner.is_some_and(|o| label.map(String::as_str) != Some(o)) {
+                continue;
+            }
+            let Some((api_version, kind)) = crd_storage_kind(&crd.data) else {
+                continue;
+            };
+            for o in self
+                .list(&api_version, &kind, None)
+                .await?
+                .unwrap_or_default()
+            {
+                let owned = o
+                    .metadata
+                    .owner_references
+                    .as_ref()
+                    .is_some_and(|v| !v.is_empty());
+                let Some(name) = o.metadata.name.as_deref().filter(|_| !owned) else {
+                    continue;
+                };
+                let i = ObjectRef::new(&api_version, &kind, o.metadata.namespace.as_deref(), name);
+                if !objects.contains(&i) {
+                    out.push(i);
+                }
+            }
+        }
+        if !out.is_empty() {
+            tracing::info!(
+                objects = out.len(),
+                "deleting custom resources of CRDs to delete"
+            );
+        }
+        Ok(out)
     }
 
     async fn delete_one(
@@ -455,6 +558,30 @@ mod tests {
         );
         assert_eq!(u.len(), 2);
         assert!(u.iter().any(|x| x.version == "v1" && x.kind == "Widget"));
+    }
+
+    #[test]
+    fn stored_kind_of_a_crd() {
+        let crd = serde_json::json!({"spec": {
+            "group": "csi.ceph.io", "names": {"kind": "ClientProfile"},
+            "versions": [{"name": "v1beta1", "storage": false}, {"name": "v1", "storage": true}],
+        }});
+        assert_eq!(
+            crd_storage_kind(&crd),
+            Some(("csi.ceph.io/v1".into(), "ClientProfile".into()))
+        );
+        assert_eq!(crd_storage_kind(&serde_json::json!({"spec": {}})), None);
+    }
+
+    #[test]
+    fn custom_resources_are_deleted_in_the_background() {
+        let fg = Propagation::Foreground;
+        let cluster = r("ceph.rook.io/v1", "CephCluster", Some("rook-ceph"), "c");
+        assert_eq!(propagation_for(&cluster, fg), Propagation::Background);
+        let web = r("apps/v1", "Deployment", Some("demo"), "web");
+        assert_eq!(propagation_for(&web, fg), fg);
+        let ns = r("v1", "Namespace", None, "demo");
+        assert_eq!(propagation_for(&ns, fg), fg);
     }
 
     #[test]

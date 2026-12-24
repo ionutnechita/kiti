@@ -18,6 +18,7 @@ pub mod ids {
     pub const SERVICES_CATALOG: &str = "services.catalog";
     pub const WORKSPACE: &str = "workspace.init";
     pub const PKI_CERT: &str = "pki.cert";
+    pub const PKI_CA: &str = "pki.ca";
     pub const REGISTRY_PORT: &str = "registry.port";
     pub const REGISTRY_REACHABLE: &str = "registry.reachable";
     pub const NODE_TCP: &str = "node.tcp";
@@ -258,6 +259,47 @@ pub(crate) fn certificate(
         )
     } else {
         Check::ok(ids::PKI_CERT, format!("valid until {date} ({days} days)"))
+    };
+    check.on(name)
+}
+
+/// `pki.ca` for the workspace CA or the cluster issuer (`name`): its path
+/// length and expiry. `issuer_missing`: cert-manager is selected but no
+/// intermediate exists or is given, so the CA must be able to sign one.
+pub(crate) fn ca_limits(
+    name: &str,
+    path_len: Option<u32>,
+    not_after: OffsetDateTime,
+    issuer_missing: bool,
+    now: OffsetDateTime,
+) -> Check {
+    let days = (not_after - now).whole_days();
+    let len = path_len.map_or_else(|| "unlimited".to_owned(), |n| n.to_string());
+    let summary = format!(
+        "path length {len}, expires {} ({days} days)",
+        not_after.date()
+    );
+    let check = if now >= not_after {
+        Check::fail(
+            ids::PKI_CA,
+            summary,
+            "`kiti pki rotate --ca` replaces the CA (`kiti service deploy` reissues the issuer)",
+        )
+    } else if issuer_missing && path_len == Some(0) {
+        Check::warn(
+            ids::PKI_CA,
+            format!("{summary}: cannot sign cert-manager's `kiti-ca` intermediate"),
+            "give an intermediate your organisation issued in `spec.host.pki.issuer`, or \
+             replace the CA with `kiti pki rotate --ca`",
+        )
+    } else if days < CERT_WARN_DAYS {
+        Check::warn(
+            ids::PKI_CA,
+            summary,
+            "plan a rotation: `kiti pki rotate --ca`",
+        )
+    } else {
+        Check::ok(ids::PKI_CA, summary)
     };
     check.on(name)
 }
@@ -591,6 +633,33 @@ mod tests {
         assert_eq!(i.state, "UP");
         assert_eq!(i.addresses.len(), 2);
         assert_eq!(parse_ip_addr("[]"), None);
+    }
+
+    #[test]
+    fn ca_path_length_and_expiry() {
+        let now = OffsetDateTime::now_utc();
+        let c = ca_limits("ca", Some(1), now + 400 * DAY, true, now);
+        assert_eq!((c.id, c.status), (ids::PKI_CA, CheckStatus::Ok));
+        assert!(c.detail.contains("path length 1"), "{}", c.detail);
+        let c = ca_limits("ca", None, now + 400 * DAY, false, now);
+        assert!(c.detail.contains("path length unlimited"), "{}", c.detail);
+        // Path length 0 matters only when an intermediate must be issued.
+        assert_eq!(
+            ca_limits("ca", Some(0), now + 400 * DAY, true, now).status,
+            CheckStatus::Warn
+        );
+        assert_eq!(
+            ca_limits("ca", Some(0), now + 400 * DAY, false, now).status,
+            CheckStatus::Ok
+        );
+        assert_eq!(
+            ca_limits("ca", Some(1), now + 10 * DAY, false, now).status,
+            CheckStatus::Warn
+        );
+        assert_eq!(
+            ca_limits("cluster-issuer", Some(0), now - DAY, false, now).status,
+            CheckStatus::Fail
+        );
     }
 
     #[test]

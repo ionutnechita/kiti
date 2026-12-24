@@ -250,7 +250,8 @@ impl IronicClient {
     }
 
     /// Poll until no provision state transition is pending; returns the
-    /// node in whatever state it settled.
+    /// node in whatever state it settled. A failure state counts as
+    /// settled (Ironic keeps the target it failed to reach).
     pub async fn wait_settled(&self, id: &str, timeout: Duration) -> Result<Node, IronicError> {
         let start = Instant::now();
         loop {
@@ -259,7 +260,7 @@ impl IronicClient {
                 status: 404,
                 message: "node disappeared".into(),
             })?;
-            if node.target_provision_state.is_none() {
+            if settled(&node) {
                 return Ok(node);
             }
             if start.elapsed() > timeout {
@@ -295,11 +296,10 @@ impl IronicClient {
                 tracing::info!(node = id, state = %node.provision_state, "provision state");
                 seen.clone_from(&node.provision_state);
             }
-            let settled = node.target_provision_state.is_none();
-            if node.provision_state == want && settled {
+            if node.provision_state == want && node.target_provision_state.is_none() {
                 return Ok(node);
             }
-            if settled && is_failure(&node.provision_state) {
+            if is_failure(&node.provision_state) {
                 return Err(IronicError::Provision {
                     node: id.to_owned(),
                     state: node.provision_state,
@@ -342,6 +342,12 @@ fn is_failure(state: &str) -> bool {
     state.ends_with(" failed") || state == "error"
 }
 
+/// No transition pending: no target, or a failure state (`deploy failed`
+/// keeps `target_provision_state: active`).
+fn settled(node: &Node) -> bool {
+    node.target_provision_state.is_none() || is_failure(&node.provision_state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +379,23 @@ mod tests {
         .unwrap();
         assert_eq!(n.provision_state, "active");
         assert!(n.target_provision_state.is_none());
+        assert!(settled(&n));
+    }
+
+    #[test]
+    fn failed_deploy_is_settled() {
+        // What Ironic reports after a failed deploy: the target stays.
+        let n: Node = serde_json::from_value(json!({
+            "uuid": "u", "provision_state": "deploy failed",
+            "target_provision_state": "active",
+            "last_error": "Failed to prepare to deploy."
+        }))
+        .unwrap();
+        assert!(settled(&n));
+        let n: Node = serde_json::from_value(json!({
+            "uuid": "u", "provision_state": "deploying", "target_provision_state": "active"
+        }))
+        .unwrap();
+        assert!(!settled(&n));
     }
 }

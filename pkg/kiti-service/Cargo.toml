@@ -38,6 +38,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]
