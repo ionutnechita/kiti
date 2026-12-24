@@ -108,6 +108,9 @@ All notable changes to this project are documented here. The format follows
   for it.
 
 ### Fixed
+- Docker daemons older than the client's API version are reached: the version is negotiated
+  without an API prefix.
+- `kiti status` counts the `kiti-ca` issuer as expected when cert-manager is selected.
 - The example kits rke2, kubeadm, pxe and capi-metal3 selected a service missing from the
   catalog.
 - Harbor projects are created before images are mirrored into Harbor.

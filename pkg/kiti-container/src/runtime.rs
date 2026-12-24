@@ -315,23 +315,25 @@ async fn probe(endpoint: &Endpoint) -> Result<(Docker, SystemVersion), String> {
             if !p.exists() {
                 return Err("socket not found".into());
             }
-            Docker::connect_with_unix(
-                &p.to_string_lossy(),
-                CLIENT_TIMEOUT_SECS,
-                bollard::API_DEFAULT_VERSION,
-            )
+            // Unpinned: `/version` goes out without an API prefix, so a
+            // daemon older than this client still answers the negotiation.
+            Docker::connect_with_host(&format!("unix://{}", p.to_string_lossy()))
+                .map(|d| d.with_timeout(Duration::from_secs(CLIENT_TIMEOUT_SECS)))
         }
     }
     .map_err(|e| e.to_string())?;
+    // Negotiate first: a daemon older than the client's API version
+    // rejects every versioned request, the ping included.
+    let docker = match tokio::time::timeout(PING_TIMEOUT, docker.negotiate_version()).await {
+        Err(_) => return Err(format!("no answer within {PING_TIMEOUT:?}")),
+        Ok(Err(e)) => return Err(e.to_string()),
+        Ok(Ok(d)) => d,
+    };
     match tokio::time::timeout(PING_TIMEOUT, docker.ping()).await {
         Err(_) => return Err(format!("no answer within {PING_TIMEOUT:?}")),
         Ok(Err(e)) => return Err(e.to_string()),
         Ok(Ok(_)) => {}
     }
-    let docker = docker
-        .negotiate_version()
-        .await
-        .map_err(|e| e.to_string())?;
     let version = docker.version().await.map_err(|e| e.to_string())?;
     Ok((docker, version))
 }
