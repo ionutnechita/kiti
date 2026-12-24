@@ -25,6 +25,9 @@ _kiti() {
             kiti,deinit)
                 cmd="kiti__subcmd__deinit"
                 ;;
+            kiti,doctor)
+                cmd="kiti__subcmd__doctor"
+                ;;
             kiti,exec)
                 cmd="kiti__subcmd__exec"
                 ;;
@@ -45,6 +48,9 @@ _kiti() {
                 ;;
             kiti,service)
                 cmd="kiti__subcmd__service"
+                ;;
+            kiti,status)
+                cmd="kiti__subcmd__status"
                 ;;
             kiti,version)
                 cmd="kiti__subcmd__version"
@@ -103,6 +109,9 @@ _kiti() {
             kiti__subcmd__help,deinit)
                 cmd="kiti__subcmd__help__subcmd__deinit"
                 ;;
+            kiti__subcmd__help,doctor)
+                cmd="kiti__subcmd__help__subcmd__doctor"
+                ;;
             kiti__subcmd__help,exec)
                 cmd="kiti__subcmd__help__subcmd__exec"
                 ;;
@@ -123,6 +132,9 @@ _kiti() {
                 ;;
             kiti__subcmd__help,service)
                 cmd="kiti__subcmd__help__subcmd__service"
+                ;;
+            kiti__subcmd__help,status)
+                cmd="kiti__subcmd__help__subcmd__status"
                 ;;
             kiti__subcmd__help,version)
                 cmd="kiti__subcmd__help__subcmd__version"
@@ -299,7 +311,7 @@ _kiti() {
 
     case "${cmd}" in
         kiti)
-            opts="-v -q -o -h -V --verbose --quiet --output --help --version init deinit exec os cluster service workflow plugin kit version completion help"
+            opts="-v -q -o -h -V --verbose --quiet --output --help --version init deinit exec os cluster service workflow plugin kit doctor status version completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -606,6 +618,36 @@ _kiti() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        kiti__subcmd__doctor)
+            opts="-k -v -q -o -h -V --kit --verbose --quiet --output --help --version"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --kit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -k)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         kiti__subcmd__exec)
             opts="-v -q -o -h -V --verbose --quiet --output --help --version run help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -705,7 +747,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help)
-            opts="init deinit exec os cluster service workflow plugin kit version completion help"
+            opts="init deinit exec os cluster service workflow plugin kit doctor status version completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -803,6 +845,20 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help__subcmd__deinit)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__help__subcmd__doctor)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -1071,6 +1127,20 @@ _kiti() {
         kiti__subcmd__help__subcmd__service__subcmd__remove)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__help__subcmd__status)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -1551,12 +1621,20 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__plugin__subcmd__list)
-            opts="-v -q -o -h -V --verbose --quiet --output --help --version"
+            opts="-w -v -q -o -h -V --workflow --verbose --quiet --output --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --workflow)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -w)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --output)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0
@@ -1573,12 +1651,20 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__plugin__subcmd__show)
-            opts="-v -q -o -h -V --verbose --quiet --output --help --version"
+            opts="-w -v -q -o -h -V --workflow --verbose --quiet --output --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --workflow)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -w)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --output)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0
@@ -1793,6 +1879,36 @@ _kiti() {
         kiti__subcmd__service__subcmd__remove)
             opts="-k -v -q -o -h -V --kit --verbose --quiet --output --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --kit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -k)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__status)
+            opts="-k -v -q -o -h -V --kit --verbose --quiet --output --help --version"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi

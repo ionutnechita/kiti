@@ -597,6 +597,8 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (list)
 _arguments "${_arguments_options[@]}" : \
+'-w+[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
+'--workflow=[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -611,6 +613,8 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (show)
 _arguments "${_arguments_options[@]}" : \
+'-w+[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
+'--workflow=[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -759,6 +763,38 @@ esac
         esac
     ;;
 esac
+;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Kit to check as well; without it only the host is checked]:KIT:_files' \
+'--kit=[Kit to check as well; without it only the host is checked]:KIT:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
 ;;
 (version)
 _arguments "${_arguments_options[@]}" : \
@@ -993,6 +1029,14 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(doctor)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (version)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1026,6 +1070,8 @@ _kiti_commands() {
 'workflow:Run and inspect workflows' \
 'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
+'doctor:Check that the Day-0 host and the kit are ready; changes nothing' \
+'status:Show what exists now\: Day-0 host, OS, cluster, services, workflows' \
 'version:Print version information' \
 'completion:Generate shell completions' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -1109,6 +1155,11 @@ _kiti__subcmd__deinit_commands() {
     local commands; commands=()
     _describe -t commands 'kiti deinit commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__doctor_commands] )) ||
+_kiti__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti doctor commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__exec_commands] )) ||
 _kiti__subcmd__exec_commands() {
     local commands; commands=(
@@ -1152,6 +1203,8 @@ _kiti__subcmd__help_commands() {
 'workflow:Run and inspect workflows' \
 'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
+'doctor:Check that the Day-0 host and the kit are ready; changes nothing' \
+'status:Show what exists now\: Day-0 host, OS, cluster, services, workflows' \
 'version:Print version information' \
 'completion:Generate shell completions' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -1197,6 +1250,11 @@ _kiti__subcmd__help__subcmd__completion_commands() {
 _kiti__subcmd__help__subcmd__deinit_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help deinit commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__doctor_commands] )) ||
+_kiti__subcmd__help__subcmd__doctor_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help doctor commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__exec_commands] )) ||
 _kiti__subcmd__help__subcmd__exec_commands() {
@@ -1265,8 +1323,8 @@ _kiti__subcmd__help__subcmd__os__subcmd__provision_commands() {
 (( $+functions[_kiti__subcmd__help__subcmd__plugin_commands] )) ||
 _kiti__subcmd__help__subcmd__plugin_commands() {
     local commands; commands=(
-'list:List plugins' \
-'show:Show a plugin'\''s input and output schema' \
+'list:List plugins\: the built-ins, plus a workflow'\''s external plugins' \
+'show:Show a plugin'\''s input and output schema and where it comes from' \
     )
     _describe -t commands 'kiti help plugin commands' commands "$@"
 }
@@ -1309,6 +1367,11 @@ _kiti__subcmd__help__subcmd__service__subcmd__list_commands() {
 _kiti__subcmd__help__subcmd__service__subcmd__remove_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help service remove commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__status_commands] )) ||
+_kiti__subcmd__help__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help status commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__version_commands] )) ||
 _kiti__subcmd__help__subcmd__version_commands() {
@@ -1439,8 +1502,8 @@ _kiti__subcmd__os__subcmd__provision_commands() {
 (( $+functions[_kiti__subcmd__plugin_commands] )) ||
 _kiti__subcmd__plugin_commands() {
     local commands; commands=(
-'list:List plugins' \
-'show:Show a plugin'\''s input and output schema' \
+'list:List plugins\: the built-ins, plus a workflow'\''s external plugins' \
+'show:Show a plugin'\''s input and output schema and where it comes from' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti plugin commands' commands "$@"
@@ -1448,8 +1511,8 @@ _kiti__subcmd__plugin_commands() {
 (( $+functions[_kiti__subcmd__plugin__subcmd__help_commands] )) ||
 _kiti__subcmd__plugin__subcmd__help_commands() {
     local commands; commands=(
-'list:List plugins' \
-'show:Show a plugin'\''s input and output schema' \
+'list:List plugins\: the built-ins, plus a workflow'\''s external plugins' \
+'show:Show a plugin'\''s input and output schema and where it comes from' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti plugin help commands' commands "$@"
@@ -1545,6 +1608,11 @@ _kiti__subcmd__service__subcmd__list_commands() {
 _kiti__subcmd__service__subcmd__remove_commands() {
     local commands; commands=()
     _describe -t commands 'kiti service remove commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__status_commands] )) ||
+_kiti__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti status commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__version_commands] )) ||
 _kiti__subcmd__version_commands() {

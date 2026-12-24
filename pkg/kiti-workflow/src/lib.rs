@@ -15,6 +15,8 @@
 //! - **resumes**: results are recorded in `.kiti/run/workflows/<name>.json`
 //!   after every step; a later run reuses a step whose plugin and rendered
 //!   input are unchanged, so a failed run continues where it stopped;
+//! - **runs external plugins** ([`load_plugins`]): executables declared in
+//!   `spec.plugins`, pinned by SHA-256, used by steps like built-ins;
 //! - **plans** ([`plan`]): shows the order, the parallel groups and which
 //!   steps would be reused, without running anything.
 
@@ -28,7 +30,7 @@ mod state;
 
 pub use error::WorkflowError;
 pub use graph::Graph;
-pub use load::{LoadedWorkflow, load, parse, validate};
+pub use load::{LoadedWorkflow, load, load_plugins, parse, validate};
 pub use report::{Plan, PlannedStep, StepReport, StepStatus, WorkflowReport};
 pub use run::{Event, Observer, RunOptions, plan, run};
 pub use state::{StateFile, StepRecord};

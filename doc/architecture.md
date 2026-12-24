@@ -37,7 +37,8 @@ pkg/
   kiti-template          strict minijinja for kiti's own files
   kiti-config            kit loading, layering, validation
   kiti-workflow          DAG engine: data-inferred dependencies, concurrency, timeouts, retries, resume
-  kiti-plugin            Plugin contract (typed, schema-described), registry, mocks; later external protocol
+  kiti-plugin            Plugin contract (typed, schema-described), registry, mocks, external plugin protocol (JSON-RPC over stdio)
+  kiti-plugin-sdk        SDK for writing external plugins in Rust (no kiti dependencies)
   kiti-plugins           built-in plugins: core.*, day0.*, executor.*, cluster.*, service.*
   kiti-exec              local processes (argv only, captured output)
   kiti-ssh               SSH session pool, known_hosts, SFTP, escaped sudo
@@ -61,6 +62,7 @@ pkg/
   kiti-capi              Cluster API + Metal3 with the RKE2 bootstrap/control-plane providers
   kiti-ironic            Ironic on the Day-0 host (API, DHCP/network boot, HTTP) and its client
   kiti-os                OS provisioning (`pxe`): image + config drive through Ironic
+  kiti-doctor            read-only readiness checks (`doctor`) and state overview (`status`)
   kiti-extensions        extension objects (SR-IOV, Intel GPU) and the services they need
 internal/                private helpers (atomic files, safe paths, test utilities)
 data/                    kits, schemas, catalogs, workflows, executor specs

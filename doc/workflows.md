@@ -143,4 +143,5 @@ workflow directory and a cancellation token. Return
 `PluginError::retryable` only for failures worth retrying. For tests,
 `kiti_plugin::mock::Mock` records inputs and can fail, delay or answer with
 fixed outputs; `Registry::replace` swaps it in for a real plugin.
-Out-of-process plugins are planned (phase 7).
+External plugins (separate executables pinned by SHA-256, declared in
+`spec.plugins`) are described in [External plugins](plugins.md).

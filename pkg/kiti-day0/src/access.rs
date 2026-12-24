@@ -71,3 +71,45 @@ pub fn registry_access(loaded: &LoadedKit) -> Result<RegistryAccess, Day0Error> 
         credentials,
     })
 }
+
+/// Like [`registry_access`], but read-only: `None` when `kiti init` has not
+/// set the registry up yet (no state, CA or stored password). Never
+/// generates a password.
+pub fn existing_registry_access(loaded: &LoadedKit) -> Result<Option<RegistryAccess>, Day0Error> {
+    let ws = Workspace::new(&loaded.base_dir);
+    let reg = &loaded.kit.spec.registry;
+    if reg.password.is_none() && !crate::init::password_store(&ws).exists() {
+        return Ok(None);
+    }
+    if Day0State::load(&ws.run_dir())?.is_none() {
+        return Ok(None);
+    }
+    match registry_access(loaded) {
+        Ok(a) => Ok(Some(a)),
+        Err(Day0Error::NotInitialized) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_access_is_read_only() {
+        let d = tempfile::tempdir().unwrap();
+        let kit: kiti_api::v1alpha1::Kit = serde_json::from_value(serde_json::json!({
+            "apiVersion": "kiti.dev/v1alpha1", "kind": "Kit", "metadata": {"name": "t"},
+            "spec": {"cluster": {"provider": "kind"}}
+        }))
+        .unwrap();
+        let loaded = LoadedKit {
+            kit,
+            base_dir: d.path().to_owned(),
+            sources: Vec::new(),
+        };
+        assert!(existing_registry_access(&loaded).unwrap().is_none());
+        // Nothing was generated.
+        assert!(!d.path().join(".kiti").exists());
+    }
+}

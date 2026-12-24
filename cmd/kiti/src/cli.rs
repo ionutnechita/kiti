@@ -74,6 +74,18 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Kit(KitCommand),
 
+    /// Check that the Day-0 host and the kit are ready; changes nothing.
+    ///
+    /// Exits 1 when any check fails.
+    Doctor {
+        /// Kit to check as well; without it only the host is checked.
+        #[arg(short = 'k', long = "kit")]
+        kit: Option<PathBuf>,
+    },
+
+    /// Show what exists now: Day-0 host, OS, cluster, services, workflows.
+    Status(KitArg),
+
     /// Print version information.
     Version,
 
@@ -250,13 +262,21 @@ pub(crate) struct WorkflowRun {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum PluginCommand {
-    /// List plugins.
-    List,
+    /// List plugins: the built-ins, plus a workflow's external plugins.
+    List {
+        /// Also load the external plugins declared in this workflow.
+        #[arg(long, short = 'w')]
+        workflow: Option<PathBuf>,
+    },
 
-    /// Show a plugin's input and output schema.
+    /// Show a plugin's input and output schema and where it comes from.
     Show {
         /// Plugin name, e.g. `core.download`.
         name: String,
+
+        /// Also load the external plugins declared in this workflow.
+        #[arg(long, short = 'w')]
+        workflow: Option<PathBuf>,
     },
 }
 

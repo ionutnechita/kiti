@@ -8,8 +8,12 @@
 //!
 //! Plugins are looked up by name in a [`Registry`]. Names are dotted,
 //! `<namespace>.<name>` (for example `core.download`).
+//!
+//! Besides in-process plugins, [`external`] runs plugins as separate
+//! executables speaking a small JSON-RPC protocol.
 
 mod error;
+pub mod external;
 pub mod mock;
 mod registry;
 
@@ -42,6 +46,21 @@ pub struct PluginInfo {
     /// input is unchanged. Plugins that observe the outside world (probes,
     /// checks) set this to `false` so they run every time.
     pub reusable: bool,
+    /// Where the plugin's code comes from.
+    pub origin: PluginOrigin,
+}
+
+/// Where a plugin's code comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginOrigin {
+    /// Compiled into kiti.
+    Builtin,
+    /// An executable pinned by digest (see [`external`]).
+    External {
+        path: std::path::PathBuf,
+        sha256: String,
+    },
 }
 
 /// Everything a running plugin may use besides its input.
@@ -53,6 +72,8 @@ pub struct PluginContext {
     pub kit: Option<Arc<LoadedKit>>,
     /// Directory of the workflow file; relative paths in inputs resolve here.
     pub base_dir: std::path::PathBuf,
+    /// Name of the workflow being run.
+    pub workflow: String,
     /// Id of the step being run.
     pub step: String,
     /// Fires when the run is being cancelled; long operations should stop.
@@ -65,6 +86,7 @@ impl fmt::Debug for PluginContext {
             .field("workspace", &self.workspace.root())
             .field("kit", &self.kit.as_ref().map(|k| &k.kit.metadata.name))
             .field("base_dir", &self.base_dir)
+            .field("workflow", &self.workflow)
             .field("step", &self.step)
             .finish_non_exhaustive()
     }
@@ -147,6 +169,7 @@ impl<P: TypedPlugin> Plugin for Typed<P> {
             input: schemars::schema_for!(P::Input),
             output: schemars::schema_for!(P::Output),
             reusable: P::REUSABLE,
+            origin: PluginOrigin::Builtin,
         }
     }
 

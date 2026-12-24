@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["cmd/kiti", "pkg/*", "tools/xtask"]
+members = ["cmd/kiti", "pkg/*", "tools/xtask", "examples/plugins/acme"]
 
 [workspace.package]
 version = "0.1.0"
@@ -41,6 +41,8 @@ kiti-ironic = { path = "pkg/kiti-ironic", version = "0.1.0" }
 kiti-os = { path = "pkg/kiti-os", version = "0.1.0" }
 kiti-capi = { path = "pkg/kiti-capi", version = "0.1.0" }
 kiti-extensions = { path = "pkg/kiti-extensions", version = "0.1.0" }
+kiti-doctor = { path = "pkg/kiti-doctor", version = "0.1.0" }
+kiti-plugin-sdk = { path = "pkg/kiti-plugin-sdk", version = "0.1.0" }
 
 # external
 async-trait = "0.1"
@@ -65,6 +67,8 @@ x509-parser = "0.18"
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6"
 humantime-serde = "1.1"
+# No remote or file `$ref` resolution: plugin schemas must be self-contained.
+jsonschema = { version = "0.67", default-features = false }
 miette = "7.6"
 minijinja = { version = "3.1", features = ["json", "serde"] }
 schemars = { version = "1.2", features = ["url2"] }

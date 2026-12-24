@@ -63,6 +63,13 @@ const POLL: Duration = Duration::from_secs(10);
 /// Annotation that makes a scale-down pick this Machine.
 const DELETE_MACHINE: &str = "cluster.x-k8s.io/delete-machine";
 
+/// Hosts and Machines in the management cluster, see [`Capi::observe`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Observed {
+    pub hosts: Vec<status::HostView>,
+    pub machines: Vec<status::MachineView>,
+}
+
 /// The Cluster API cluster of one kit and workspace.
 #[derive(Debug)]
 pub struct Capi {
@@ -151,6 +158,35 @@ impl Capi {
     fn ironic(&self) -> Ironic {
         Ironic::new(&self.ws, &self.metal3().provisioning)
             .with_macs(self.nodes().iter().filter_map(|n| n.mac.clone()))
+    }
+
+    /// What the management cluster holds for this kit right now: its hosts
+    /// and Machines (read-only). `None` when there is no management cluster.
+    pub async fn observe(&self) -> Result<Option<Observed>, CapiError> {
+        let Some(kube) = self.existing_mgmt().await? else {
+            return Ok(None);
+        };
+        let ns = self.namespace();
+        let hosts = list(
+            &kube,
+            "metal3.io/v1alpha1",
+            "BareMetalHost",
+            ns,
+            &format!("{CLUSTER_LABEL}={}", self.name),
+        )
+        .await?;
+        let machines = list(
+            &kube,
+            "cluster.x-k8s.io/v1beta2",
+            "Machine",
+            ns,
+            &format!("cluster.x-k8s.io/cluster-name={}", self.name),
+        )
+        .await?;
+        Ok(Some(Observed {
+            hosts: hosts.iter().map(status::host_view).collect(),
+            machines: machines.iter().map(status::machine_view).collect(),
+        }))
     }
 
     /// The management cluster's client when it exists, without creating it.

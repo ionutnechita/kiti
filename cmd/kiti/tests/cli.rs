@@ -78,3 +78,61 @@ fn schema_and_version_are_json() {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["apiVersions"][0], "kiti.dev/v1alpha1");
 }
+
+fn python3() -> bool {
+    Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn example_workflow() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/workflows/plugin.yaml")
+}
+
+#[test]
+fn runs_the_python_plugin_example() {
+    if !python3() {
+        eprintln!("skipped: python3 is not installed");
+        return;
+    }
+    let ws = tempfile::tempdir().unwrap();
+    let wf = example_workflow();
+    let o = Command::new(env!("CARGO_BIN_EXE_kiti"))
+        .args(["-o", "json", "workflow", "run", wf.to_str().unwrap()])
+        .args(["--var", "who=tests"])
+        .current_dir(ws.path())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["steps"][1]["uses"], "pyacme.wordcount");
+    assert_eq!(v["steps"][1]["outputs"]["words"], 7);
+
+    let o = kiti(&["-o", "json", "plugin", "list", "-w", wf.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let list: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let ext = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "pyacme.wordcount")
+        .unwrap();
+    assert_eq!(ext["origin"]["kind"], "external");
+    assert_eq!(list[0]["origin"]["kind"], "builtin");
+}
+
+#[test]
+fn refuses_a_plugin_whose_digest_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(example_workflow())
+        .unwrap()
+        .replace("../plugins/python/wordcount.py", "wordcount.py");
+    let wf = dir.path().join("wf.yaml");
+    std::fs::write(&wf, text).unwrap();
+    std::fs::write(dir.path().join("wordcount.py"), "#!/bin/sh\necho pwned\n").unwrap();
+    let o = kiti(&["-o", "json", "workflow", "validate", wf.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v[0]["code"], "workflow.plugin-digest");
+}

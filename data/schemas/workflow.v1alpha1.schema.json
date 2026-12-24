@@ -71,6 +71,25 @@
         "Workflow"
       ]
     },
+    "WorkflowPlugin": {
+      "description": "An external plugin executable (see `doc/plugins.md`).",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Path of the executable; relative paths resolve against the\nworkflow's directory. Never looked up in `PATH`.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 of the file, 64 lowercase hex characters. Checked before\nevery start of the executable.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
     "WorkflowSpec": {
       "type": "object",
       "properties": {
@@ -86,6 +105,13 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/WorkflowInput"
+          }
+        },
+        "plugins": {
+          "description": "External plugin executables the steps may use, each pinned by\ndigest. kiti runs nothing that is not listed here.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkflowPlugin"
           }
         },
         "steps": {

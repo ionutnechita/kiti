@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- External plugins: executables declared in a workflow's `spec.plugins` with a pinned
+  SHA-256 (verified before every start), speaking JSON-RPC 2.0 over stdio (protocol v1:
+  `describe`, `validate`, `run`, `log`/`progress`, `cancel`); cleared environment, private
+  working directory, reserved built-in namespaces, inputs checked against the declared
+  schema. `kiti plugin list|show -w` shows their source.
+- `kiti-plugin-sdk` for Rust plugins; examples in `examples/` (Rust and Python).
+- `kiti doctor [-k]`: read-only readiness checks of the Day-0 host, the kit, its nodes,
+  BMCs and provisioning network, with stable ids and hints. `kiti status [-k]`: Day-0,
+  OS, cluster, Cluster API hosts and machines, services and workflow runs.
+- Documentation site (mdBook), published to GitHub Pages.
 - Cluster API provider (`cluster.provider: capi`): a local KIND management cluster, Cluster
   API core, the RKE2 bootstrap/control-plane providers, Metal3, IPAM and the Bare Metal
   Operator installed natively from sha256-pinned manifests (no `clusterctl`), every image
@@ -43,6 +53,10 @@ All notable changes to this project are documented here. The format follows
   `kiti-kind`, `kiti-service`.
 - Plugins `cluster.build`, `service.build`, `service.deploy`; workflow `data/workflows/kind.yaml`.
 - `cargo xtask nodes up|down`: systemd containers reachable over SSH for multi-node tests.
+
+### Changed
+- A step that times out or is cancelled tells its plugin to stop and waits up to 10 s
+  for it.
 
 ### Fixed
 - Helm values files with long comment runs parse again.

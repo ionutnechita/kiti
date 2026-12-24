@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{Plugin, PluginInfo, Typed, TypedPlugin};
+use crate::external::RESERVED_NAMESPACES;
+use crate::{Plugin, PluginInfo, PluginOrigin, Typed, TypedPlugin};
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum RegistryError {
@@ -13,6 +14,12 @@ pub enum RegistryError {
     #[error("invalid plugin name `{0}`: expected `<namespace>.<name>` in lowercase")]
     #[diagnostic(code(kiti::plugin::name))]
     InvalidName(String),
+    #[error("external plugin `{0}` uses a namespace reserved for built-in plugins")]
+    #[diagnostic(
+        code(kiti::plugin::reserved),
+        help("reserved namespaces: core, day0, executor, cluster, service, os, kiti")
+    )]
+    Reserved(String),
 }
 
 /// Plugins by name.
@@ -36,10 +43,18 @@ impl Registry {
         Self::default()
     }
 
+    /// Add `plugin`. External plugins may not use a built-in namespace,
+    /// even for a name no built-in has.
     pub fn register(&mut self, plugin: Arc<dyn Plugin>) -> Result<(), RegistryError> {
-        let name = plugin.info().name;
+        let PluginInfo { name, origin, .. } = plugin.info();
         if !valid_name(&name) {
             return Err(RegistryError::InvalidName(name));
+        }
+        let namespace = name.split('.').next().unwrap_or_default();
+        if matches!(origin, PluginOrigin::External { .. })
+            && RESERVED_NAMESPACES.contains(&namespace)
+        {
+            return Err(RegistryError::Reserved(name));
         }
         if self.plugins.contains_key(&name) {
             return Err(RegistryError::Duplicate(name));

@@ -22,6 +22,7 @@ kiti-rke2.workspace = true
 kube = { version = "5.2", default-features = false, features = ["client"] }
 miette.workspace = true
 secrecy.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 thiserror.workspace = true

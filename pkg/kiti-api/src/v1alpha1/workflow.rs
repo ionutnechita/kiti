@@ -7,6 +7,7 @@
 //! be duplicated by hand. Independent steps run concurrently.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -39,7 +40,23 @@ pub struct WorkflowSpec {
     /// with `--var name=value`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, WorkflowInput>,
+    /// External plugin executables the steps may use, each pinned by
+    /// digest. kiti runs nothing that is not listed here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<WorkflowPlugin>,
     pub steps: Vec<WorkflowStep>,
+}
+
+/// An external plugin executable (see `doc/plugins.md`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowPlugin {
+    /// Path of the executable; relative paths resolve against the
+    /// workflow's directory. Never looked up in `PATH`.
+    pub path: PathBuf,
+    /// SHA-256 of the file, 64 lowercase hex characters. Checked before
+    /// every start of the executable.
+    pub sha256: String,
 }
 
 fn default_concurrency() -> usize {

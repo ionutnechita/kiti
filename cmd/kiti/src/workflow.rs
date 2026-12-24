@@ -2,9 +2,11 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use kiti_config::Severity;
+use kiti_api::v1alpha1::Workflow;
+use kiti_config::{Finding, Severity};
 use kiti_core::Workspace;
-use kiti_workflow::{Event, RunOptions, StepStatus};
+use kiti_plugin::Registry;
+use kiti_workflow::{Event, RunOptions, StepStatus, WorkflowError};
 use miette::IntoDiagnostic;
 
 use crate::cli::{KitArg, Output, WorkflowCommand, WorkflowRun};
@@ -16,9 +18,25 @@ pub(crate) fn run(cmd: &WorkflowCommand, output: Output) -> miette::Result<ExitC
     }
 }
 
+/// The built-in plugins plus the external plugins `wf` (read from `file`)
+/// declares; problems loading them are returned as findings.
+pub(crate) fn registry(
+    file: &std::path::Path,
+    wf: &Workflow,
+) -> miette::Result<(Registry, Vec<Finding>)> {
+    let mut registry = kiti_plugins::builtin();
+    match crate::block_on(kiti_workflow::load_plugins(file, wf, &mut registry)) {
+        Ok(()) => Ok((registry, Vec::new())),
+        Err(WorkflowError::Invalid(findings)) => Ok((registry, findings)),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn validate(file: &std::path::Path, output: Output) -> miette::Result<ExitCode> {
     let wf = kiti_workflow::parse(file)?;
-    let findings = kiti_workflow::validate(&wf, &kiti_plugins::builtin());
+    let (registry, mut findings) = registry(file, &wf)?;
+    findings.extend(kiti_workflow::validate(&wf, &registry));
+    findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     let errors = findings
         .iter()
         .filter(|f| f.severity == Severity::Error)
@@ -72,7 +90,9 @@ fn progress(e: &Event) {
 }
 
 async fn run_workflow(args: &WorkflowRun, output: Output) -> miette::Result<ExitCode> {
-    let registry = kiti_plugins::builtin();
+    let mut registry = kiti_plugins::builtin();
+    let wf = kiti_workflow::parse(&args.file)?;
+    kiti_workflow::load_plugins(&args.file, &wf, &mut registry).await?;
     let lw = kiti_workflow::load(&args.file, &registry)?;
     let kit = match &args.kit {
         Some(file) => Some(Arc::new(crate::day0::load_valid(&KitArg {

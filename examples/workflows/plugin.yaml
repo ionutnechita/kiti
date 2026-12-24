@@ -1,0 +1,39 @@
+# External plugins next to built-ins.
+#
+#   kiti workflow validate examples/workflows/plugin.yaml
+#   kiti workflow run examples/workflows/plugin.yaml --var who=you
+#   kiti plugin list -w examples/workflows/plugin.yaml
+#
+# `pyacme.wordcount` is a Python script (examples/plugins/python); kiti
+# starts it only while its SHA-256 matches the pin below. After editing the
+# script, check the change and update the pin with `sha256sum`.
+apiVersion: kiti.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: plugin-example
+  description: Count words with an external plugin and check the result.
+spec:
+  inputs:
+    who: {default: kiti}
+  plugins:
+    - path: ../plugins/python/wordcount.py
+      sha256: a63df29a68fca057de8ea56f8e989127c57b2012654207583a923c7134727dc1
+  steps:
+    # Built-in: produce some text.
+    - id: greet
+      uses: core.echo
+      with:
+        text: "hello from {{ vars.who }}\nhave a nice day"
+
+    # External: its input comes from the built-in step's output.
+    - id: count
+      uses: pyacme.wordcount
+      with:
+        text: "{{ steps.greet.outputs.text }}"
+
+    # Built-in again, on the external plugin's output.
+    - id: check
+      uses: core.assert
+      with:
+        that: "{{ steps.count.outputs.lines == 2 and steps.count.outputs.words == 7 }}"
+        message: "expected 2 lines and 7 words"

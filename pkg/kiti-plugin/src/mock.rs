@@ -11,7 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::{Plugin, PluginContext, PluginError, PluginErrorKind, PluginInfo};
+use crate::{Plugin, PluginContext, PluginError, PluginErrorKind, PluginInfo, PluginOrigin};
 
 #[derive(Debug, Default)]
 struct State {
@@ -100,6 +100,7 @@ impl Plugin for Mock {
             input: schemars::json_schema!(true),
             output: schemars::json_schema!(true),
             reusable: self.reusable,
+            origin: PluginOrigin::Builtin,
         }
     }
 

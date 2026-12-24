@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use serde::Serialize;
 use serde_json::Value;
 
 /// After this many failed attempts a host's error is reported as final.
@@ -135,6 +136,83 @@ pub fn nodes(nodes: &[Value], expected: &BTreeSet<String>) -> Progress {
     }
 }
 
+/// A `BareMetalHost` as `kiti status` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    pub name: String,
+    /// `status.provisioning.state` (`registering`, `inspecting`,
+    /// `available`, `provisioning`, `provisioned`, …; `new` when unset).
+    pub state: String,
+    /// `status.operationalStatus` (`OK`, `discovered`, `error`, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operational_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub powered_on: Option<bool>,
+    /// The `Metal3Machine` that consumes the host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<String>,
+    /// `<errorType>: <errorMessage>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub error_count: u64,
+}
+
+/// A Cluster API `Machine` as `kiti status` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineView {
+    pub name: String,
+    /// `status.phase` (`Pending` when unset).
+    pub phase: String,
+    /// The workload Node it became.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    pub ready: bool,
+    /// Why it is not ready (`reason: message` of the `Ready` condition).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+pub fn host_view(h: &Value) -> HostView {
+    let (state, error) = host_state(h);
+    let error_count = error.as_ref().map_or(0, |(c, _)| *c);
+    HostView {
+        name: name(h).to_owned(),
+        state,
+        operational_status: h
+            .pointer("/status/operationalStatus")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        powered_on: h.pointer("/status/poweredOn").and_then(Value::as_bool),
+        consumer: metal3_machine_of(h).map(str::to_owned),
+        error: error.map(|(_, m)| m),
+        error_count,
+    }
+}
+
+pub fn machine_view(m: &Value) -> MachineView {
+    let ready_condition = condition(m, "Ready");
+    let ready = ready_condition.is_some_and(|c| c["status"] == "True");
+    MachineView {
+        name: name(m).to_owned(),
+        phase: m
+            .pointer("/status/phase")
+            .and_then(Value::as_str)
+            .unwrap_or("Pending")
+            .to_owned(),
+        node: m
+            .pointer("/status/nodeRef/name")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        ready,
+        reason: (!ready).then(|| {
+            ready_condition.map_or_else(|| "no Ready condition".to_owned(), condition_text)
+        }),
+    }
+}
+
 /// The Machine a host is consumed by: its `consumerRef` names the
 /// `Metal3Machine`, whose owner is the `Machine`.
 pub fn metal3_machine_of(host: &Value) -> Option<&str> {
@@ -231,6 +309,43 @@ mod tests {
             Progress::Pending(vec!["Node b: not registered".into()])
         );
         assert_eq!(nodes(&[ready], &["a".to_owned()].into()), Progress::Done);
+    }
+
+    #[test]
+    fn views() {
+        let mut h = host("bm-1", "inspecting");
+        h["status"]["errorMessage"] = json!("BMC unreachable");
+        h["status"]["errorType"] = json!("inspection error");
+        h["status"]["errorCount"] = json!(2);
+        h["status"]["poweredOn"] = json!(true);
+        h["status"]["operationalStatus"] = json!("error");
+        h["spec"] = json!({"consumerRef": {"kind": "Metal3Machine", "name": "m3m"}});
+        assert_eq!(
+            host_view(&h),
+            HostView {
+                name: "bm-1".into(),
+                state: "inspecting".into(),
+                operational_status: Some("error".into()),
+                powered_on: Some(true),
+                consumer: Some("m3m".into()),
+                error: Some("inspection error: BMC unreachable".into()),
+                error_count: 2,
+            }
+        );
+        let v = host_view(&json!({"metadata": {"name": "x"}}));
+        assert_eq!((v.state.as_str(), v.error, v.error_count), ("new", None, 0));
+
+        let m = machine_view(&machine("m-1", "Provisioned", false));
+        assert_eq!(m.phase, "Provisioned");
+        assert_eq!(m.node.as_deref(), Some("m-1"));
+        assert_eq!(m.reason.as_deref(), Some("NotReady: Node starting"));
+        let m = machine_view(&machine("m-1", "Running", true));
+        assert!(m.ready && m.reason.is_none());
+        let m = machine_view(&json!({"metadata": {"name": "m"}}));
+        assert_eq!(
+            (m.phase.as_str(), m.reason.as_deref()),
+            ("Pending", Some("no Ready condition"))
+        );
     }
 
     #[test]

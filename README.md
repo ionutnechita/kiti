@@ -10,7 +10,7 @@ providers (KIND, RKE2, kubeadm, Cluster API + Metal3), native Helm, and safety
 by default (strict SSH host keys, verified downloads, secrets never written to
 disk or logs).
 
-> **Status: early development (phase 6).** Kits load and validate; `kiti init`
+> **Status: early development (phase 7).** Kits load and validate; `kiti init`
 > brings up the Day-0 host (PKI + local TLS registry, zot or Harbor);
 > `kiti cluster build` creates KIND clusters that pull through that registry;
 > `kiti service build/deploy` mirrors and installs Helm charts rendered natively
@@ -19,7 +19,10 @@ disk or logs).
 > the kit's nodes over SSH, offline. On bare metal, `kiti os provision`
 > installs the OS through the nodes' BMCs (Ironic), and the `capi` provider
 > builds RKE2 clusters with Cluster API + Metal3 from empty machines;
-> extensions add SR-IOV, Intel GPU, NFD and the CPU manager. See
+> extensions add SR-IOV, Intel GPU, NFD and the CPU manager. Workflows can use
+> external plugins in any language (pinned by SHA-256); `kiti doctor` checks
+> readiness and `kiti status` shows what exists. Documentation:
+> <https://ionutnechita.github.io/kiti/>; see also
 > [doc/architecture.md](doc/architecture.md) and [doc/roadmap.md](doc/roadmap.md).
 
 ## Quick start
@@ -97,10 +100,13 @@ pkg/             library crates
   kiti-ironic/     Ironic on the Day-0 host and its client
   kiti-os/         OS provisioning through Ironic (`kiti os provision`)
   kiti-capi/       Cluster API + Metal3 provider with the RKE2 bootstrap
+  kiti-doctor/     `kiti doctor` (readiness checks) and `kiti status`
+  kiti-plugin-sdk/ SDK for external plugins written in Rust
 internal/        private helpers (as needed)
 data/            shipped content: kits, catalog, executor specs, workflows, schemas
 doc/             design and user documentation
-tests/           cross-crate acceptance tests (later)
+examples/        third-party plugin examples (Rust, Python) and workflows
+tests/           test beds (systemd nodes, bare-metal lab)
 tools/xtask/     maintenance tasks: `cargo xtask schema [--check]`, test beds (`nodes`, `bmc`)
 completions/     shell completions (`kiti completion <shell>`)
 ```

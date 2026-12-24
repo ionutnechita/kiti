@@ -166,6 +166,39 @@ fn marker(ws: &Workspace, node: &str) -> PathBuf {
     node_dir(ws, node).join("provisioned.json")
 }
 
+/// A kit node `kiti os provision` installed (its marker in `.kiti/os/<node>/`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionedNode {
+    pub name: String,
+    /// The image source written to its disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ironic_uuid: Option<String>,
+}
+
+/// The kit's nodes that are provisioned, in kit order (read-only).
+pub fn provisioned(loaded: &LoadedKit) -> Vec<ProvisionedNode> {
+    let ws = Workspace::new(&loaded.base_dir);
+    loaded
+        .kit
+        .spec
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let text = std::fs::read_to_string(marker(&ws, &n.name)).ok()?;
+            let doc: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let field = |k: &str| doc[k].as_str().map(str::to_owned);
+            Some(ProvisionedNode {
+                name: n.name.clone(),
+                image: field("image"),
+                ironic_uuid: field("ironicUuid"),
+            })
+        })
+        .collect()
+}
+
 fn pxe(loaded: &LoadedKit) -> Result<&Pxe, OsError> {
     match &loaded.kit.spec.os {
         Some(Os::Pxe(p)) => Ok(p),
@@ -508,6 +541,27 @@ mod tests {
         - {name: a, address: 10.0.0.11, mac: '52:54:00:00:00:01', roles: [control-plane], \
            ssh: {user: kiti, key: {file: k}}, bmc: {address: 'redfish://b/redfish/v1/Systems/1', username: u, password: {env: P}}}\n    \
         - {name: b, address: 10.0.0.12, roles: [worker], ssh: {user: kiti}}\n";
+
+    #[test]
+    fn provisioned_nodes_are_read_from_markers() {
+        let (d, l) = loaded(KIT);
+        assert!(provisioned(&l).is_empty());
+        let dir = d.path().join(".kiti/os/b");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("provisioned.json"),
+            r#"{"image":"https://example.com/i.img","ironicUuid":"u-1"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            provisioned(&l),
+            [ProvisionedNode {
+                name: "b".into(),
+                image: Some("https://example.com/i.img".into()),
+                ironic_uuid: Some("u-1".into()),
+            }]
+        );
+    }
 
     #[test]
     fn selection_checks_nodes() {

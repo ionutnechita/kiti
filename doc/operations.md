@@ -1,0 +1,118 @@
+# Operations: `doctor` and `status`
+
+Both commands only read. They start, write, generate and trust nothing. An SSH
+host key that is neither pinned (`ssh.hostKey`, or the key kiti generated when
+it installed the node's OS) nor listed in `~/.ssh/known_hosts` is reported,
+never recorded.
+
+## `kiti doctor [-k KIT]`
+
+Checks that the Day-0 host, and with `-k` the kit, is ready before anything
+runs. Without `-k`, only the host is checked (disk space in the current
+directory). Independent checks run concurrently, and each group has a 20 s
+deadline, so an unreachable node or BMC cannot hang the run.
+
+Exit code: `0` when no check failed (warnings are allowed), `1` when any check
+failed.
+
+| id | applies to | ok / warn / fail |
+|---|---|---|
+| `host.runtime` | always | Docker or Podman answers (kind, version, endpoint); fail if none |
+| `host.disk` | always | free space in the workspace: fail < 5 GiB, warn < 20 GiB |
+| `host.memory` | always | `MemAvailable`: fail < 1 GiB, warn < 2 GiB (< 4 GiB for `kind` and `capi`, which run a cluster on the Day-0 host) |
+| `kit.load` | `-k` | the kit and its imports load; fail with the load error |
+| `kit.valid` | `-k` | `kiti kit validate` findings: fail on errors, warn on warnings |
+| `services.catalog` | `-k` | catalogs load, every chart/manifest is pinned by digest, the selection resolves |
+| `workspace.init` | `-k` | whether `kiti init` ran (ok either way); warn if the workspace belongs to another kit; fail if its state is unreadable |
+| `pki.cert` (target: `ca`, `registry`, …) | initialized | fail when expired or not yet valid, warn < 30 days to expiry |
+| `registry.port` | local registry | `spec.registry.port` on the host address is free, or held by this workspace's own registry; fail if another process holds it |
+| `registry.reachable` | initialized | `/v2/` over TLS verified against the workspace CA, anonymous access refused, credentials accepted (external registries: not probed) |
+| `provisioning.range` (target: interface) | `os: pxe`, `capi` | DHCP range ascending, inside the subnet, not covering the host's address; gateway inside the subnet |
+| `provisioning.interface` (target: interface) | `os: pxe`, `capi` | the interface exists and carries `address`; warn on a prefix mismatch or a down link |
+| `node.bmc` (target: node) | nodes with `bmc` on bare metal | the Redfish service root answers (TLS verified unless `bmc.insecure`) and the system resource accepts the credentials (reports the power state); IPMI is not probed |
+| `node.tcp` (target: node) | nodes with `ssh`\* | the SSH port accepts connections |
+| `node.ssh` (target: node) | nodes with `ssh`\* | login with the pinned or known host key; **unknown host key** and **host key mismatch** fail with a hint |
+| `node.sudo` (target: node) | nodes with `ssh`\* | `sudo -n true` succeeds |
+| `node.arch` (target: node) | nodes with `ssh`\* | `uname -m` is amd64 or arm64 |
+| `node.time` (target: node) | nodes with `ssh`\* | clock skew against the Day-0 host: warn ≥ 3 s, fail ≥ 60 s |
+
+\* Not for `capi` nodes (empty machines), and for `os: pxe` kits only for
+nodes that are already provisioned.
+
+Text output has one line per check (`ok`, `warn` or `FAIL`, the id,
+`[target]`, the detail), a `hint:` line under every warning and failure, then a
+summary.
+
+JSON (`-o json`):
+
+```json
+{
+  "kit": "dev-kind",
+  "checks": [
+    {"id": "node.ssh", "target": "node-1", "status": "fail",
+     "detail": "unknown host key SHA256:…",
+     "hint": "verify the fingerprint out of band, then pin it as `ssh.hostKey` …"}
+  ],
+  "summary": {"ok": 12, "warn": 1, "fail": 1}
+}
+```
+
+`kit` is `null` without `-k`; `target` and `hint` are omitted when empty. Ids
+are stable: match on them, not on details.
+
+## `kiti status [-k KIT]`
+
+Shows what exists right now. It is fast and read-only: remote parts have short
+deadlines, and a part that cannot be reached shows its error instead of
+failing the command. Exit code `0`, unless the kit cannot be loaded (it need
+not validate).
+
+Sections:
+
+- **day-0**: the workspace and whether `kiti init` ran; the registry (backend,
+  address, container and its state, a TLS + credentials probe, bytes stored);
+  every certificate of the workspace PKI with the days left.
+- **os** (`os: pxe`): each node, provisioned or not (from
+  `.kiti/os/<node>/provisioned.json`).
+- **cluster**: provider, kubeconfig present, API reachable, server version,
+  and every Node with Ready/NotReady (and why), roles and kubelet version.
+- **capi** (`capi` kits): whether the management cluster exists; each
+  `BareMetalHost` with its provisioning state, operational status, power, and
+  error with the attempt count; each `Machine` with its phase, its Node and why
+  it is not ready. This is the view for stuck bare-metal provisioning.
+- **services** (cluster reachable): every deployed apply set
+  (`svc-<service>`, `ext-<extension>`) with chart version, object count and
+  readiness (Deployments, StatefulSets, DaemonSets rolled out, otherwise what
+  is pending); `missing` (selected but not deployed) and `extra` (deployed but
+  no longer selected).
+- **workflows**: each `.kiti/run/workflows/<name>.json`: ok, or which steps
+  failed; the number of steps; when it last ran.
+
+JSON (`-o json`) is the typed report:
+
+```json
+{
+  "kit": "…",
+  "day0": {"workspace": "…", "initialized": true,
+           "registry": {"backend": "zot", "address": "10.0.0.1:9000", "container": "…",
+                        "state": "running", "healthy": true, "storageBytes": 106954752},
+           "certificates": [{"name": "ca", "notAfter": "2036-12-21T…Z", "daysLeft": 3649}]},
+  "os": {"provider": "pxe", "nodes": [{"name": "bm-1", "provisioned": true, "image": "…"}]},
+  "cluster": {"provider": "kind", "kubeconfig": "…/.kiti/run/kubeconfig", "reachable": true,
+              "version": "v1.34.11",
+              "nodes": [{"name": "…", "ready": true, "roles": ["control-plane"], "version": "v1.34.11"}]},
+  "capi": {"management": true,
+           "hosts": [{"name": "bm-1", "state": "provisioning", "operationalStatus": "OK",
+                      "poweredOn": true, "consumer": "…", "error": "…", "errorCount": 0}],
+           "machines": [{"name": "…", "phase": "Provisioned", "node": "…", "ready": false,
+                         "reason": "NotReady: …"}]},
+  "services": {"sets": [{"name": "svc-metrics-server", "kind": "service", "version": "3.14.0",
+                         "expectedVersion": "3.14.0", "objects": 9, "ready": true, "pending": []}],
+               "missing": [], "extra": []},
+  "workflows": [{"name": "kind", "finishedAt": 1766600000, "ok": true,
+                 "steps": [{"name": "init", "plugin": "day0.init", "ok": true, "finishedAt": 1766600000}]}]
+}
+```
+
+Fields that are not known are omitted. `os`, `capi` and `services` appear only
+when they apply, and any part may carry an `error` string.

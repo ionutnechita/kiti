@@ -1,0 +1,36 @@
+[package]
+name = "acme-kiti-plugins"
+description = "Example third-party kiti plugins (acme.render, acme.checksum) built with kiti-plugin-sdk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "acme-plugin"
+path = "src/main.rs"
+
+# A third party would write `kiti-plugin-sdk = "0.1"`; nothing else from
+# kiti is needed to build the plugin.
+[dependencies]
+hex.workspace = true
+kiti-plugin-sdk.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+# Only the tests drive the plugin through kiti's workflow engine.
+[dev-dependencies]
+kiti-core.workspace = true
+kiti-plugin.workspace = true
+kiti-plugins.workspace = true
+kiti-workflow.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

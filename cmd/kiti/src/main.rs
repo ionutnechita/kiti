@@ -5,11 +5,13 @@
 mod cli;
 mod cluster;
 mod day0;
+mod doctor;
 mod exec;
 mod kit;
 mod os;
 mod plugin;
 mod service;
+mod status;
 mod workflow;
 
 use std::process::ExitCode;
@@ -49,6 +51,8 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
         Command::Service(cmd) => block_on(service::run(cmd, cli.output)),
         Command::Workflow(cmd) => workflow::run(cmd, cli.output),
         Command::Plugin(cmd) => plugin::run(cmd, cli.output),
+        Command::Doctor { kit } => block_on(doctor::run(kit.as_deref(), cli.output)),
+        Command::Status(kit) => block_on(status::run(kit, cli.output)),
         Command::Completion { shell } => {
             let mut cmd = <Cli as clap::CommandFactory>::command();
             clap_complete::generate(*shell, &mut cmd, "kiti", &mut std::io::stdout());

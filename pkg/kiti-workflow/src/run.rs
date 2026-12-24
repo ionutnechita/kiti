@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kiti_api::v1alpha1::{Workflow, WorkflowStep};
 use kiti_config::{Finding, LoadedKit, Severity};
 use kiti_core::Workspace;
-use kiti_plugin::{Plugin, PluginContext, PluginError, Registry};
+use kiti_plugin::{Plugin, PluginContext, PluginError, PluginOrigin, Registry};
 use kiti_template::Engine;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
@@ -23,6 +23,10 @@ use crate::{
 
 /// Longest wait between two attempts of a step.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// How long a plugin may keep running after it was told to stop (step
+/// timeout or cancellation), so it can clean up.
+const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// Progress notifications, for live output.
 #[derive(Clone, Debug)]
@@ -261,7 +265,14 @@ impl Scheduler<'_> {
                 None,
             );
         }
-        let hash = input_hash(&step.uses, &input);
+        // An external plugin's identity includes its digest: a new build
+        // reruns its steps.
+        let hash = match plugin.info().origin {
+            PluginOrigin::External { sha256, .. } => {
+                input_hash(&format!("{}@sha256:{sha256}", step.uses), &input)
+            }
+            PluginOrigin::Builtin => input_hash(&step.uses, &input),
+        };
         if !self.opts.fresh
             && !step.confidential
             && plugin.info().reusable
@@ -351,17 +362,34 @@ async fn attempt_loop(
             step: ctx.step.clone(),
             attempt,
         });
-        let call = plugin.run(&ctx, input.clone());
-        let res = tokio::select! {
-            r = async {
-                match timeout {
-                    Some(t) => tokio::time::timeout(t, call).await.unwrap_or_else(|_| {
-                        Err(PluginError::retryable(format!("timed out after {}s", t.as_secs_f32())))
-                    }),
-                    None => call.await,
-                }
-            } => r,
+        // Each attempt gets its own token, so a timeout stops only it.
+        let actx = PluginContext {
+            cancel: ctx.cancel.child_token(),
+            ..ctx.clone()
+        };
+        let mut call = std::pin::pin!(plugin.run(&actx, input.clone()));
+        let expired = async {
+            match timeout {
+                Some(t) => tokio::time::sleep(t).await,
+                None => std::future::pending().await,
+            }
+        };
+        let stopped = tokio::select! {
+            r = &mut call => Ok(r),
+            () = expired => Err(PluginError::retryable(format!(
+                "timed out after {}s",
+                timeout.unwrap_or_default().as_secs_f32()
+            ))),
             () = ctx.cancel.cancelled() => Err(PluginError::fatal("cancelled")),
+        };
+        let res = match stopped {
+            Ok(r) => r,
+            Err(e) => {
+                // Tell the plugin to stop and give it a moment to do so.
+                actx.cancel.cancel();
+                let _ = tokio::time::timeout(STOP_GRACE, &mut call).await;
+                Err(e)
+            }
         };
         match res {
             Err(e) if e.is_retryable() && attempt <= retries => {
@@ -458,6 +486,7 @@ pub async fn run(
                         workspace: opts.workspace.clone(),
                         kit: opts.kit.clone(),
                         base_dir: lw.base_dir.clone(),
+                        workflow: lw.name().to_owned(),
                         step: step.id.clone(),
                         cancel: opts.cancel.child_token(),
                     };

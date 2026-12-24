@@ -19,6 +19,7 @@ kiti-api.workspace = true
 kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
+kiti-doctor.workspace = true
 kiti-executor.workspace = true
 kiti-cluster.workspace = true
 kiti-nodes.workspace = true

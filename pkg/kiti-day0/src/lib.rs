@@ -13,10 +13,13 @@ mod init;
 mod mirror;
 mod state;
 
-pub use access::{RegistryAccess, registry_access};
+pub use access::{RegistryAccess, existing_registry_access, registry_access};
 pub use containerd::{CERTS_D, MIRRORED_UPSTREAMS, containerd_hosts};
 pub use error::Day0Error;
-pub use init::{DeinitReport, InitOptions, InitReport, RegistryReport, deinit, init};
+pub use init::{
+    DeinitReport, InitOptions, InitReport, RegistryReport, deinit, harbor_for, init,
+    registry_container_name, registry_data_dir,
+};
 pub use mirror::{MirroredImage, mirror_images, oci_client};
 pub use state::{DAY0_STATE_FILE, Day0State};
 

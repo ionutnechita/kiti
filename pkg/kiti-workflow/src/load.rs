@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kiti_api::v1alpha1::{API_VERSION, Workflow};
 use kiti_config::{Finding, Severity};
-use kiti_plugin::Registry;
+use kiti_plugin::{Plugin, Registry, external};
 
 use crate::WorkflowError;
 use crate::graph::{self, Graph};
@@ -63,9 +63,7 @@ pub fn load(path: &Path, registry: &Registry) -> Result<LoadedWorkflow, Workflow
     }
     let (graph, _) = Graph::build(&workflow.spec.steps);
     let levels = graph.levels().expect("validated: acyclic");
-    let base_dir = path
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let base_dir = base_dir(path);
     Ok(LoadedWorkflow {
         workflow,
         path: path.to_owned(),
@@ -73,6 +71,103 @@ pub fn load(path: &Path, registry: &Registry) -> Result<LoadedWorkflow, Workflow
         graph,
         levels,
     })
+}
+
+fn base_dir(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Start the external plugins declared in the workflow at `path` (its
+/// `spec.plugins`), check their digests, ask them what they provide and
+/// add them to `registry`. Static step inputs of these plugins are also
+/// checked by the plugins themselves.
+///
+/// Entries with a malformed digest are skipped here and reported by
+/// [`validate`]. Problems are returned as findings.
+pub async fn load_plugins(
+    path: &Path,
+    wf: &Workflow,
+    registry: &mut Registry,
+) -> Result<(), WorkflowError> {
+    let dir = base_dir(path);
+    let mut findings = Vec::new();
+    let mut err = |code: &'static str, path: String, message: String| {
+        findings.push(Finding {
+            severity: Severity::Error,
+            code,
+            path,
+            message,
+        });
+    };
+    let mut loaded = Vec::new();
+    for (i, decl) in wf.spec.plugins.iter().enumerate() {
+        if !is_sha256(&decl.sha256) {
+            continue;
+        }
+        let at = format!("spec.plugins[{i}]");
+        match external::load(&dir.join(&decl.path), &decl.sha256).await {
+            Err(e) => {
+                let code = match e {
+                    external::ExternalError::Digest { .. } => "workflow.plugin-digest",
+                    _ => "workflow.plugin-load",
+                };
+                err(code, at, error_chain(&e));
+            }
+            Ok(plugins) => {
+                for p in plugins {
+                    let name = p.info().name;
+                    match registry.register(p.clone().into_plugin()) {
+                        Ok(()) => loaded.push(p),
+                        Err(e) => err("workflow.plugin-name", at.clone(), format!("`{name}`: {e}")),
+                    }
+                }
+            }
+        }
+    }
+    for (i, s) in wf.spec.steps.iter().enumerate() {
+        let Some(p) = loaded.iter().find(|p| p.info().name == s.uses) else {
+            continue;
+        };
+        let mut templated = false;
+        graph::walk(&s.with, &mut |t| templated |= is_template(t));
+        if templated || p.validate(&s.with).is_err() {
+            // Rendered inputs are checked before the step runs; schema
+            // errors are reported by `validate`.
+            continue;
+        }
+        if let Err(e) = p.check(&s.with).await {
+            err(
+                "workflow.plugin-input",
+                format!("spec.steps[{i}].with"),
+                e.message,
+            );
+        }
+    }
+    if findings.is_empty() {
+        Ok(())
+    } else {
+        Err(WorkflowError::Invalid(findings))
+    }
+}
+
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(c) = cur {
+        out.push_str(": ");
+        out.push_str(&c.to_string());
+        cur = c.source();
+    }
+    out
 }
 
 fn is_ident(s: &str) -> bool {
@@ -130,6 +225,15 @@ pub fn validate(wf: &Workflow, registry: &Registry) -> Vec<Finding> {
                 "workflow.input-name",
                 format!("spec.inputs.{name}"),
                 "must be lowercase letters, digits and `_`, starting with a letter".into(),
+            );
+        }
+    }
+    for (i, p) in spec.plugins.iter().enumerate() {
+        if !is_sha256(&p.sha256) {
+            err(
+                "workflow.plugin-sha256",
+                format!("spec.plugins[{i}].sha256"),
+                "must be 64 lowercase hex characters (the output of `sha256sum`)".into(),
             );
         }
     }

@@ -11,6 +11,8 @@
 - [Services and extensions](services.md)
 - [Executor specs](executor.md)
 - [Workflows](workflows.md)
+- [External plugins](plugins.md)
+- [Operations: doctor and status](operations.md)
 
 # Reference
 

@@ -162,7 +162,7 @@ async fn local_zot(
     // Container.
     let runtime = Runtime::connect(runtime_pref(kit)).await?;
     tracing::info!(kind = ?runtime.kind(), version = runtime.version(), "container runtime");
-    let name = container_name(ws);
+    let name = registry_container_name(ws);
     let spec = kiti_registry::zot_container(
         &name,
         &ws.id(),
@@ -228,7 +228,7 @@ pub(crate) fn registry_credentials(
     ws: &Workspace,
 ) -> Result<(Credentials, PathBuf, bool), Day0Error> {
     let reg = &loaded.kit.spec.registry;
-    let pw_file = secrets_dir(ws).join("registry-password");
+    let pw_file = password_store(ws);
     let (password, generated) = kiti_registry::load_or_generate_password(
         reg.password.as_ref(),
         &loaded.base_dir,
@@ -241,6 +241,11 @@ pub(crate) fn registry_credentials(
     Ok((creds, pw_file, generated))
 }
 
+/// Where the generated registry password is stored.
+pub(crate) fn password_store(ws: &Workspace) -> PathBuf {
+    secrets_dir(ws).join("registry-password")
+}
+
 fn password_file(generated: bool, pw_file: PathBuf, kiti_managed: bool) -> Option<PathBuf> {
     (generated || pw_file.exists())
         .then_some(pw_file)
@@ -250,7 +255,8 @@ fn password_file(generated: bool, pw_file: PathBuf, kiti_managed: bool) -> Optio
 /// Harbor's first start runs database migrations; never wait less.
 const HARBOR_MIN_PROBE_TIMEOUT: Duration = Duration::from_mins(5);
 
-fn harbor_for(ws: &Workspace) -> Harbor {
+/// The Harbor Compose project of `ws` (whether or not it was set up).
+pub fn harbor_for(ws: &Workspace) -> Harbor {
     Harbor::new(
         HarborLayout::new(ws.state_dir().join("registry/harbor")),
         &ws.id(),
@@ -433,11 +439,22 @@ fn describe(o: &EnsureOutcome) -> String {
     }
 }
 
+/// Where the local registry of `ws` keeps its blobs (`None` for an
+/// external registry).
+pub fn registry_data_dir(ws: &Workspace, backend: RegistryBackend) -> Option<PathBuf> {
+    match backend {
+        RegistryBackend::Zot => Some(ws.state_dir().join("registry/data")),
+        RegistryBackend::Harbor => Some(harbor_for(ws).layout().data_dir()),
+        RegistryBackend::External => None,
+    }
+}
+
 fn secrets_dir(ws: &Workspace) -> PathBuf {
     ws.state_dir().join("secrets")
 }
 
-fn container_name(ws: &Workspace) -> String {
+/// Name of the zot registry container `init` runs for `ws`.
+pub fn registry_container_name(ws: &Workspace) -> String {
     format!("kiti-registry-{}", ws.id())
 }
 
