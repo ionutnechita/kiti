@@ -166,7 +166,7 @@ fn up(count: u8, dir: &Path) -> Result<(), String> {
 }
 
 fn wait_host_key(name: &str) -> Result<String, String> {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_mins(1);
     loop {
         if let Ok(k) =
             run(docker().args(["exec", name, "cat", "/etc/ssh/ssh_host_ed25519_key.pub"]))
