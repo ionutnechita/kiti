@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Protocol tests against a mock registry.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use kiti_artifact::{Algorithm, Digest};
+use kiti_oci::{
+    Client, ClientOptions, Credentials, OciError, ProxyConfig, PushOutcome, Reference, UploadMode,
+};
+use secrecy::SecretString;
+use wiremock::matchers::{body_bytes, header, header_exists, method, path, query_param};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}"#;
+
+fn host(server: &MockServer) -> String {
+    server.uri().trim_start_matches("http://").to_owned()
+}
+
+fn opts(server: &MockServer) -> ClientOptions {
+    ClientOptions {
+        plain_http: vec![host(server)],
+        proxy: ProxyConfig::Direct,
+        initial_backoff: Duration::from_millis(1),
+        max_backoff: Duration::from_millis(5),
+        ..ClientOptions::default()
+    }
+}
+
+fn repo(server: &MockServer) -> Reference {
+    Reference::new(&host(server), "a/b").unwrap()
+}
+
+fn sha(data: &[u8]) -> Digest {
+    Digest::compute(Algorithm::Sha256, data)
+}
+
+fn manifest_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "application/vnd.oci.image.manifest.v1+json")
+        .set_body_bytes(MANIFEST.as_bytes())
+}
+
+#[tokio::test]
+async fn bearer_token_flow_caches_and_refreshes() {
+    let server = MockServer::start().await;
+    let challenge = format!(
+        r#"Bearer realm="{}/token",service="mock",scope="repository:a/b:pull""#,
+        server.uri()
+    );
+    // Without a token: challenge.
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/manifests/1"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", challenge.as_str()),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    // t1 is accepted once, then treated as expired.
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/manifests/1"))
+        .and(header("authorization", "Bearer t1"))
+        .respond_with(manifest_ok())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/manifests/1"))
+        .and(header("authorization", "Bearer t2"))
+        .respond_with(manifest_ok())
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .and(query_param("service", "mock"))
+        .and(query_param("scope", "repository:a/b:pull"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"token":"t1","expires_in":300}"#),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"access_token":"t2"}"#))
+        .with_priority(2)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = Client::new(opts(&server)).unwrap();
+    let r = repo(&server).with_tag("1").unwrap();
+    let m = client.get_manifest(&r).await.unwrap();
+    assert_eq!(m.digest, sha(MANIFEST.as_bytes()));
+    assert_eq!(&m.bytes[..], MANIFEST.as_bytes());
+    // Cached t1 is refused now: the client fetches t2 and retries.
+    client.get_manifest(&r).await.unwrap();
+    // t2 is cached: no further token request.
+    client.get_manifest(&r).await.unwrap();
+
+    let token_requests = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|q| q.url.path() == "/token")
+        .count();
+    assert_eq!(token_requests, 2);
+}
+
+#[tokio::test]
+async fn basic_auth_after_challenge_and_token_with_credentials() {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(
+            "/v2/a/b/blobs/sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        ))
+        .and(header("authorization", "Basic dTpwdw=="))
+        .respond_with(ResponseTemplate::new(200).insert_header("content-length", "2"))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="zot""#),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    let mut o = opts(&server);
+    o.credentials.insert(
+        host(&server),
+        Credentials::new("u", SecretString::from("pw".to_owned())),
+    );
+    let client = Client::new(o).unwrap();
+    let d: Digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        .parse()
+        .unwrap();
+    assert_eq!(client.head_blob(&repo(&server), &d).await.unwrap(), Some(2));
+
+    // Wrong credentials: a clear error, no secret in it.
+    let mut o = opts(&server);
+    o.credentials.insert(
+        host(&server),
+        Credentials::new("u", SecretString::from("nope".to_owned())),
+    );
+    let err = Client::new(o)
+        .unwrap()
+        .head_blob(&repo(&server), &d)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, OciError::Unauthorized { status: 401, .. }),
+        "{err:?}"
+    );
+    assert!(!format!("{err:?} {err}").contains("nope"));
+}
+
+#[tokio::test]
+async fn retries_on_5xx_and_429() {
+    let server = MockServer::start().await;
+    let blob = b"hello blob";
+    let d = sha(blob);
+    let p = format!("/v2/a/b/blobs/{d}");
+    Mock::given(method("GET"))
+        .and(path(p.as_str()))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(p.as_str()))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+        .up_to_n_times(1)
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(p.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(blob.as_slice()))
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    let client = Client::new(opts(&server)).unwrap();
+    let got = client
+        .get_blob_bytes(&repo(&server), &d, Some(blob.len() as u64))
+        .await
+        .unwrap();
+    assert_eq!(&got[..], blob);
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+
+    // Attempts are bounded.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = Client::new(ClientOptions {
+        max_attempts: 2,
+        ..opts(&server)
+    })
+    .unwrap();
+    let err = client
+        .get_blob_bytes(&repo(&server), &d, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, OciError::HttpStatus { status: 500, .. }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn digest_mismatch_is_rejected() {
+    let server = MockServer::start().await;
+    let d = sha(b"expected");
+    Mock::given(method("GET"))
+        .and(path(format!("/v2/a/b/blobs/{d}")))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"tampered".as_slice()))
+        .mount(&server)
+        .await;
+    let md = sha(b"some other manifest");
+    Mock::given(method("GET"))
+        .and(path(format!("/v2/a/b/manifests/{md}")))
+        .respond_with(manifest_ok())
+        .mount(&server)
+        .await;
+    let client = Client::new(opts(&server)).unwrap();
+    let r = repo(&server);
+    let err = client.get_blob_bytes(&r, &d, Some(8)).await.unwrap_err();
+    assert!(matches!(err, OciError::DigestMismatch { .. }), "{err:?}");
+    let err = client.get_blob_bytes(&r, &d, Some(7)).await.unwrap_err();
+    assert!(matches!(err, OciError::SizeMismatch { .. }), "{err:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("blob");
+    let err = client
+        .pull_blob_to_file(&r, &d, Some(8), &dest)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OciError::DigestMismatch { .. }), "{err:?}");
+    assert!(!dest.exists());
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "temp file left behind"
+    );
+
+    let err = client
+        .get_manifest(&r.clone().with_digest(md))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OciError::DigestMismatch { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn monolithic_push() {
+    let server = MockServer::start().await;
+    let data = Bytes::from_static(b"0123456789");
+    let d = sha(&data);
+    Mock::given(method("HEAD"))
+        .and(path(format!("/v2/a/b/blobs/{d}")))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v2/a/b/blobs/uploads/"))
+        .respond_with(
+            ResponseTemplate::new(202)
+                .insert_header("location", "/v2/a/b/blobs/uploads/u1?_state=s"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/v2/a/b/blobs/uploads/u1"))
+        .and(query_param("_state", "s"))
+        .and(query_param("digest", d.to_string()))
+        .and(body_bytes(data.to_vec()))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = Client::new(opts(&server)).unwrap();
+    let out = client
+        .push_blob(&repo(&server), &d, data.clone())
+        .await
+        .unwrap();
+    assert_eq!(out, PushOutcome::Uploaded { bytes: 10 });
+
+    // Content that does not match the digest is never sent.
+    let err = client
+        .push_blob(&repo(&server), &d, Bytes::from_static(b"x"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OciError::DigestMismatch { .. }));
+}
+
+#[tokio::test]
+async fn chunked_push_and_skip_existing() {
+    let server = MockServer::start().await;
+    let data = Bytes::from_static(b"0123456789");
+    let d = sha(&data);
+    Mock::given(method("HEAD"))
+        .and(path(format!("/v2/a/b/blobs/{d}")))
+        .respond_with(ResponseTemplate::new(404))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v2/a/b/blobs/uploads/"))
+        .respond_with(ResponseTemplate::new(202).insert_header("location", "/up/0"))
+        .mount(&server)
+        .await;
+    // Every PATCH moves the session to a new location.
+    for (i, range) in ["0-3", "4-7", "8-9"].iter().enumerate() {
+        Mock::given(method("PATCH"))
+            .and(path(format!("/up/{i}")))
+            .and(header("content-range", *range))
+            .respond_with(
+                ResponseTemplate::new(202)
+                    .insert_header("location", format!("/up/{}", i + 1).as_str()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("PUT"))
+        .and(path("/up/3"))
+        .and(query_param("digest", d.to_string()))
+        .respond_with(ResponseTemplate::new(201))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = Client::new(ClientOptions {
+        upload: UploadMode::Chunked { chunk_size: 4 },
+        ..opts(&server)
+    })
+    .unwrap();
+    let out = client
+        .push_blob(&repo(&server), &d, data.clone())
+        .await
+        .unwrap();
+    assert_eq!(out, PushOutcome::Uploaded { bytes: 10 });
+
+    let reqs = server.received_requests().await.unwrap();
+    let patched: Vec<u8> = reqs
+        .iter()
+        .filter(|q| q.method.as_str() == "PATCH")
+        .flat_map(|q: &Request| q.body.clone())
+        .collect();
+    assert_eq!(patched, data.to_vec());
+    let put = reqs.iter().find(|q| q.method.as_str() == "PUT").unwrap();
+    assert!(put.body.is_empty());
+
+    // Now the blob exists: nothing is uploaded.
+    Mock::given(method("HEAD"))
+        .and(path(format!("/v2/a/b/blobs/{d}")))
+        .respond_with(ResponseTemplate::new(200).insert_header("content-length", "10"))
+        .mount(&server)
+        .await;
+    let before = server.received_requests().await.unwrap().len();
+    let out = client.push_blob(&repo(&server), &d, data).await.unwrap();
+    assert_eq!(out, PushOutcome::Skipped);
+    assert_eq!(server.received_requests().await.unwrap().len(), before + 1);
+}
+
+#[tokio::test]
+async fn tag_and_catalog_pagination() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/tags/list"))
+        .and(query_param("last", "b"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"a/b","tags":["c"]}"#))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/tags/list"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("link", r#"</v2/a/b/tags/list?last=b&n=1000>; rel="next""#)
+                .set_body_string(r#"{"name":"a/b","tags":["a","b"]}"#),
+        )
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/_catalog"))
+        .and(query_param("last", "x"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"repositories":["y"]}"#))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/_catalog"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "link",
+                    format!("<{}/v2/_catalog?last=x&n=1000>; rel=\"next\"", server.uri()).as_str(),
+                )
+                .set_body_string(r#"{"repositories":["a/b","x"]}"#),
+        )
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let client = Client::new(opts(&server)).unwrap();
+    assert_eq!(
+        client.list_tags(&repo(&server)).await.unwrap(),
+        ["a", "b", "c"]
+    );
+    assert_eq!(
+        client.catalog(&host(&server)).await.unwrap(),
+        ["a/b", "x", "y"]
+    );
+}
+
+#[tokio::test]
+async fn manifest_push_and_registry_errors() {
+    let server = MockServer::start().await;
+    let d = sha(MANIFEST.as_bytes());
+    Mock::given(method("PUT"))
+        .and(path("/v2/a/b/manifests/v1"))
+        .and(header(
+            "content-type",
+            "application/vnd.oci.image.manifest.v1+json",
+        ))
+        .and(body_bytes(MANIFEST.as_bytes().to_vec()))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .insert_header("docker-content-digest", d.to_string().as_str()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/manifests/missing"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/manifests/bad"))
+        .and(header_exists("accept"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_string(r#"{"errors":[{"code":"MANIFEST_INVALID","message":"nope"}]}"#),
+        )
+        .mount(&server)
+        .await;
+    let client = Client::new(opts(&server)).unwrap();
+    let m = kiti_oci::Manifest::from_bytes(Bytes::from_static(MANIFEST.as_bytes()), None).unwrap();
+    let r = repo(&server);
+    assert_eq!(
+        client
+            .push_manifest(&r.clone().with_tag("v1").unwrap(), &m)
+            .await
+            .unwrap(),
+        d
+    );
+    let err = client
+        .get_manifest(&r.clone().with_tag("missing").unwrap())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OciError::NotFound { .. }), "{err:?}");
+    let err = client
+        .get_manifest(&r.with_tag("bad").unwrap())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("MANIFEST_INVALID: nope"), "{err}");
+}

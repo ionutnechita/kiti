@@ -4,6 +4,10 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 #[non_exhaustive]
 pub enum Day0Error {
+    #[error("the Day-0 host is not initialised in this workspace")]
+    #[diagnostic(code(kiti::day0::not_initialized), help("run `kiti init` first"))]
+    NotInitialized,
+
     #[error("I/O error on `{}`", path.display())]
     #[diagnostic(code(kiti::day0::io))]
     Io {

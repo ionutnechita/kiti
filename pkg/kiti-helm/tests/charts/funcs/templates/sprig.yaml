@@ -1,0 +1,30 @@
+sprig: |
+  strings: {{ trim "  a  " }}|{{ trimAll "x" "xxaxx" }}|{{ trimPrefix "ab" "abc" }}|{{ trimSuffix "bc" "abc" }}|{{ upper "a" }}|{{ lower "A" }}|{{ title "hello world" }}|{{ untitle "Hello" }}
+  strings2: {{ repeat 3 "ab" }}|{{ substr 1 3 "abcdef" }}|{{ nospace "a b c" }}|{{ trunc 3 "abcdef" }}|{{ trunc -2 "abcdef" }}|{{ abbrev 5 "hello world" }}|{{ abbrevboth 5 10 "1234 5678 9123" }}|{{ initials "First Try" }}
+  strings3: {{ wrap 5 "abc def ghi" | quote }}|{{ wrapWith 5 "\t" "abc def ghi" | quote }}|{{ contains "b" "abc" }}|{{ hasPrefix "a" "abc" }}|{{ hasSuffix "c" "abc" }}|{{ quote "a" 1 }}|{{ squote "a" }}|{{ cat "a" 1 nil "b" }}
+  strings4: {{ indent 2 "a\nb" | quote }}|{{ nindent 2 "a" | quote }}|{{ replace "a" "b" "aaa" }}|{{ plural "one" "many" 2 }}|{{ snakecase "FirstName" }}|{{ camelcase "first_name" }}|{{ kebabcase "FirstName" }}|{{ swapcase "aBc" }}
+  strings5: {{ shuffle "a" }}|{{ toString 1.5 }}|{{ toString .Values.list }}|{{ toStrings .Values.list }}|{{ split "," "a,b" }}|{{ splitList "," "a,b,c" }}|{{ (splitn "," 2 "a,b,c")._1 }}|{{ join "-" .Values.strs }}|{{ sortAlpha .Values.strs }}
+  regex: {{ regexMatch "^a.c$" "abc" }}|{{ regexFindAll "[0-9]" "a1b2c3" -1 }}|{{ regexFind "[0-9]+" "ab123c" }}|{{ regexReplaceAllLiteral "[0-9]" "a1b2" "$1" }}|{{ regexSplit "," "a,b,c" -1 }}|{{ regexQuoteMeta "a.b" }}|{{ regexReplaceAll "(a)(b)" "abab" "${2}${1}" }}
+  math: {{ add 1 2 3 }}|{{ add1 5 }}|{{ sub 10 3 }}|{{ mul 2 3 4 }}|{{ div 7 2 }}|{{ mod 7 3 }}|{{ max 1 5 3 }}|{{ min 4 2 6 }}|{{ floor 1.7 }}|{{ ceil 1.2 }}|{{ round 2.555 2 }}|{{ add .Values.num 1 }}|{{ mul .Values.flt 2 }}
+  mathf: {{ addf 1.1 2.2 }}|{{ subf 1.0 0.3 }}|{{ mulf 1.1 3 }}|{{ divf 10 3 }}|{{ maxf 1 2.5 }}|{{ minf 1 2.5 }}|{{ add1f 1.5 }}
+  conv: {{ int "42" }}|{{ int64 "0x10" }}|{{ float64 "1.5" }}|{{ int 3.9 }}|{{ atoi "12" }}|{{ toDecimal "0777" }}|{{ int "abc" }}|{{ int .Values.flt }}
+  lists: {{ list 1 "a" nil }}|{{ first .Values.list }}|{{ last .Values.list }}|{{ rest .Values.list }}|{{ initial .Values.list }}|{{ append .Values.list 4 }}|{{ prepend .Values.list 0 }}|{{ concat .Values.list (list 9) }}|{{ reverse .Values.list }}|{{ uniq .Values.strs }}|{{ without .Values.strs "a" }}|{{ has "b" .Values.strs }}|{{ compact (list 0 1 "" "a" nil) }}|{{ slice .Values.list 0 2 }}|{{ chunk 2 .Values.list }}
+  until: {{ until 3 }}|{{ untilStep 0 10 3 }}|{{ seq 3 }}|{{ seq 2 5 }}|{{ seq 5 -1 2 }}
+  dicts: {{ dict "b" 2 "a" 1 }}|{{ get (dict "a" 1) "a" }}|{{ get (dict) "x" }}|{{ hasKey (dict "a" 1) "a" }}|{{ keys (dict "b" 1 "a" 2) | sortAlpha }}|{{ values (dict "a" 1) }}|{{ pick (dict "a" 1 "b" 2) "a" }}|{{ omit (dict "a" 1 "b" 2) "a" }}|{{ pluck "a" (dict "a" 1) (dict "a" 2) }}|{{ dig "a" "b" "def" (dict "a" (dict "b" "found")) }}
+  dicts2: {{ $d := dict "a" 1 }}{{ $_ := set $d "b" 2 }}{{ $_ := unset $d "a" }}{{ $d }}|{{ merge (dict "a" (dict "x" 1)) (dict "a" (dict "y" 2) "b" 3) }}|{{ mergeOverwrite (dict "a" 1 "c" (dict "x" 1)) (dict "a" 2 "c" (dict "y" 2)) }}|{{ deepCopy .Values.map | toJson }}
+  defaults: {{ default "d" "" }}|{{ default "d" "x" }}|{{ default 5 0 }}|{{ default "d" nil }}|{{ default "d" .Values.missing }}|{{ empty "" }}|{{ empty .Values.empty }}|{{ empty 0 }}|{{ coalesce "" nil "c" }}|{{ ternary "a" "b" false }}|{{ all 1 "a" }}|{{ any 0 "" "x" }}
+  types: {{ typeOf 1 }}|{{ typeOf .Values.num }}|{{ typeOf .Values.str }}|{{ typeOf .Values.list }}|{{ typeOf .Values.map }}|{{ kindOf .Values.map }}|{{ kindIs "slice" .Values.list }}|{{ typeIs "string" "a" }}|{{ deepEqual (list 1) (list 1) }}|{{ typeOf nil }}
+  encoding: {{ b64enc "hi" }}|{{ b64dec "aGk=" }}|{{ b32enc "hi" }}|{{ b32dec "NBUQ====" }}|{{ sha1sum "a" }}|{{ sha256sum "a" }}|{{ adler32sum "a" }}|{{ toJson .Values.map }}|{{ toPrettyJson (dict "a" (list 1)) | quote }}|{{ toRawJson (dict "h" "<>&") }}|{{ toJson (dict "h" "<>&") }}
+  fromjson: {{ fromJson "{\"a\": 1, \"b\": [true, null]}" }}|{{ fromJsonArray "[1, \"x\"]" }}|{{ (fromJson "bad").Error }}
+  fromyaml: {{ fromYaml "a: 1\nb: [x, yes]\nc: 2001-01-01" }}|{{ fromYamlArray "- 1\n- a: b" }}|{{ hasKey (fromYaml "a: [") "Error" }}|{{ (fromYaml "- 1").Error }}
+  semver: {{ semverCompare "^1.2" "1.3.0" }}|{{ semverCompare "~1.2.3" "1.3.0" }}|{{ semverCompare ">=1.0.0-0" "1.0.0-rc1" }}|{{ (semver "1.2.3-beta+meta").Prerelease }}|{{ (semver "v2.3.4").Major }}|{{ semverCompare "1.x || >=3" "2.0.0" }}
+  paths: {{ base "a/b/c.txt" }}|{{ dir "a/b/c.txt" }}|{{ ext "c.tar.gz" }}|{{ clean "a//b/../c" }}|{{ isAbs "/a" }}|{{ osBase "a/b" }}
+  misc: {{ uuidv4 | len }}|{{ randAlphaNum 7 | len }}|{{ derivePassword 1 "long" "password" "user" "example.com" }}|{{ sha256sum (toYaml .Values.map) }}
+  crypto: {{ htpasswd "user" "pass" | hasPrefix "user:$2a$" }}|{{ (genCA "ca" 365).Cert | hasPrefix "-----BEGIN CERTIFICATE-----" }}|{{ genPrivateKey "ecdsa" | hasPrefix "-----BEGIN EC PRIVATE KEY-----" }}|{{ encryptAES "secretkey" "plaintext" | decryptAES "secretkey" }}
+  dates: {{ date "2006-01-02" (toDate "2006-01-02" "2024-03-05") }}|{{ toDate "2006-01-02" "2024-03-05" | unixEpoch }}|{{ dateModify "1h" (toDate "2006-01-02" "2024-03-05") | date "15:04" }}|{{ duration "3725" }}|{{ durationRound "2h10m" }}|{{ toDate "2006-01-02T15:04:05Z07:00" "2024-03-05T10:00:00+02:00" | date "2006-01-02 15:04 MST" }}
+  tpl: {{ tpl "{{ .Values.str }}-{{ .Values.nope }}" . }}|{{ tpl "{{ define \"x\" }}X{{ end }}{{ template \"x\" }}" . }}
+  required: {{ required "needed" .Values.str }}
+  toToml: {{ toToml .Values.map | quote }}
+  kubeVersion: {{ .Capabilities.KubeVersion }}|{{ .Capabilities.KubeVersion.GitVersion }}|{{ .Capabilities.KubeVersion.Major }}
+  chart: {{ .Chart.Name }}|{{ .Chart.Version }}|{{ .Chart.IsRoot }}|{{ .Chart.APIVersion }}|{{ .Chart.Type }}|{{ .Chart.Keywords }}
+  release: {{ .Release.Name }}|{{ .Release.Namespace }}|{{ .Release.Service }}|{{ .Release.IsUpgrade }}|{{ .Release.Revision }}

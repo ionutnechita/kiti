@@ -1,0 +1,4 @@
+{{- if false }}
+apiVersion: v1
+kind: ConfigMap
+{{- end }}

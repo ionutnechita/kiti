@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: summary
+data:
+  domain: {{ .Values.global.domain }}
+  exported: {{ .Values.exportedKey | default "none" | quote }}
+  imported: {{ .Values.imported.info | toJson | quote }}
+  backendPort: {{ .Values.backend.port | quote }}
+  deps: {{ range .Chart.Dependencies }}{{ .Name }}={{ .Enabled }} {{ end }}
+  subcharts: {{ keys .Subcharts | sortAlpha | join "," }}
+  shared: {{ include "backend.shared" . }}
+  global: {{ .Values.global | toJson | quote }}

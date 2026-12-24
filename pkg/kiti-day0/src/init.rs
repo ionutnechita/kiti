@@ -150,11 +150,13 @@ async fn local_zot(
     }
     let cfg_path = layout.config_dir.join("config.json");
     let cfg = serde_json::to_vec_pretty(&kiti_registry::zot_config()).expect("config serializes");
-    write_if_changed(&cfg_path, &cfg, MODE_SECRET)?;
+    // zot reads its configuration and htpasswd at start only.
+    let mut files_changed = write_if_changed(&cfg_path, &cfg, MODE_SECRET)?;
     let htpasswd = layout.config_dir.join("htpasswd");
     if !htpasswd_matches(&htpasswd, &creds) {
         let line = kiti_registry::htpasswd_line(&creds)?;
         write_atomic(&htpasswd, line.as_bytes(), MODE_SECRET).map_err(io(&htpasswd))?;
+        files_changed = true;
     }
 
     // Container.
@@ -173,9 +175,10 @@ async fn local_zot(
         .ensure_image(kiti_registry::ZOT_IMAGE, opts.pull, None)
         .await?;
     let mut outcome = runtime.ensure_running(&spec).await?;
-    if matches!(leaf.status(), LeafStatus::Issued(_)) && matches!(outcome, EnsureOutcome::Unchanged)
-    {
-        // Same container, new certificate on disk: restart to load it.
+    let reissued = matches!(leaf.status(), LeafStatus::Issued(_));
+    if (reissued || files_changed) && matches!(outcome, EnsureOutcome::Unchanged) {
+        // Same container, new certificate or configuration on disk:
+        // restart to load it.
         runtime.stop(&name, Duration::from_secs(10)).await?;
         outcome = runtime.ensure_running(&spec).await?;
     }
@@ -220,7 +223,7 @@ fn registry_leaf(
 
 /// Registry login: the kit's password, or the generated one; also returns
 /// the store path and whether it was generated now.
-fn registry_credentials(
+pub(crate) fn registry_credentials(
     loaded: &LoadedKit,
     ws: &Workspace,
 ) -> Result<(Credentials, PathBuf, bool), Day0Error> {

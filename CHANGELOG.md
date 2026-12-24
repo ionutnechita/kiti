@@ -7,6 +7,26 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `kiti cluster build|remove|kubeconfig` with the KIND provider: pinned, digest-verified
+  `kind` and node images; every node's containerd trusts the Day-0 registry and mirrors
+  `docker.io`, `registry.k8s.io`, `quay.io`, `ghcr.io`, `gcr.io` through it.
+- `kiti service list|build|deploy|remove`: service catalogs (`kind: ServiceCatalog`, every
+  source pinned by digest) with a built-in catalog (cert-manager, ingress-nginx,
+  metrics-server); `build` renders services and mirrors every image they run (all
+  platforms, digests preserved, incremental); `deploy` runs Helm hooks, applies each service
+  as a server-side apply set with pruning, waits for readiness and uninstalls deselected
+  services.
+- `kiti-gotmpl` (Go text/template + sprig) and `kiti-helm`: charts load and render natively,
+  byte-identical to `helm template` for the reference charts.
+- `kiti-oci` (registry client: token auth, retries, streaming verified copy, cross-repo
+  mount, chart pull), `kiti-kube` (server-side apply, apply sets, readiness waits),
+  `kiti-kind`, `kiti-service`.
+- Plugins `cluster.build`, `service.build`, `service.deploy`; workflow `data/workflows/kind.yaml`.
+- `cargo xtask nodes up|down`: systemd containers reachable over SSH for multi-node tests.
+
+### Fixed
+- The local zot registry accepts Docker schema 2 manifests (`compat: docker2s2`) and is
+  restarted when its configuration or htpasswd changes.
 - Workflows (`kind: Workflow`): `kiti workflow run|validate`, `kiti plugin list|show`.
   Steps depend on what they `need` and on the outputs they reference; independent steps
   run concurrently; typed templating of inputs; `if` conditions; retries with backoff for

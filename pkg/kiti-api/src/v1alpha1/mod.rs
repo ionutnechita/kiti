@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `kiti.dev/v1alpha1` — first, unstable API version.
 
+mod catalog;
 mod cluster;
 mod executor;
 mod extensions;
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use catalog::*;
 pub use cluster::*;
 pub use executor::*;
 pub use extensions::*;

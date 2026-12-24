@@ -1,0 +1,76 @@
+str: "hello world"
+num: 3
+flt: 2.5
+neg: -7
+list: [3, 1, 2]
+strs: ["b", "a", "c", "a"]
+map: {z: 1, a: {b: 2}, m: [1, 2]}
+empty: {}
+emptyList: []
+nil: null
+yaml:
+  key with spaces: v
+  "123": numeric-key
+  a10: x
+  a9: y
+  A: upper
+  _u: under
+  "-dash": d
+  "": empty-key
+  unicode: "héllo ✓ 😀"
+  ctrl: "a\u0001b"
+  bom: "\ufeffx"
+  nbsp: "a\u00a0b"
+  trailing: "x\n\n"
+  leadingNL: "\nx"
+  leadingSpace: "  indented\nblock"
+  crlf: "a\r\nb"
+  tabs: "a\tb"
+  sq: "it's"
+  dq: 'say "hi"'
+  colon: "a:b"
+  colonSpace: "a: b"
+  hash: "a#b"
+  hashSpace: "a #b"
+  star: "*x"
+  amp: "&x"
+  bang: "!x"
+  pct: "%x"
+  at: "@x"
+  tick: "`x"
+  q: "?x"
+  qs: "? x"
+  dash: "-x"
+  brackets: "[x]"
+  braces: "{x}"
+  comma: "a,b"
+  dots: "..."
+  dashes: "---"
+  version: "1.10"
+  date: "2024-01-02"
+  datetime: "2024-01-02T03:04:05Z"
+  base60: "1:30"
+  hex: "0x1A"
+  oct: "0o17"
+  exp: "1e5"
+  inf: ".inf"
+  tilde: "~"
+  nulls: "Null"
+  boolish: "True"
+  yesish: "Yes"
+  onish: "ON"
+  nish: "n"
+  longplain: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
+  longquoted: "true Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt: ut labore"
+  longword: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbb"
+  longdouble: "\tLorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et  dolore"
+  nested:
+    - - a
+      - b
+    - k: v
+      l: [1, {m: n}]
+    - []
+    - {}
+  floats: [0.1, 1.0, 100000000000000000000.0, 1e21, 1.5e-7, -0.0, 123456789.123]
+  ints: [0, -1, 9007199254740993]
+  multiKey: {"a\nb": 1}

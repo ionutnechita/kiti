@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ServiceCatalog",
+  "type": "object",
+  "properties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ServiceCatalogKind"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/ServiceCatalogSpec"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "$defs": {
+    "ArtifactSource": {
+      "description": "Where an artifact comes from: exactly one of `oci`, `url` (with\n`digest`) or `path`.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "description": "`sha256:<hex>` of the file at `url`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oci": {
+          "description": "OCI reference pinned by digest: `registry/repo:tag@sha256:…`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "File or directory, relative to the catalog.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "HTTP(S) location; requires `digest`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CatalogService": {
+      "description": "One installable version of a service. A catalog may list several\nversions of the same name; the first is the default.",
+      "type": "object",
+      "properties": {
+        "chart": {
+          "description": "A Helm chart; exactly one of `chart` and `manifests`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dependsOn": {
+          "description": "Services that must be deployed first.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "images": {
+          "description": "Images used at run time but not named in the manifests (pulled by\noperators, hooks, …); mirrored like the others.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "manifests": {
+          "description": "Plain Kubernetes manifests (multi-document YAML).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "description": "Namespace installed into (overridable per kit).",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Default readiness timeout (`5m`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "values": {
+          "description": "Default values (charts) merged under the kit's values."
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "namespace"
+      ]
+    },
+    "Metadata": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "description": "DNS-1123 label identifying the kit (and, by default, the cluster).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "ServiceCatalogKind": {
+      "description": "`kind` of a [`ServiceCatalog`] document.",
+      "type": "string",
+      "enum": [
+        "ServiceCatalog"
+      ]
+    },
+    "ServiceCatalogSpec": {
+      "type": "object",
+      "properties": {
+        "services": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CatalogService"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "services"
+      ]
+    }
+  }
+}

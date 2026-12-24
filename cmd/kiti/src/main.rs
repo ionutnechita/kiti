@@ -3,10 +3,12 @@
 //! formatting and exit codes live here; behaviour lives in `pkg/*`.
 
 mod cli;
+mod cluster;
 mod day0;
 mod exec;
 mod kit;
 mod plugin;
+mod service;
 mod workflow;
 
 use std::process::ExitCode;
@@ -20,6 +22,7 @@ const EXIT_FAILURE: u8 = 1;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    kiti_core::tls::ensure_crypto_provider();
     init_tracing(cli.verbose, cli.quiet);
     match run(&cli) {
         Ok(code) => code,
@@ -40,6 +43,8 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
         Command::Init(kit) => block_on(day0::init(kit, cli.output)),
         Command::Deinit { kit, purge } => block_on(day0::deinit(kit, *purge, cli.output)),
         Command::Exec(cli::ExecCommand::Run(args)) => block_on(exec::run(args, cli.output)),
+        Command::Cluster(cmd) => block_on(cluster::run(cmd, cli.output)),
+        Command::Service(cmd) => block_on(service::run(cmd, cli.output)),
         Command::Workflow(cmd) => workflow::run(cmd, cli.output),
         Command::Plugin(cmd) => plugin::run(cmd, cli.output),
         Command::Completion { shell } => {

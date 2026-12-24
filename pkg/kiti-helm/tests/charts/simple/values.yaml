@@ -1,0 +1,47 @@
+replicaCount: 2
+image:
+  repository: example/app
+  tag: ""
+  pullPolicy: IfNotPresent
+nameOverride: ""
+fullnameOverride: ""
+service:
+  type: ClusterIP
+  port: 80
+labels:
+  team: edge
+  tier: "backend"
+podAnnotations: {}
+resources:
+  limits:
+    cpu: 100m
+    memory: 128Mi
+env:
+  - name: A
+    value: "1"
+  - name: B
+    value: "yes"
+ingress:
+  enabled: true
+  hosts:
+    - host: a.example.com
+      paths: ["/", "/api"]
+    - host: b.example.com
+      paths: ["/"]
+message: "Hello {{ .Release.Name }} in {{ .Release.Namespace }}"
+nullme: null
+numbers:
+  int: 42
+  float: 1.5
+  big: 1000000
+  small: 0.000001
+  exp: 1e21
+  octal: 0755
+  under: 1_000
+  neg: -3
+bools: [yes, no, on, off, true, y]
+quoted: ["123", "true", "", "a: b", "#x", "- y", "long line long line long line long line long line long line long line long line"]
+multiline: |
+  line one
+  line two
+tags: [b, a, c]

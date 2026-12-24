@@ -10,10 +10,12 @@ providers (KIND, RKE2, kubeadm, Cluster API + Metal3), native Helm, and safety
 by default (strict SSH host keys, verified downloads, secrets never written to
 disk or logs).
 
-> **Status: early development (phase 3).** Kits load and validate; `kiti init`
+> **Status: early development (phase 4).** Kits load and validate; `kiti init`
 > brings up the Day-0 host (PKI + local TLS registry, zot or Harbor);
-> `kiti exec run` runs declarative command specs over SSH; `kiti workflow run`
-> runs resumable plugin graphs. Cluster deployment comes next. See
+> `kiti cluster build` creates KIND clusters that pull through that registry;
+> `kiti service build/deploy` mirrors and installs Helm charts rendered natively
+> (no `helm` binary); `kiti workflow run` runs resumable plugin graphs.
+> Multi-node RKE2/kubeadm clusters come next. See
 > [doc/architecture.md](doc/architecture.md) and [doc/roadmap.md](doc/roadmap.md).
 
 ## Quick start
@@ -32,6 +34,11 @@ cargo build --release
 # Run an executor spec on the kit's nodes (SSH, strict host keys)
 ./target/release/kiti exec run data/executor/node-time-sync.yaml -k kit.yaml \
     --var ntp=pool.ntp.org --dry-run
+
+# KIND cluster pulling through the local registry, then services (offline-ready)
+./target/release/kiti cluster build -k kit.yaml
+./target/release/kiti service build -k kit.yaml     # mirror charts' images
+./target/release/kiti service deploy -k kit.yaml
 
 # Workflows: plugin graphs, parallel where possible, resumable
 ./target/release/kiti plugin list
@@ -71,9 +78,15 @@ pkg/             library crates
   kiti-day0/       Day-0 host lifecycle (init/deinit)
   kiti-plugin/     plugin contract, registry, mock plugin
   kiti-workflow/   workflow engine: graph, scheduling, retries, state, plan
-  kiti-plugins/    built-in plugins (core.*, day0.*, executor.*)
+  kiti-plugins/    built-in plugins (core.*, day0.*, executor.*, cluster.*, service.*)
+  kiti-oci/        OCI distribution client: auth, copy/mirror, chart pull
+  kiti-kube/       server-side apply, apply sets with prune, readiness waits
+  kiti-kind/       KIND provider (pinned binary and node images, registry mirror)
+  kiti-gotmpl/     Go text/template + sprig
+  kiti-helm/       Helm chart loading and rendering (byte-identical to helm template)
+  kiti-service/    service catalogs, build (mirror) and deploy pipeline
 internal/        private helpers (as needed)
-data/            shipped content: kits, executor specs, workflows, schemas
+data/            shipped content: kits, catalog, executor specs, workflows, schemas
 doc/             design and user documentation
 tests/           cross-crate acceptance tests (later)
 tools/xtask/     maintenance tasks: `cargo xtask schema [--check]`

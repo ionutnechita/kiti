@@ -1,0 +1,440 @@
+---
+# Source: podinfo/templates/redis/config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: podinfo-redis
+  namespace: "apps"
+data:
+  redis.conf: |
+    maxmemory 64mb
+    maxmemory-policy allkeys-lru
+    save ""
+    appendonly no
+---
+# Source: podinfo/templates/redis/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: podinfo-redis
+  namespace: "apps"
+  labels:
+    app: podinfo-redis
+spec:
+  type: ClusterIP
+  selector:
+    app: podinfo-redis
+  ports:
+    - name: redis
+      port: 6379
+      protocol: TCP
+      targetPort: redis
+      appProtocol: redis
+---
+# Source: podinfo/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: podinfo
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9898
+      targetPort: http
+      protocol: TCP
+      name: http
+      appProtocol: http
+    - port: 9999
+      targetPort: grpc
+      protocol: TCP
+      name: grpc
+      appProtocol: kubernetes.io/h2c
+  selector:
+    app.kubernetes.io/name: podinfo
+---
+# Source: podinfo/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podinfo
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podinfo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: podinfo
+      annotations:
+        prometheus.io/port: "9898"
+        prometheus.io/scrape: "true"
+    spec:
+      terminationGracePeriodSeconds: 30
+      serviceAccountName: "default"
+      containers:
+        - name: podinfo
+          image: "ghcr.io/stefanprodan/podinfo:7.1.0"
+          imagePullPolicy: IfNotPresent
+          command:
+            - ./podinfo
+            - --port=9898
+            - --prefix=/
+            - --cert-path=/data/cert
+            - --port-metrics=9797
+            - --grpc-port=9999
+            - --grpc-service-name=podinfo
+            - --cache-server=redis://podinfo-redis:6379
+            - --level=info
+            - --random-delay=false
+            - --random-error=false
+          env:
+          - name: PODINFO_UI_COLOR
+            value: "#1f4e8c"
+          - name: PODINFO_NODE_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.nodeName
+          ports:
+            - name: http
+              containerPort: 9898
+              protocol: TCP
+            - name: http-metrics
+              containerPort: 9797
+              protocol: TCP
+            - name: grpc
+              containerPort: 9999
+              protocol: TCP
+          livenessProbe:
+            exec:
+              command:
+              - podcli
+              - check
+              - http
+              - localhost:9898/healthz
+            initialDelaySeconds: 1
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command:
+              - podcli
+              - check
+              - http
+              - localhost:9898/readyz
+            initialDelaySeconds: 1
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+            periodSeconds: 10
+          volumeMounts:
+          - name: data
+            mountPath: /data
+          resources:
+            limits: null
+            requests:
+              cpu: 1m
+              memory: 16Mi
+      enableServiceLinks: true
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+# Source: podinfo/templates/redis/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podinfo-redis
+  namespace: "apps"
+  labels:
+    app: podinfo-redis
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: podinfo-redis
+  template:
+    metadata:
+      labels:
+        app: podinfo-redis
+      annotations:
+        checksum/config: "33f9bd95466649e9ee427529dcbda84be7ad0a748b0bafcdb475a030160b4214"
+    spec:
+      serviceAccountName: "default"
+      containers:
+        - name: redis
+          image: "docker.io/redis:8.12.2"
+          imagePullPolicy: IfNotPresent
+          command:
+            - redis-server
+            - "/redis-config/redis.conf"
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 5
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 5
+            timeoutSeconds: 5
+          resources:
+            limits:
+              cpu: 1000m
+              memory: 128Mi
+            requests:
+              cpu: 100m
+              memory: 32Mi
+          volumeMounts:
+            - mountPath: /data
+              name: data
+            - mountPath: /redis-config
+              name: config
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: podinfo-redis
+            items:
+              - key: redis.conf
+                path: redis.conf
+---
+# Source: podinfo/templates/hpa.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: podinfo
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm  
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: podinfo
+  minReplicas: 1
+  maxReplicas: 10
+  metrics:
+---
+# Source: podinfo/templates/ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: podinfo
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  ingressClassName: 
+  rules:
+    - host: "podinfo.local"
+      http:
+        paths:
+          - path: /
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: podinfo
+                port:
+                  number: 9898
+---
+# Source: podinfo/templates/certificate.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: podinfo
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  dnsNames:
+    - "podinfo"
+  secretName: podinfo-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: self-signed
+---
+# Source: podinfo/templates/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: podinfo
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  endpoints:
+    - path: /metrics
+      port: http
+      interval: 15s
+  namespaceSelector:
+    matchNames:
+      - "apps"
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podinfo
+---
+# Source: podinfo/templates/tests/cache.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: podinfo-cache-test-iizre
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo-helm-test
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    sidecar.istio.io/inject: "false"
+    linkerd.io/inject: disabled
+    appmesh.k8s.aws/sidecarInjectorWebhook: disabled
+spec:
+  containers:
+    - name: curl
+      image: "ghcr.io/stefanprodan/podinfo:7.1.0"
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - |
+          curl -sSf --retry 5 --retry-connrefused -d 'data' ${PODINFO_SVC}/cache/test &&
+          curl -sSf ${PODINFO_SVC}/cache/test | grep data &&
+          curl -sSf -XDELETE ${PODINFO_SVC}/cache/test
+      env:
+      - name: PODINFO_SVC
+        value: "podinfo.apps:9898"
+  restartPolicy: Never
+---
+# Source: podinfo/templates/tests/grpc.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: podinfo-grpc-test-b9kzr
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo-helm-test
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    "helm.sh/hook": test-success
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    sidecar.istio.io/inject: "false"
+    linkerd.io/inject: disabled
+    appmesh.k8s.aws/sidecarInjectorWebhook: disabled
+spec:
+  containers:
+    - name: podcli
+      image: "ghcr.io/stefanprodan/podinfo:7.1.0"
+      imagePullPolicy: IfNotPresent
+      command: ["podcli", "check", "grpc", "podinfo.apps:9999"]
+  restartPolicy: Never
+---
+# Source: podinfo/templates/tests/jwt.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: podinfo-jwt-test-0akd5
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo-helm-test
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    "helm.sh/hook": test-success
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    sidecar.istio.io/inject: "false"
+    linkerd.io/inject: disabled
+    appmesh.k8s.aws/sidecarInjectorWebhook: disabled
+spec:
+  containers:
+    - name: curl
+      image: "ghcr.io/stefanprodan/podinfo:7.1.0"
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - |
+          TOKEN=$(curl -sSf -H 'Content-Type: application/json' -d "${TOKEN_REQUEST}" ${PODINFO_SVC}/token | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p') &&
+          test -n "${TOKEN}" &&
+          curl -sSf -H "Authorization: Bearer ${TOKEN}" ${PODINFO_SVC}/token/validate | grep '"sub": *"test"' &&
+          curl -sSf ${PODINFO_SVC}/.well-known/jwks.json | grep '"keys"'
+      env:
+      - name: TOKEN_REQUEST
+        value: "{\"aud\":[],\"sub\":\"test\"}"
+      - name: PODINFO_SVC
+        value: "podinfo.apps:9898"
+  restartPolicy: Never
+---
+# Source: podinfo/templates/tests/service.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: podinfo-service-test-d7z8u
+  namespace: "apps"
+  labels:
+    helm.sh/chart: podinfo-7.1.0
+    app.kubernetes.io/name: podinfo-helm-test
+    app.kubernetes.io/version: "7.1.0"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    "helm.sh/hook": test-success
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    sidecar.istio.io/inject: "false"
+    linkerd.io/inject: disabled
+    appmesh.k8s.aws/sidecarInjectorWebhook: disabled
+spec:
+  containers:
+    - name: curl
+      image: "ghcr.io/stefanprodan/podinfo:7.1.0"
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - |
+          curl -s ${PODINFO_SVC}/api/info | grep version
+      env:
+        - name: PODINFO_SVC
+          value: "podinfo.apps:9898"
+  restartPolicy: Never

@@ -1,0 +1,23 @@
+# leading comment
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "simple.fullname" . }}
+  labels: {{- include "simple.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: http
+---
+---
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: w
+---
+apiVersion: example.com/v1
+kind: Alpha
+metadata:
+  name: a

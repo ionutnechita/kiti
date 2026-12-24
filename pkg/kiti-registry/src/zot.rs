@@ -31,7 +31,10 @@ pub fn zot_config() -> Value {
             "address": "0.0.0.0",
             "port": ZOT_PORT.to_string(),
             "tls": { "cert": "/etc/zot-tls/tls.crt", "key": "/etc/zot-tls/tls.key" },
-            "auth": { "htpasswd": { "path": "/etc/zot/htpasswd" } }
+            "auth": { "htpasswd": { "path": "/etc/zot/htpasswd" } },
+            // Accept Docker schema 2 manifests: many upstream images still
+            // use them, and mirroring must keep their digests.
+            "compat": ["docker2s2"]
         },
         "log": { "level": "info" }
     })
@@ -74,6 +77,7 @@ mod tests {
         assert_eq!(c["http"]["port"], "5000");
         assert!(c["http"]["tls"]["key"].is_string());
         assert!(c["http"]["auth"]["htpasswd"]["path"].is_string());
+        assert_eq!(c["http"]["compat"][0], "docker2s2");
     }
 
     #[test]

@@ -6,10 +6,12 @@
 //! registry (zot or Harbor), verified end to end over TLS with authentication.
 //! [`deinit`] removes what `init` started. Both are idempotent.
 
+mod access;
 mod error;
 mod init;
 mod state;
 
+pub use access::{RegistryAccess, registry_access};
 pub use error::Day0Error;
 pub use init::{DeinitReport, InitOptions, InitReport, RegistryReport, deinit, init};
 pub use state::{DAY0_STATE_FILE, Day0State};

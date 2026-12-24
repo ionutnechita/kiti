@@ -9,6 +9,7 @@ pub mod fs;
 pub mod net;
 pub mod paths;
 pub mod secret;
+pub mod tls;
 
 pub use paths::Workspace;
 pub use secret::{SecretError, SecretRef};

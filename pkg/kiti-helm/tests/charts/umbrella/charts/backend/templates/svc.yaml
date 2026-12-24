@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-{{ .Chart.Name }}
+  labels:
+    template: {{ .Template.Name }}
+    name: {{ include "common.name" . }}
+spec:
+  ports:
+    - port: {{ .Values.port }}
+  # dropme: {{ .Values.dropme | default "deleted" }}
+  # global: {{ .Values.global | toJson }}
+  # registry: {{ .Values.global.registry }}

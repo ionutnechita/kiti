@@ -1,0 +1,192 @@
+---
+# Source: funcs/templates/engine.yaml
+engine: |
+  trim: [ x ]
+  comment: [] []
+  vars: 1 2
+  ifelse: three
+  with: unset hello world
+  rangeList: 0=3 1=1 2=2 
+  rangeMap: a:map[b:2];m:[1 2];z:1;
+  rangeEmpty: empty
+  rangeInt: 012
+  rangeBreak: 31
+  rangeContinue: 32
+  andor: 0 x 2 false true
+  compare: true true true true true true
+  len: 3 11 3
+  index: 1 2 
+  slice: [1 2]
+  print: 1 2ab3 "x 1\n"5-z
+  printf: map[a:map[b:2] m:[1 2] z:1]|[3 1 2]|"hello world"|float64
+  printf2:   3.14|42    |-00042|bee|BEE|10|101|1.234568e+03|1.2345e-05|1E+100
+  printf3: %!s(<nil>) ["b" "a" "c" "a"] map[] %!d(float64=2.5)
+  printf4: A|U+0041|   ab|ab   |ab|%|%!!(MISSING)
+  printf5: 1 %!s(MISSING) 1%!(EXTRA int=2)
+  html: &lt;a href=&#39;x&#39;&gt;&amp;&lt;/a&gt; it\'s \"q\" \u003Cx\u003E a+b%26c
+  floats: 1 2.5 1e+06 1e+21 1e-06 1e-07 2.5 1e+08
+  ints: 1 31 15 1000 97 -5
+  nilprint:  [] map[] []
+  parens: 3 2
+  pipeline: HELLO there!
+  variablesInRange: baca
+  dollar: 333
+  define: [arg] [[1 2]]
+  block: default-block
+---
+# Source: funcs/templates/sprig.yaml
+sprig: |
+  strings: a|a|c|a|A|a|Hello World|hello
+  strings2: ababab|bc|abc|abc|ef|he...|...5678...|FT
+  strings3: "abc\ndef\nghi"|"abc\tdef\tghi"|true|true|true|"a" "1"|'a'|a 1 b
+  strings4: "  a\n  b"|"\n  a"|bbb|many|first_name|FirstName|first-name|AbC
+  strings5: a|1.5|[3 1 2]|[3 1 2]|map[_0:a _1:b]|[a b c]|b,c|b-a-c-a|[a a b c]
+  regex: true|[1 2 3]|123|a$1b$1|[a b c]|a\.b|baba
+  math: 6|6|7|24|3|1|5|2|1|2|2.56|4|4
+  mathf: 3.3|0.7|3.3|3.3333333333333335|2.5|1|2.5
+  conv: 42|16|1.5|3|12|511|0|2
+  lists: [1 a <nil>]|3|2|[1 2]|[3 1]|[3 1 2 4]|[0 3 1 2]|[3 1 2 9]|[2 1 3]|[b a c]|[b c]|true|[1 a]|[3 1]|[[3 1] [2]]
+  until: [0 1 2]|[0 3 6 9]|1 2 3|2 3 4 5|5 4 3 2
+  dicts: map[a:1 b:2]|1||true|[a b]|[1]|map[a:1]|map[b:2]|[1 2]|found
+  dicts2: map[b:2]|map[a:map[x:1 y:2] b:3]|map[a:2 c:map[x:1 y:2]]|{"a":{"b":2},"m":[1,2],"z":1}
+  defaults: d|x|5|d|d|true|true|true|c|b|true|true
+  types: int|float64|string|[]interface {}|map[string]interface {}|map|true|true|true|<nil>
+  encoding: aGk=|hi|NBUQ====|hi|86f7e437faa5a7fce15d1ddcb9eaeaea377667b8|ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb|6422626|{"a":{"b":2},"m":[1,2],"z":1}|"{\n  \"a\": [\n    1\n  ]\n}"|{"h":"<>&"}|{"h":"\u003c\u003e\u0026"}
+  fromjson: map[a:1 b:[true <nil>]]|[1 x]|invalid character 'b' looking for beginning of value
+  fromyaml: map[a:1 b:[x true] c:2001-01-01]|[1 map[a:b]]|true|error unmarshaling JSON: while decoding JSON: json: cannot unmarshal array into Go value of type map[string]interface {}
+  semver: true|false|true|beta|2|false
+  paths: c.txt|a/b|.gz|a/c|true|b
+  misc: 36|7|ZedaFaxcZaso9*|70cabfa0e00ddfb1103bef28307b7001360b8e2d78ff27a6a498008cfa2cfc00
+  crypto: true|true|true|plaintext
+  dates: 2024-03-05|1709596800|01:00|1h2m5s|2h|2024-03-05 08:00 UTC
+  tpl: hello world-|X
+  required: hello world
+  toToml: "m = [1.0, 2.0]\nz = 1.0\n\n[a]\n  b = 2.0\n"
+  kubeVersion: v1.34.0|v1.34.0|1
+  chart: funcs|0.1.0|true|v2||[]
+  release: rel|fn|Helm|false|1
+---
+# Source: funcs/templates/yaml.yaml
+"": empty-key
+-dash: d
+_u: under
+"123": numeric-key
+A: upper
+a9: true
+a10: x
+amp: '&x'
+at: '@x'
+bang: '!x'
+base60: "1:30"
+bom: "\uFEFF\x78"
+boolish: "True"
+braces: '{x}'
+brackets: '[x]'
+colon: a:b
+colonSpace: 'a: b'
+comma: a,b
+crlf: "a\r\nb"
+ctrl: "a\x01b"
+dash: -x
+dashes: '---'
+date: "2024-01-02"
+datetime: "2024-01-02T03:04:05Z"
+dots: '...'
+dq: say "hi"
+exp: "1e5"
+floats:
+- 0.1
+- 1
+- 1e+20
+- 1e+21
+- 1.5e-07
+- 0
+- 1.23456789123e+08
+hash: a#b
+hashSpace: 'a #b'
+hex: "0x1A"
+inf: ".inf"
+ints:
+- 0
+- -1
+- 9007199254740992
+key with spaces: v
+leadingNL: |2-
+
+  x
+leadingSpace: |2-
+    indented
+  block
+longdouble: "\tLorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod
+  tempor incididunt ut labore et  dolore"
+longplain: Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod
+  tempor incididunt ut labore et dolore magna aliqua.
+longquoted: 'true Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do
+  eiusmod tempor incididunt: ut labore'
+longword: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  bbb
+multiKey:
+  ? |-
+    a
+    b
+  : 1
+nbsp: a b
+nested:
+- - a
+  - b
+- k: v
+  l:
+  - 1
+  - m: false
+- []
+- {}
+nish: "n"
+nulls: "Null"
+oct: "0o17"
+onish: "ON"
+pct: '%x'
+q: ?x
+qs: '? x'
+sq: it's
+star: '*x'
+tabs: "a\tb"
+tick: '`x'
+tilde: "~"
+trailing: |+
+  x
+
+unicode: "héllo ✓ \U0001F600"
+version: "1.10"
+yesish: "Yes"
+---
+# Source: funcs/templates/yaml.yaml
+list:
+  - - a
+    - b
+  - k: v
+    l:
+    - 1
+    - m: false
+  - []
+  - {}
+scalars: |
+  plain scalar
+  []
+  null
+  1.5
+  
+  |-
+    multi
+    line
+  {}
+---
+# Source: funcs/templates/yaml.yaml
+pretty:
+  - - a
+    - b
+  - k: v
+    l:
+      - 1
+      - m: false
+  - []
+  - {}

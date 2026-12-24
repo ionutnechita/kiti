@@ -1,0 +1,21 @@
+apiVersion: v2
+name: umbrella
+version: 0.3.0
+dependencies:
+  - name: backend
+    version: ">=1.0.0"
+    import-values:
+      - data
+      - child: info
+        parent: imported.info
+  - name: frontend
+    version: 2.x
+    alias: web
+    condition: web.enabled
+  - name: frontend
+    version: 2.x
+    alias: web2
+    tags: [extra]
+  - name: disabled
+    version: "*"
+    condition: disabled.enabled,global.never

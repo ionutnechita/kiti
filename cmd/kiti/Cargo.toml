@@ -20,8 +20,11 @@ kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
 kiti-executor.workspace = true
+kiti-kind.workspace = true
+kiti-kube.workspace = true
 kiti-plugin.workspace = true
 kiti-plugins.workspace = true
+kiti-service.workspace = true
 kiti-workflow.workspace = true
 kiti-template.workspace = true
 miette = { workspace = true, features = ["fancy"] }

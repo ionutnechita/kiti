@@ -1,0 +1,57 @@
+---
+# Source: umbrella/templates/lib.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lib
+  labels:
+    lib: umbrella
+data:
+  name: backend-name
+---
+# Source: umbrella/templates/summary.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: summary
+data:
+  domain: example.org
+  exported: "from-backend"
+  imported: "{\"extra\":\"child\",\"keep\":\"parent\"}"
+  backendPort: 
+  deps: backend=true web2=true 
+  subcharts: backend,common,web2
+  shared: shared-from-backend
+  global: "{\"domain\":\"example.org\",\"nested\":{\"a\":\"parent\"},\"registry\":\"reg.local\"}"
+---
+# Source: umbrella/charts/backend/templates/svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: rel-backend
+  labels:
+    template: umbrella/charts/backend/templates/svc.yaml
+    name: backend-name
+spec:
+  ports:
+    - port: 
+  # dropme: deleted
+  # global: {"domain":"example.org","nested":{"a":"parent","b":"child"},"registry":"reg.local"}
+  # registry: reg.local
+---
+# Source: umbrella/charts/web2/templates/deploy.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rel-web2
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - image: reg.local/nginx
+          env:
+            - name: DOMAIN
+              value: example.org
+            - name: ISROOT
+              value: "false"

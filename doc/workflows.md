@@ -102,6 +102,9 @@ Only one run per workflow and workspace at a time (file lock).
 | `core.extract` | `archive`, `dest`, `stripComponents`, `allowLinks` | `dir`, `entries` |
 | `day0.init` | — (needs `-k`) | the `kiti init` report |
 | `executor.run` | `spec`, `vars`, `acceptNewHostKeys` (needs `-k`) | the executor report |
+| `cluster.build` | — (needs `-k`) | the `kiti cluster build` report |
+| `service.build` | — (needs `-k`) | per service: objects, mirrored images |
+| `service.deploy` | — (needs `-k`) | per service: apply counts, readiness; removed services |
 
 Paths of existing files (`archive`, `spec`) resolve against the workflow's
 directory; places kiti creates (`dest`) resolve against the workspace.

@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "simple.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+data:
+  message: {{ tpl .Values.message . | quote }}
+  template: {{ .Template.Name }}
+  base: {{ .Template.BasePath }}
+  kube: {{ .Capabilities.KubeVersion.Version }}
+  kubeMinor: {{ .Capabilities.KubeVersion.Minor | quote }}
+  hasApps: {{ .Capabilities.APIVersions.Has "apps/v1" | quote }}
+  hasFoo: {{ .Capabilities.APIVersions.Has "foo/v1" | quote }}
+  revision: {{ .Release.Revision | quote }}
+  install: {{ .Release.IsInstall | quote }}
+  numbers: {{ .Values.numbers | toJson | quote }}
+  numbersPrinted: {{ printf "%v %v %v %v %v" .Values.numbers.int .Values.numbers.big .Values.numbers.small .Values.numbers.exp .Values.numbers.octal | quote }}
+  bools: {{ .Values.bools | toJson | quote }}
+  missing: "{{ .Values.notThere }}"
+  nullme: "{{ .Values.nullme }}"
+  hasNull: {{ hasKey .Values "nullme" | quote }}
+  sorted: {{ .Values.tags | sortAlpha | join "," }}
+  upper: {{ "hello" | upper | repeat 2 }}
+  semver: {{ semverCompare ">=1.20.0" .Capabilities.KubeVersion.Version | quote }}
+  b64: {{ "kiti" | b64enc }}
+  ternary: {{ ternary "yes" "no" (eq .Values.service.type "ClusterIP") }}
+  recurse: {{ include "simple.recurse" (dict "n" 3) | quote }}
+  regex: {{ regexReplaceAll "[0-9]+" "a1b22c" "#" }}
+  merged: {{ merge (dict "a" 1) (dict "a" 2 "b" 3) | toJson | quote }}
+  lookup: {{ lookup "v1" "Secret" "ns" "name" | toJson | quote }}
+  files: {{ .Files.Get "files/list.txt" | quote }}
+  lines: {{ .Files.Lines "files/list.txt" | toJson | quote }}
+  printfs: {{ printf "%05.2f|%-4s|%x|%q|%T|%v" 3.14159 "ab" 255 "q" .Values.numbers.int .Values.labels | quote }}
+  multiline: {{ .Values.multiline | quote }}
+{{ (.Files.Glob "files/conf/*").AsConfig | indent 2 }}
+  {{- range $k, $v := .Values.labels }}
+  label-{{ $k }}: {{ $v | quote }}
+  {{- end }}
+  values.yaml: |-
+{{ toYaml .Values | indent 4 }}

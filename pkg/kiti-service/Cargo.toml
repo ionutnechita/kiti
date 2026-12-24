@@ -1,0 +1,34 @@
+[package]
+name = "kiti-service"
+description = "Service catalogs and the service pipeline for kiti."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kiti-api.workspace = true
+kiti-artifact.workspace = true
+kiti-config.workspace = true
+kiti-core.workspace = true
+kiti-day0.workspace = true
+kiti-helm.workspace = true
+kiti-kube.workspace = true
+kiti-oci.workspace = true
+miette.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+serde_path_to_error.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

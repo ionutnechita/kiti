@@ -27,6 +27,12 @@ kiti-artifact = { path = "pkg/kiti-artifact", version = "0.1.0" }
 kiti-plugin = { path = "pkg/kiti-plugin", version = "0.1.0" }
 kiti-plugins = { path = "pkg/kiti-plugins", version = "0.1.0" }
 kiti-workflow = { path = "pkg/kiti-workflow", version = "0.1.0" }
+kiti-gotmpl = { path = "pkg/kiti-gotmpl", version = "0.1.0" }
+kiti-helm = { path = "pkg/kiti-helm", version = "0.1.0" }
+kiti-oci = { path = "pkg/kiti-oci", version = "0.1.0" }
+kiti-kube = { path = "pkg/kiti-kube", version = "0.1.0" }
+kiti-kind = { path = "pkg/kiti-kind", version = "0.1.0" }
+kiti-service = { path = "pkg/kiti-service", version = "0.1.0" }
 
 # external
 async-trait = "0.1"
@@ -38,7 +44,7 @@ futures = "0.3"
 hex = "0.4"
 rand = "0.10"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 russh = "0.67"
 russh-sftp = "4.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

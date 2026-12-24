@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+rustls.workspace = true
 miette.workspace = true
 schemars.workspace = true
 secrecy.workspace = true

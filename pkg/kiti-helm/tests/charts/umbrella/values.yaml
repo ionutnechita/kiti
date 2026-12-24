@@ -1,0 +1,18 @@
+global:
+  domain: example.org
+  registry: reg.local
+  nested:
+    a: parent
+web:
+  enabled: true
+  replicas: 3
+web2:
+  replicas: 1
+tags:
+  extra: false
+backend:
+  port: 9090
+  dropme: null
+imported:
+  info:
+    keep: parent

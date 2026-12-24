@@ -31,6 +31,7 @@ pub async fn probe(
     opts: &ProbeOptions,
 ) -> Result<(), RegistryError> {
     let ca = reqwest::Certificate::from_pem(ca_pem).map_err(RegistryError::Ca)?;
+    kiti_core::tls::ensure_crypto_provider();
     let client = reqwest::Client::builder()
         .tls_certs_only([ca])
         .no_proxy()

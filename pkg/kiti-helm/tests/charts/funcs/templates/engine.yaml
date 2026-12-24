@@ -1,0 +1,34 @@
+engine: |
+  trim: [{{- " x " -}}]
+  comment: [{{/* c */}}] [{{- /* c */ -}}]
+  vars: {{ $x := 1 }}{{ $x }} {{ $x = 2 }}{{ $x }}
+  ifelse: {{ if eq .Values.num 1.0 }}one{{ else if eq .Values.num 3.0 }}three{{ else }}other{{ end }}
+  with: {{ with .Values.nil }}set{{ else }}unset{{ end }} {{ with .Values.str }}{{ . }}{{ end }}
+  rangeList: {{ range $i, $v := .Values.list }}{{ $i }}={{ $v }} {{ end }}
+  rangeMap: {{ range $k, $v := .Values.map }}{{ $k }}:{{ $v }};{{ end }}
+  rangeEmpty: {{ range .Values.emptyList }}x{{ else }}empty{{ end }}
+  rangeInt: {{ range 3 }}{{ . }}{{ end }}
+  rangeBreak: {{ range .Values.list }}{{ if eq . 2.0 }}{{ break }}{{ end }}{{ . }}{{ end }}
+  rangeContinue: {{ range .Values.list }}{{ if eq . 1.0 }}{{ continue }}{{ end }}{{ . }}{{ end }}
+  andor: {{ and 1 0 }} {{ or 0 "" "x" }} {{ and 1 2 }} {{ or 0 false }} {{ not 0 }}
+  compare: {{ lt 1 2 }} {{ le 2 2 }} {{ gt "b" "a" }} {{ ne 1 2 }} {{ eq "a" "a" "b" }} {{ eq .Values.num 3.0 }}
+  len: {{ len .Values.list }} {{ len .Values.str }} {{ len .Values.map }}
+  index: {{ index .Values.list 1 }} {{ index .Values.map "a" "b" }} {{ index .Values.map "nope" }}
+  slice: {{ slice .Values.list 1 }}
+  print: {{ print 1 2 "a" "b" 3 }} {{ println "x" 1 | quote }}{{ printf "%d-%s" 5 "z" }}
+  printf: {{ printf "%v|%+v|%#v|%T" .Values.map .Values.list .Values.str .Values.flt }}
+  printf2: {{ printf "%6.2f|%-6d|%06d|%x|%X|%o|%b|%e|%g|%G" 3.14159 42 -42 3054 3054 8 5 1234.5678 0.000012345 1e100 }}
+  printf3: {{ printf "%s %q %v %d" .Values.nil .Values.strs .Values.empty .Values.flt }}
+  printf4: {{ printf "%c|%U|%5s|%-5s|%.2s|%%|%!" 65 65 "ab" "ab" "abcdef" }}
+  printf5: {{ printf "%d %s" 1 }} {{ printf "%d" 1 2 }}
+  html: {{ html "<a href='x'>&</a>" }} {{ js "it's \"q\" <x>" }} {{ urlquery "a b&c" }}
+  floats: {{ 1.0 }} {{ 2.50 }} {{ 1e6 }} {{ 1e21 }} {{ 0.000001 }} {{ 1e-7 }} {{ .Values.flt }} {{ 100000000.0 }}
+  ints: {{ 1 }} {{ 0x1F }} {{ 0o17 }} {{ 1_000 }} {{ 'a' }} {{ -5 }}
+  nilprint: {{ .Values.nil }} [{{ .Values.missing }}] {{ .Values.empty }} {{ .Values.emptyList }}
+  parens: {{ (len .Values.list) }} {{ (index .Values.map "a").b }}
+  pipeline: {{ .Values.str | upper | replace "WORLD" "there" | printf "%s!" }}
+  variablesInRange: {{ $out := "" }}{{ range .Values.strs }}{{ $out = print $out . }}{{ end }}{{ $out }}
+  dollar: {{ range .Values.list }}{{ $.Values.num }}{{ end }}
+  define: {{ template "funcs.inner" "arg" }} {{ include "funcs.inner" (list 1 2) }}
+  block: {{ block "funcs.block" . }}default-block{{ end }}
+{{- define "funcs.inner" }}[{{ . }}]{{ end }}

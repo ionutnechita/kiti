@@ -1,0 +1,35 @@
+# Built-in service catalog. Every artifact is pinned by digest.
+apiVersion: kiti.dev/v1alpha1
+kind: ServiceCatalog
+metadata:
+  name: builtin
+  description: Services kiti can install on any cluster.
+spec:
+  services:
+    - name: cert-manager
+      version: v1.22.0
+      description: X.509 certificate management.
+      namespace: cert-manager
+      chart:
+        oci: quay.io/jetstack/charts/cert-manager:v1.22.0@sha256:dbc23aaa355e78f3c7e0d4d0fdeb677935bcd5d999b02675d05ee57a7c134016
+      values:
+        crds:
+          enabled: true
+      timeout: 5m
+
+    - name: ingress-nginx
+      version: 4.15.1
+      description: Ingress controller based on NGINX.
+      namespace: ingress-nginx
+      chart:
+        url: https://github.com/kubernetes/ingress-nginx/releases/download/helm-chart-4.15.1/ingress-nginx-4.15.1.tgz
+        digest: sha256:3eff0bd18151d6e6b1c441463410571443dda1ac78292cb189346628de784f0c
+      timeout: 5m
+
+    - name: metrics-server
+      version: 3.14.0
+      description: Resource metrics for autoscaling and `kubectl top`.
+      namespace: kube-system
+      chart:
+        url: https://github.com/kubernetes-sigs/metrics-server/releases/download/metrics-server-helm-chart-3.14.0/metrics-server-3.14.0.tgz
+        digest: sha256:c2ca1185c01e6e7f53dd1b7d131f0c9b3fa50e003ed068b784563a1b5a3422a1

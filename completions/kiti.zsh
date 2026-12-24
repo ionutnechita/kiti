@@ -137,6 +137,240 @@ esac
     ;;
 esac
 ;;
+(cluster)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__cluster_commands" \
+"*::: :->cluster" \
+&& ret=0
+
+    case $state in
+    (cluster)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-cluster-command-$line[1]:"
+        case $line[1] in
+            (build)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(kubeconfig)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__cluster__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-cluster-help-command-$line[1]:"
+        case $line[1] in
+            (build)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(kubeconfig)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__service_commands" \
+"*::: :->service" \
+&& ret=0
+
+    case $state in
+    (service)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-service-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(build)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(deploy)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--dry-run[Validate against the cluster (server-side dry run); change nothing]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':name -- Service name:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__service__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-service-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(build)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(deploy)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (workflow)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
@@ -482,6 +716,66 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(cluster)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__cluster_commands" \
+"*::: :->cluster" \
+&& ret=0
+
+    case $state in
+    (cluster)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-cluster-command-$line[1]:"
+        case $line[1] in
+            (build)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(kubeconfig)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__service_commands" \
+"*::: :->service" \
+&& ret=0
+
+    case $state in
+    (service)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-service-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(build)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(deploy)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (workflow)
 _arguments "${_arguments_options[@]}" : \
 ":: :_kiti__subcmd__help__subcmd__workflow_commands" \
@@ -585,6 +879,8 @@ _kiti_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
+'cluster:Build and remove the kit'\''s Kubernetes cluster' \
+'service:Install and remove services on the cluster' \
 'workflow:Run and inspect workflows' \
 'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
@@ -593,6 +889,61 @@ _kiti_commands() {
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster_commands] )) ||
+_kiti__subcmd__cluster_commands() {
+    local commands; commands=(
+'build:Create the cluster, or check that the existing one matches the kit' \
+'remove:Delete the cluster' \
+'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti cluster commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__build_commands] )) ||
+_kiti__subcmd__cluster__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster build commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__help_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help_commands() {
+    local commands; commands=(
+'build:Create the cluster, or check that the existing one matches the kit' \
+'remove:Delete the cluster' \
+'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti cluster help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__build_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster help build commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster help kubeconfig commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__remove_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster help remove commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__kubeconfig_commands] )) ||
+_kiti__subcmd__cluster__subcmd__kubeconfig_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster kubeconfig commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__remove_commands] )) ||
+_kiti__subcmd__cluster__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster remove commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__completion_commands] )) ||
 _kiti__subcmd__completion_commands() {
@@ -641,6 +992,8 @@ _kiti__subcmd__help_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
+'cluster:Build and remove the kit'\''s Kubernetes cluster' \
+'service:Install and remove services on the cluster' \
 'workflow:Run and inspect workflows' \
 'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
@@ -649,6 +1002,30 @@ _kiti__subcmd__help_commands() {
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__cluster_commands] )) ||
+_kiti__subcmd__help__subcmd__cluster_commands() {
+    local commands; commands=(
+'build:Create the cluster, or check that the existing one matches the kit' \
+'remove:Delete the cluster' \
+'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
+    )
+    _describe -t commands 'kiti help cluster commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__build_commands] )) ||
+_kiti__subcmd__help__subcmd__cluster__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help cluster build commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig_commands] )) ||
+_kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help cluster kubeconfig commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__remove_commands] )) ||
+_kiti__subcmd__help__subcmd__cluster__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help cluster remove commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__completion_commands] )) ||
 _kiti__subcmd__help__subcmd__completion_commands() {
@@ -723,6 +1100,36 @@ _kiti__subcmd__help__subcmd__plugin__subcmd__list_commands() {
 _kiti__subcmd__help__subcmd__plugin__subcmd__show_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help plugin show commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__service_commands] )) ||
+_kiti__subcmd__help__subcmd__service_commands() {
+    local commands; commands=(
+'list:Catalog services, what the kit selects, and what is installed' \
+'build:Fetch charts and mirror every image into the Day-0 registry' \
+'deploy:Install or upgrade the selected services; remove deselected ones' \
+'remove:Uninstall one service' \
+    )
+    _describe -t commands 'kiti help service commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__service__subcmd__build_commands] )) ||
+_kiti__subcmd__help__subcmd__service__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help service build commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__service__subcmd__deploy_commands] )) ||
+_kiti__subcmd__help__subcmd__service__subcmd__deploy_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help service deploy commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__service__subcmd__list_commands] )) ||
+_kiti__subcmd__help__subcmd__service__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help service list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__service__subcmd__remove_commands] )) ||
+_kiti__subcmd__help__subcmd__service__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help service remove commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__version_commands] )) ||
 _kiti__subcmd__help__subcmd__version_commands() {
@@ -849,6 +1256,73 @@ _kiti__subcmd__plugin__subcmd__list_commands() {
 _kiti__subcmd__plugin__subcmd__show_commands() {
     local commands; commands=()
     _describe -t commands 'kiti plugin show commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service_commands] )) ||
+_kiti__subcmd__service_commands() {
+    local commands; commands=(
+'list:Catalog services, what the kit selects, and what is installed' \
+'build:Fetch charts and mirror every image into the Day-0 registry' \
+'deploy:Install or upgrade the selected services; remove deselected ones' \
+'remove:Uninstall one service' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti service commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__build_commands] )) ||
+_kiti__subcmd__service__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service build commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__deploy_commands] )) ||
+_kiti__subcmd__service__subcmd__deploy_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service deploy commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__help_commands] )) ||
+_kiti__subcmd__service__subcmd__help_commands() {
+    local commands; commands=(
+'list:Catalog services, what the kit selects, and what is installed' \
+'build:Fetch charts and mirror every image into the Day-0 registry' \
+'deploy:Install or upgrade the selected services; remove deselected ones' \
+'remove:Uninstall one service' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti service help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__help__subcmd__build_commands] )) ||
+_kiti__subcmd__service__subcmd__help__subcmd__build_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service help build commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__help__subcmd__deploy_commands] )) ||
+_kiti__subcmd__service__subcmd__help__subcmd__deploy_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service help deploy commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__service__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__help__subcmd__list_commands] )) ||
+_kiti__subcmd__service__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service help list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__help__subcmd__remove_commands] )) ||
+_kiti__subcmd__service__subcmd__help__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service help remove commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__list_commands] )) ||
+_kiti__subcmd__service__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__service__subcmd__remove_commands] )) ||
+_kiti__subcmd__service__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti service remove commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__version_commands] )) ||
 _kiti__subcmd__version_commands() {

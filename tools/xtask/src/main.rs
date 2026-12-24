@@ -3,6 +3,10 @@
 //!
 //! - `schema [--check]`: (re)generate `data/schemas/*.json` from the models;
 //!   `--check` fails if the committed files are stale (used in CI).
+//! - `nodes up --dir DIR [--count N]` / `nodes down`: systemd containers
+//!   reachable over SSH, standing in for VMs in multi-node tests.
+
+mod nodes;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -11,7 +15,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("schema") => schema(args.iter().any(|a| a == "--check")),
-        _ => Err("usage: cargo xtask schema [--check]".to_owned()),
+        Some("nodes") => nodes::main(&args[1..]),
+        _ => Err("usage: cargo xtask schema [--check] | nodes up|down".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -31,6 +36,7 @@ fn schema(check: bool) -> Result<(), String> {
         ("kit.v1alpha1.schema.json", kiti_api::kit_schema()),
         ("executor.v1alpha1.schema.json", kiti_api::executor_schema()),
         ("workflow.v1alpha1.schema.json", kiti_api::workflow_schema()),
+        ("catalog.v1alpha1.schema.json", kiti_api::catalog_schema()),
     ];
     for (file, schema) in schemas {
         let path = root().join("data/schemas").join(file);

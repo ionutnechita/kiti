@@ -1,0 +1,28 @@
+# Test node: a systemd machine reachable over SSH, standing in for a VM in
+# multi-node tests (`cargo xtask nodes up`). Never use outside tests.
+FROM docker.io/library/ubuntu:24.04
+
+ENV container=docker DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus openssh-server sudo ca-certificates curl \
+      iproute2 iptables kmod conntrack ethtool socat ebtables ipset \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Login user with passwordless sudo, key-only SSH.
+RUN useradd -m -s /bin/bash kiti \
+ && printf 'kiti ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/kiti \
+ && chmod 0440 /etc/sudoers.d/kiti \
+ && printf 'PasswordAuthentication no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/kiti.conf
+
+# Unique host keys per container, generated at first boot.
+RUN rm -f /etc/ssh/ssh_host_* \
+ && printf '[Unit]\nDescription=SSH host keys\nBefore=ssh.service\n\n[Service]\nType=oneshot\nExecStart=/usr/bin/ssh-keygen -A\n\n[Install]\nWantedBy=multi-user.target\n' \
+      > /etc/systemd/system/ssh-hostkeys.service \
+ && systemctl enable ssh-hostkeys.service ssh.service \
+ && systemctl mask getty.target systemd-udevd.service systemd-udevd-kernel.socket \
+      systemd-udevd-control.socket systemd-modules-load.service
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

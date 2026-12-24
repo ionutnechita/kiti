@@ -1,0 +1,12 @@
+apiVersion: v2
+name: simple
+description: A self-written chart exercising template features.
+version: 1.2.3
+appVersion: "4.5"
+kubeVersion: ">=1.20.0-0"
+keywords: [test, kiti]
+maintainers:
+  - name: kiti
+    email: kiti@example.com
+annotations:
+  category: test

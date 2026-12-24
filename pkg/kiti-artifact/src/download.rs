@@ -125,6 +125,7 @@ impl Downloader {
     /// Build a downloader. Proxies are taken from the standard environment
     /// variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, …).
     pub fn new(opts: DownloaderOptions) -> Result<Self> {
+        kiti_core::tls::ensure_crypto_provider();
         let mut builder = reqwest::Client::builder()
             .user_agent(format!("kiti/{}", kiti_core::VERSION))
             .connect_timeout(opts.connect_timeout)

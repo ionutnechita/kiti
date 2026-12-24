@@ -1,0 +1,4 @@
+apiVersion: v2
+name: funcs
+description: Template engine, sprig and YAML encoder edge cases.
+version: 0.1.0

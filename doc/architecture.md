@@ -38,21 +38,22 @@ pkg/
   kiti-config            kit loading, layering, validation
   kiti-workflow          DAG engine: data-inferred dependencies, concurrency, timeouts, retries, resume
   kiti-plugin            Plugin contract (typed, schema-described), registry, mocks; later external protocol
-  kiti-plugins           built-in plugins: core.*, day0.*, executor.*
+  kiti-plugins           built-in plugins: core.*, day0.*, executor.*, cluster.*, service.*
   kiti-exec              local processes (argv only, captured output)
   kiti-ssh               SSH session pool, known_hosts, SFTP, escaped sudo
   kiti-executor          declarative multi-node command specs (role selectors)
   kiti-pki               CA and leaf certificates, expiry/renewal, rustls configs
   kiti-artifact          verified downloads, safe tar/gzip
   kiti-container         Docker / Podman runtime
-  kiti-registry          local zot registry (config, credentials, probe); later Harbor/external, mirroring
+  kiti-registry          local registry backends (zot, Harbor): config, credentials, probe
+  kiti-oci               OCI distribution client: auth, retries, verified copy/mirror, chart pull
   kiti-day0              Day-0 host lifecycle: workspace, PKI, local registry (init/deinit)
-  kiti-kube              server-side apply, typed waits, CRDs
+  kiti-kube              server-side apply, apply sets with prune, readiness waits
   kiti-gotmpl            Go text/template + sprig engine (Helm charts only)
-  kiti-helm              native Helm: charts, values, render, install/upgrade, hooks, release storage
-  kiti-services          service catalog pipeline: select, override, mirror, deploy, prune, list
+  kiti-helm              native Helm: chart loading, values, dependencies, render, hooks
+  kiti-service           service catalog pipeline: select, override, mirror, deploy, prune, list
   kiti-provider          ClusterProvider / OsProvider traits
-  kiti-provider-kind
+  kiti-kind              KIND provider
   kiti-provider-rke2
   kiti-provider-kubeadm  also powers node join
   kiti-provider-capi     Cluster API + Metal3, RKE2 bootstrap

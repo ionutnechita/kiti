@@ -1,0 +1,25 @@
+[package]
+name = "kiti-helm"
+description = "Native Helm chart loading and rendering for kiti."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64.workspace = true
+flate2.workspace = true
+granit-parser = { version = "2.2", default-features = false, features = ["std", "error_messages"] }
+kiti-gotmpl.workspace = true
+miette.workspace = true
+regex = "1.11"
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

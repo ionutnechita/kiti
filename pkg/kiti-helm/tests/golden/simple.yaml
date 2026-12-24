@@ -1,0 +1,253 @@
+---
+# Source: simple/templates/secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rel-simple
+type: Opaque
+data:
+  token: c2VjcmV0LWRhdGE=
+---
+# Source: simple/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rel-simple-config
+  namespace: testns
+data:
+  message: "Hello rel in testns"
+  template: simple/templates/configmap.yaml
+  base: simple/templates
+  kube: v1.34.0
+  kubeMinor: "34"
+  hasApps: "true"
+  hasFoo: "false"
+  revision: "1"
+  install: "true"
+  numbers: "{\"big\":1000000,\"exp\":1e+21,\"float\":1.5,\"int\":42,\"neg\":-3,\"octal\":493,\"small\":0.000001,\"under\":1000}"
+  numbersPrinted: "42 1e+06 1e-06 1e+21 493"
+  bools: "[true,false,true,false,true,true]"
+  missing: ""
+  nullme: ""
+  hasNull: "true"
+  sorted: a,b,c
+  upper: HELLOHELLO
+  semver: "true"
+  b64: a2l0aQ==
+  ternary: yes
+  recurse: "321"
+  regex: a#b#c
+  merged: "{\"a\":1,\"b\":3}"
+  lookup: "{}"
+  files: "alpha\nbeta\n"
+  lines: "[\"alpha\",\"beta\"]"
+  printfs: "03.14|ab  |ff|\"q\"|float64|map[team:edge tier:backend]"
+  multiline: "line one\nline two\n"
+  app.conf: |
+    key = value
+    other = 2
+  token: secret-data
+  label-team: "edge"
+  label-tier: "backend"
+  values.yaml: |-
+    bools:
+    - true
+    - false
+    - true
+    - false
+    - true
+    - true
+    env:
+    - name: A
+      value: "1"
+    - name: B
+      value: "yes"
+    fullnameOverride: ""
+    image:
+      pullPolicy: IfNotPresent
+      repository: example/app
+      tag: ""
+    ingress:
+      enabled: true
+      hosts:
+      - host: a.example.com
+        paths:
+        - /
+        - /api
+      - host: b.example.com
+        paths:
+        - /
+    labels:
+      team: edge
+      tier: backend
+    message: Hello {{ .Release.Name }} in {{ .Release.Namespace }}
+    multiline: |
+      line one
+      line two
+    nameOverride: ""
+    nullme: null
+    numbers:
+      big: 1000000
+      exp: 1e+21
+      float: 1.5
+      int: 42
+      neg: -3
+      octal: 493
+      small: 1e-06
+      under: 1000
+    podAnnotations: {}
+    quoted:
+    - "123"
+    - "true"
+    - ""
+    - 'a: b'
+    - '#x'
+    - '- y'
+    - long line long line long line long line long line long line long line long line
+    replicaCount: 2
+    resources:
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    service:
+      port: 80
+      type: ClusterIP
+    tags:
+    - b
+    - a
+    - c
+---
+# Source: simple/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: rel-simple
+  labels:
+    helm.sh/chart: simple-1.2.3
+    app.kubernetes.io/name: simple
+    app.kubernetes.io/instance: rel
+    app.kubernetes.io/version: "4.5"
+    app.kubernetes.io/managed-by: Helm
+    team: edge
+    tier: backend
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+---
+# Source: simple/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rel-simple
+  labels:
+    helm.sh/chart: simple-1.2.3
+    app.kubernetes.io/name: simple
+    app.kubernetes.io/instance: rel
+    app.kubernetes.io/version: "4.5"
+    app.kubernetes.io/managed-by: Helm
+    team: edge
+    tier: backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: simple
+  template:
+    metadata:
+      annotations:
+        checksum/config: 8fb00c49eeade279a68930c052778a612e4fc9ad20be31ebb1c59fdce279a38c
+    spec:
+      containers:
+        - name: simple
+          image: "example/app:4.5"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          env:
+            - name: A
+              value: "1"
+            - name: B
+              value: "yes"
+          resources:
+            limits:
+              cpu: 100m
+              memory: 128Mi
+---
+# Source: simple/templates/ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rel-simple
+spec:
+  rules:
+    - host: "a.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rel-simple
+                port:
+                  number: 80
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: rel-simple
+                port:
+                  number: 80
+    - host: "b.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: rel-simple
+                port:
+                  number: 80
+---
+# Source: simple/templates/service.yaml
+# leading comment
+---
+# Source: simple/templates/service.yaml
+apiVersion: example.com/v1
+kind: Alpha
+metadata:
+  name: a
+---
+# Source: simple/templates/service.yaml
+---
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: w
+---
+# Source: simple/templates/hooks.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rel-simple-test
+  annotations:
+    helm.sh/hook: test
+spec:
+  containers: []
+---
+# Source: simple/templates/hooks.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rel-simple-pre
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers: []

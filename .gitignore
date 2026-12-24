@@ -2,3 +2,7 @@
 **/*.rs.bk
 *.swp
 /.kiti/
+
+# Crash dumps
+core
+core.[0-9]*

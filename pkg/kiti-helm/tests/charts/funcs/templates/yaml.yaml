@@ -1,0 +1,14 @@
+{{ toYaml .Values.yaml }}
+---
+list:
+{{ toYaml .Values.yaml.nested | indent 2 }}
+scalars: |
+  {{ toYaml "plain scalar" }}
+  {{ toYaml (list) }}
+  {{ toYaml nil }}
+  {{ toYaml 1.5 }}
+  {{ toYaml "multi\nline" | nindent 2 }}
+  {{ toYaml .Values.empty }}
+---
+pretty:
+{{ toYamlPretty .Values.yaml.nested | indent 2 }}

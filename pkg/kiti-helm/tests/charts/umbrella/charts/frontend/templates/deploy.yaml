@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-{{ .Chart.Name }}
+spec:
+  replicas: {{ .Values.replicas }}
+  template:
+    spec:
+      containers:
+        - image: {{ .Values.global.registry }}/{{ .Values.image }}
+          env:
+            - name: DOMAIN
+              value: {{ .Values.global.domain }}
+            - name: ISROOT
+              value: {{ .Chart.IsRoot | quote }}

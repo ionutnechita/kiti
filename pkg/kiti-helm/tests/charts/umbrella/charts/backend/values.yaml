@@ -1,0 +1,12 @@
+port: 8080
+dropme: keep-me-unless-null
+global:
+  nested:
+    a: child
+    b: child
+exports:
+  data:
+    exportedKey: from-backend
+info:
+  keep: child
+  extra: child

@@ -50,6 +50,14 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Exec(ExecCommand),
 
+    /// Build and remove the kit's Kubernetes cluster.
+    #[command(subcommand)]
+    Cluster(ClusterCommand),
+
+    /// Install and remove services on the cluster.
+    #[command(subcommand)]
+    Service(ServiceCommand),
+
     /// Run and inspect workflows.
     #[command(subcommand)]
     Workflow(WorkflowCommand),
@@ -117,6 +125,44 @@ pub(crate) struct ExecRun {
     /// (a changed key is still rejected).
     #[arg(long)]
     pub accept_new_host_keys: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ClusterCommand {
+    /// Create the cluster, or check that the existing one matches the kit.
+    Build(KitArg),
+
+    /// Delete the cluster.
+    Remove(KitArg),
+
+    /// Print the path of the cluster's admin kubeconfig.
+    Kubeconfig(KitArg),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ServiceCommand {
+    /// Catalog services, what the kit selects, and what is installed.
+    List(KitArg),
+
+    /// Fetch charts and mirror every image into the Day-0 registry.
+    Build(KitArg),
+
+    /// Install or upgrade the selected services; remove deselected ones.
+    Deploy {
+        #[command(flatten)]
+        kit: KitArg,
+        /// Validate against the cluster (server-side dry run); change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Uninstall one service.
+    Remove {
+        #[command(flatten)]
+        kit: KitArg,
+        /// Service name.
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

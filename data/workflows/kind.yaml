@@ -1,0 +1,25 @@
+apiVersion: kiti.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: kind
+  description: Day-0 host, KIND cluster and the kit's services, offline-ready.
+spec:
+  steps:
+    # PKI and the local registry.
+    - id: host
+      uses: day0.init
+
+    # Charts fetched and every image mirrored into the local registry.
+    - id: mirror
+      uses: service.build
+      needs: [host]
+      retries: 2
+
+    # Nodes pull through the local registry.
+    - id: cluster
+      uses: cluster.build
+      needs: [host]
+
+    - id: services
+      uses: service.deploy
+      needs: [cluster, mirror]
