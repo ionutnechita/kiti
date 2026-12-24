@@ -85,10 +85,10 @@ const SERVICES: [(&str, &str, &str); 9] = [
     ),
 ];
 
-const TIMEOUT_SHORT: Duration = Duration::from_secs(60);
-const TIMEOUT_PREPARE: Duration = Duration::from_secs(600);
-const TIMEOUT_UP: Duration = Duration::from_secs(1800);
-const TIMEOUT_DOWN: Duration = Duration::from_secs(300);
+const TIMEOUT_SHORT: Duration = Duration::from_mins(1);
+const TIMEOUT_PREPARE: Duration = Duration::from_mins(10);
+const TIMEOUT_UP: Duration = Duration::from_mins(30);
+const TIMEOUT_DOWN: Duration = Duration::from_mins(5);
 
 /// Files and directories of one Harbor instance, all below `root`.
 #[derive(Clone, Debug, PartialEq, Eq)]

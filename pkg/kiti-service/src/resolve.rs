@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::{Catalog, ServiceError};
 
 /// Default readiness timeout when neither kit nor catalog sets one.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// A selected service, ready to build and deploy.
 #[derive(Clone, Debug)]
@@ -186,7 +186,7 @@ spec:
         let names: Vec<_> = r.iter().map(ResolvedService::name).collect();
         assert_eq!(names, ["db", "app"]);
         assert_eq!(r[0].namespace, "custom");
-        assert_eq!(r[0].timeout, Duration::from_secs(120));
+        assert_eq!(r[0].timeout, Duration::from_mins(2));
         assert_eq!(r[1].entry.version, "2");
         assert_eq!(r[1].values, json!({"a": 1, "nested": {"y": 3}}));
 

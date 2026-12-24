@@ -97,7 +97,7 @@ impl Default for DeleteOptions {
     fn default() -> Self {
         Self {
             propagation: Propagation::Foreground,
-            wait: WaitOptions::with_timeout(Duration::from_secs(300)),
+            wait: WaitOptions::with_timeout(Duration::from_mins(5)),
             dry_run: false,
         }
     }

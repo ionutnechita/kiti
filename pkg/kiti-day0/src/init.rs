@@ -28,7 +28,7 @@ impl Default for InitOptions {
     fn default() -> Self {
         Self {
             pull: PullPolicy::IfNotPresent,
-            probe_timeout: Duration::from_secs(60),
+            probe_timeout: Duration::from_mins(1),
         }
     }
 }
@@ -248,7 +248,7 @@ fn password_file(generated: bool, pw_file: PathBuf, kiti_managed: bool) -> Optio
 }
 
 /// Harbor's first start runs database migrations; never wait less.
-const HARBOR_MIN_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
+const HARBOR_MIN_PROBE_TIMEOUT: Duration = Duration::from_mins(5);
 
 fn harbor_for(ws: &Workspace) -> Harbor {
     Harbor::new(

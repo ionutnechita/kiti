@@ -348,7 +348,7 @@ mod tests {
         st.store_token(
             "r",
             &sc,
-            Token::new(SecretString::from("t".to_owned()), Duration::from_secs(300)),
+            Token::new(SecretString::from("t".to_owned()), Duration::from_mins(5)),
         );
         assert!(st.token("r", &sc).is_some());
         assert!(st.token("r", &Scope::push("x")).is_none());

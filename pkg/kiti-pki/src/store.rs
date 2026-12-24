@@ -618,7 +618,7 @@ mod tests {
             renew_threshold(None, time::Duration::days(3)),
             time::Duration::days(1)
         );
-        let hour = Duration::from_secs(3600);
+        let hour = Duration::from_hours(1);
         assert_eq!(renew_threshold(Some(hour), year), time::Duration::hours(1));
     }
 }

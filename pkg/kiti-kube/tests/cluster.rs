@@ -126,7 +126,7 @@ async fn apply_set_lifecycle() {
     let Some(kube) = client().await else { return };
     let version = kube.server_version().await.unwrap();
     eprintln!("server {}", version.git_version);
-    kube.wait_nodes_ready(&WaitOptions::with_timeout(Duration::from_secs(120)))
+    kube.wait_nodes_ready(&WaitOptions::with_timeout(Duration::from_mins(2)))
         .await
         .unwrap();
 
@@ -135,7 +135,7 @@ async fn apply_set_lifecycle() {
         prune: true,
         ..ApplySetOptions::default()
     };
-    let wait = WaitOptions::with_timeout(Duration::from_secs(180));
+    let wait = WaitOptions::with_timeout(Duration::from_mins(3));
 
     // Dry run on an empty cluster: nothing persisted, CR and namespaced objects skipped.
     let dry = ApplySetOptions {

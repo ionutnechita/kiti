@@ -28,7 +28,7 @@ impl Default for WaitOptions {
     /// Five minutes, polling every two seconds, not cancellable.
     fn default() -> Self {
         Self {
-            timeout: Duration::from_secs(300),
+            timeout: Duration::from_mins(5),
             poll_interval: Duration::from_secs(2),
             cancel: None,
         }

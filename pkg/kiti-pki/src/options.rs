@@ -232,7 +232,7 @@ fn check_subject(common_name: &str, organization: Option<&str>) -> Result<()> {
 }
 
 fn check_validity(validity: Duration) -> Result<()> {
-    if validity < Duration::from_secs(60) {
+    if validity < Duration::from_mins(1) {
         return Err(PkiError::InvalidOptions(
             "validity must be at least one minute".into(),
         ));

@@ -21,7 +21,7 @@ use crate::error::{PkiError, Result};
 use crate::options::{CaOptions, KeyAlgorithm, LeafOptions, Sans};
 
 /// How far `notBefore` is backdated to tolerate clock skew between machines.
-pub const CLOCK_SKEW: Duration = Duration::from_secs(5 * 60);
+pub const CLOCK_SKEW: Duration = Duration::from_mins(5);
 
 /// A freshly generated certificate and its private key, both PEM.
 pub(crate) struct Generated {

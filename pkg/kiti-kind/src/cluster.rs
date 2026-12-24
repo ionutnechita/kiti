@@ -19,7 +19,7 @@ use crate::error::io;
 use crate::tool::{ensure_kind, node_image};
 
 /// Longest a cluster build may take, node image pull included.
-const CREATE_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const CREATE_TIMEOUT: Duration = Duration::from_mins(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

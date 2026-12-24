@@ -147,7 +147,7 @@ fn leaf_is_reissued_near_expiry() {
     let (_d, pki, ca) = ca_and_pki();
     // 1 minute of validity (+5 backdated) is below a third of the lifetime.
     let short = LeafOptions {
-        validity: Duration::from_secs(60),
+        validity: Duration::from_mins(1),
         ..server_opts()
     };
     pki.ensure_leaf(&ca, "short", &short).unwrap();
@@ -155,7 +155,7 @@ fn leaf_is_reissued_near_expiry() {
     assert!(matches!(issued(&again), IssueReason::Expiring { .. }));
 
     // An explicit threshold larger than the remaining lifetime also renews.
-    let renew_before = Some(Duration::from_secs(400 * 86_400));
+    let renew_before = Some(Duration::from_hours(9600));
     let opts = LeafOptions {
         renew_before,
         ..server_opts()

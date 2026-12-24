@@ -37,7 +37,7 @@ impl Default for ApplyOptions {
             force_conflicts: true,
             dry_run: false,
             default_namespace: None,
-            crd_wait: WaitOptions::with_timeout(Duration::from_secs(60)),
+            crd_wait: WaitOptions::with_timeout(Duration::from_mins(1)),
         }
     }
 }
