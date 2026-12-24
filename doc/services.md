@@ -89,6 +89,63 @@ Hook delete policies follow Helm (`before-hook-creation`, `hook-succeeded`).
 run) and skips hooks. System namespaces (`kube-system`, `default`, …) are
 never deleted.
 
+## Extensions
+
+`spec.extensions` turns on node features. Extensions that need cluster
+software bring their services with them. Those services are added to the
+selection: a kit may still select them itself, e.g. to set values, but
+disabling one that an extension needs is an error. They are built and
+mirrored by `kiti service build` and deployed with the kit's services.
+
+| Extension | Services | Objects (apply set) |
+|---|---|---|
+| `nodeFeatureDiscovery: {}` | `node-feature-discovery` | – |
+| `sriov` | `node-feature-discovery`, `sriov-network-operator`, `multus` | `ext-sriov`: `SriovOperatorConfig`, a `SriovNetworkNodePolicy` per policy, a `SriovNetwork` per network |
+| `gpu.intel` | `node-feature-discovery`, `cert-manager`, `intel-device-plugins-operator` | `ext-gpu`: `NodeFeatureRule`, `GpuDevicePlugin` |
+| `cpuManager` | – | kubelet settings (below) |
+
+```yaml
+spec:
+  extensions:
+    cpuManager: {policy: static, reservedCpus: "0-1"}
+    nodeFeatureDiscovery: {}
+    gpu:
+      intel: {sharedDevNum: 2, enableMonitoring: false}   # nodeSelector: default NFD's GPU label
+    sriov:
+      policies:
+        - name: intel-e810
+          resourceName: intel_e810          # advertised as openshift.io/intel_e810
+          numVfs: 8
+          nicSelector: {vendor: "8086", pfNames: [ens1f0]}
+          deviceType: netdevice             # or vfio-pci
+      networks:
+        - {name: sriov-net, namespace: apps, resourceName: intel_e810}
+```
+
+An extension's objects are applied as the apply set `ext-<name>` right after
+the services it needs are ready (retried for a few minutes while operator
+webhooks start). When the extension is removed from the kit, its objects are
+pruned before those services are uninstalled. `--dry-run` skips them.
+
+**SR-IOV.** The SR-IOV Network Operator creates the VFs and runs the SR-IOV
+device plugin and CNI; nothing is scripted on the nodes. Its config daemon
+and the policies run on nodes that Node Feature Discovery labels
+`feature.node.kubernetes.io/network-sriov.capable=true`. Pods attach VFs
+through Multus (thick plugin), deployed the same way on every provider. The
+networks' target namespaces must exist.
+
+**Intel GPU.** The Intel device plugins operator (webhooks certified by
+cert-manager) runs the GPU plugin on nodes that kiti's `NodeFeatureRule`
+labels `intel.feature.node.kubernetes.io/gpu=true` (Intel display-class GPU
+with `i915` or `xe`), or on `nodeSelector`.
+
+**CPU manager.** `cpuManager` reaches every kubelet:
+`cpuManagerPolicy`/`reservedSystemCPUs` in the `KubeletConfiguration` on
+kubeadm and KIND, and `kubelet-arg: [cpu-manager-policy=…, reserved-cpus=…]`
+on RKE2 and Cluster API (after the kit's own). The `static` policy needs
+`reservedCpus`. Changing the policy of an existing node requires removing
+`/var/lib/kubelet/cpu_manager_state`.
+
 ## Helm charts without `helm`
 
 Charts are loaded and rendered by kiti itself (`kiti-helm` on `kiti-gotmpl`,

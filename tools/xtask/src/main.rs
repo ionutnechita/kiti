@@ -5,7 +5,10 @@
 //!   `--check` fails if the committed files are stale (used in CI).
 //! - `nodes up --dir DIR [--count N]` / `nodes down`: systemd containers
 //!   reachable over SSH, standing in for VMs in multi-node tests.
+//! - `bmc up --dir DIR [--count N]` / `bmc down`: empty network-booting
+//!   machines behind Redfish BMCs (bare-metal provisioning tests).
 
+mod bmc;
 mod nodes;
 
 use std::path::{Path, PathBuf};
@@ -16,7 +19,8 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("schema") => schema(args.iter().any(|a| a == "--check")),
         Some("nodes") => nodes::main(&args[1..]),
-        _ => Err("usage: cargo xtask schema [--check] | nodes up|down".to_owned()),
+        Some("bmc") => bmc::main(&args[1..]),
+        _ => Err("usage: cargo xtask schema [--check] | nodes up|down | bmc up|down".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

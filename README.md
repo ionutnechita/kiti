@@ -10,13 +10,16 @@ providers (KIND, RKE2, kubeadm, Cluster API + Metal3), native Helm, and safety
 by default (strict SSH host keys, verified downloads, secrets never written to
 disk or logs).
 
-> **Status: early development (phase 5).** Kits load and validate; `kiti init`
+> **Status: early development (phase 6).** Kits load and validate; `kiti init`
 > brings up the Day-0 host (PKI + local TLS registry, zot or Harbor);
 > `kiti cluster build` creates KIND clusters that pull through that registry;
 > `kiti service build/deploy` mirrors and installs Helm charts rendered natively
 > (no `helm` binary); `kiti workflow run` runs resumable plugin graphs.
 > `kiti cluster build|join|remove` also installs RKE2 or kubeadm clusters on
-> the kit's nodes over SSH, offline. Cluster API on bare metal comes next. See
+> the kit's nodes over SSH, offline. On bare metal, `kiti os provision`
+> installs the OS through the nodes' BMCs (Ironic), and the `capi` provider
+> builds RKE2 clusters with Cluster API + Metal3 from empty machines;
+> extensions add SR-IOV, Intel GPU, NFD and the CPU manager. See
 > [doc/architecture.md](doc/architecture.md) and [doc/roadmap.md](doc/roadmap.md).
 
 ## Quick start
@@ -90,11 +93,15 @@ pkg/             library crates
   kiti-gotmpl/     Go text/template + sprig
   kiti-helm/       Helm chart loading and rendering (byte-identical to helm template)
   kiti-service/    service catalogs, build (mirror) and deploy pipeline
+  kiti-extensions/ SR-IOV, Intel GPU objects and the services they need
+  kiti-ironic/     Ironic on the Day-0 host and its client
+  kiti-os/         OS provisioning through Ironic (`kiti os provision`)
+  kiti-capi/       Cluster API + Metal3 provider with the RKE2 bootstrap
 internal/        private helpers (as needed)
 data/            shipped content: kits, catalog, executor specs, workflows, schemas
 doc/             design and user documentation
 tests/           cross-crate acceptance tests (later)
-tools/xtask/     maintenance tasks: `cargo xtask schema [--check]`
+tools/xtask/     maintenance tasks: `cargo xtask schema [--check]`, test beds (`nodes`, `bmc`)
 completions/     shell completions (`kiti completion <shell>`)
 ```
 

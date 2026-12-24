@@ -14,6 +14,7 @@ kiti-artifact.workspace = true
 kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
+kiti-extensions.workspace = true
 kiti-helm.workspace = true
 kiti-kube.workspace = true
 kiti-oci.workspace = true

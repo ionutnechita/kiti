@@ -11,6 +11,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::deploy::{DeployOptions, DeployReport, deploy_service, is_installed, remove_service};
+use crate::extensions;
 use crate::mirror::pull_chart;
 use crate::render::{HookStep, RenderedService, render_service};
 use crate::{
@@ -25,9 +26,21 @@ pub fn kubeconfig_path(loaded: &LoadedKit) -> PathBuf {
         .join("kubeconfig")
 }
 
-/// The kit's services, resolved against its catalogs.
+/// The kit's services and those its extensions need, resolved against
+/// its catalogs.
 pub fn selected(loaded: &LoadedKit) -> Result<Vec<ResolvedService>, ServiceError> {
-    resolve(&loaded.kit.spec.services.selected, &load_catalogs(loaded)?)
+    resolve_selection(loaded, &load_catalogs(loaded)?)
+}
+
+fn resolve_selection(
+    loaded: &LoadedKit,
+    catalogs: &[crate::Catalog],
+) -> Result<Vec<ResolvedService>, ServiceError> {
+    let spec = &loaded.kit.spec;
+    resolve(
+        &extensions::selection(&spec.services.selected, &spec.extensions)?,
+        catalogs,
+    )
 }
 
 /// Every service name in the kit's catalogs.
@@ -76,7 +89,7 @@ pub struct ServiceListing {
 /// cluster has installed (when a kubeconfig exists).
 pub async fn list(loaded: &LoadedKit) -> Result<Vec<ServiceListing>, ServiceError> {
     let catalogs = load_catalogs(loaded)?;
-    let chosen = resolve(&loaded.kit.spec.services.selected, &catalogs)?;
+    let chosen = resolve_selection(loaded, &catalogs)?;
     let kc = kubeconfig_path(loaded);
     let client = if kc.exists() {
         KubeClient::from_kubeconfig_file(&kc, None).await.ok()
@@ -292,7 +305,9 @@ fn is_cluster_scoped(kind: &str) -> bool {
 }
 
 /// Deploy every selected service in dependency order (hooks included),
-/// then remove services the kit no longer selects.
+/// apply each extension's objects once the services it needs are ready,
+/// then remove extension objects and services the kit no longer has.
+/// A dry run skips extension objects (their CRDs may not exist yet).
 pub async fn deploy(
     loaded: &LoadedKit,
     kubeconfig: &Path,
@@ -303,6 +318,14 @@ pub async fn deploy(
     let version = client.server_version().await?.git_version;
     let opts = DeployOptions { dry_run, cancel };
     let services = selected(loaded)?;
+    let namespace_of = |name: &str| {
+        services
+            .iter()
+            .find(|s| s.name() == name)
+            .map_or_else(String::new, |s| s.namespace.clone())
+    };
+    let sets = kiti_extensions::object_sets(&loaded.kit.spec.extensions, namespace_of);
+    let mut ready = BTreeSet::new();
     let mut deployed = Vec::new();
     for svc in &services {
         let local = materialize(loaded, svc, None).await?;
@@ -312,9 +335,22 @@ pub async fn deploy(
         run_hooks(&client, svc, &pre, &opts).await?;
         deployed.push(deploy_service(&client, svc, objects, &opts).await?);
         run_hooks(&client, svc, &post, &opts).await?;
+        ready.insert(svc.name());
+        if dry_run {
+            continue;
+        }
+        // Each set once, right after the last service it needs.
+        for set in &sets {
+            if set.after.contains(&svc.name()) && set.after.iter().all(|a| ready.contains(a)) {
+                let ns = namespace_of(set.after[0]);
+                deployed.push(extensions::apply_set(&client, set, &ns, &opts).await?);
+            }
+        }
     }
     let mut removed = Vec::new();
     if !dry_run {
+        let keep: Vec<&str> = sets.iter().map(|s| s.name).collect();
+        removed.extend(extensions::prune_sets(&client, &keep).await?);
         let keep: BTreeSet<&str> = services.iter().map(ResolvedService::name).collect();
         for name in catalog_names(loaded)? {
             if !keep.contains(name.as_str()) && remove_service(&client, &name).await? > 0 {

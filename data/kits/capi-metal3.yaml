@@ -12,7 +12,7 @@ spec:
     - name: bm-1
       address: 172.22.0.11
       mac: "52:54:00:aa:00:01"
-      roles: [control-plane]
+      roles: [control-plane, etcd]
       bmc:
         address: redfish://172.22.0.101/redfish/v1/Systems/1
         username: admin
@@ -27,18 +27,25 @@ spec:
         password: { env: KITI_BMC_PASSWORD }
   cluster:
     provider: capi
-    version: v1.34.1
-    controlPlaneEndpoint: 172.22.0.200
+    version: v1.35.12+rke2r1     # an RKE2 release pinned by kiti
+    cni: canal
+    controlPlaneEndpoint: 172.22.0.200   # kube-vip VIP, outside the DHCP range
     infrastructure:
       provider: metal3
       image:
-        url: http://172.22.0.1:6180/images/ubuntu-24.04.raw
-        checksum: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        # Downloaded and verified by the Day-0 host, served to the nodes by Ironic.
+        url: https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img
+        checksum: "sha256:ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"
+      bootMode: uefi
       provisioning:
         interface: eno2
         address: 172.22.0.1
         rangeStart: 172.22.0.50
         rangeEnd: 172.22.0.99
+        gateway: 172.22.0.1
+        prefixLength: 24
+      nodeNetwork:               # each node's `address` on its `mac` interface
+        dns: [172.22.0.1]
   extensions:
     sriov:
       policies:

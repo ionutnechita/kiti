@@ -1,0 +1,49 @@
+# Bare metal from empty machines: kiti network-boots each node through its
+# BMC (Ironic on the Day-0 host), writes the OS image, then installs RKE2
+# over SSH.
+#
+#   kiti init && kiti os provision && kiti cluster build
+apiVersion: kiti.dev/v1alpha1
+kind: Kit
+imports:
+  - layers/common.yaml
+metadata:
+  name: edge-pxe
+spec:
+  host:
+    ntp: [pool.ntp.org]
+    dns: [172.22.0.1]
+  os:
+    provider: pxe
+    image:
+      url: https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img
+      checksum: "sha256:ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"
+    # The Day-0 host serves DHCP/PXE here; nodes keep their static
+    # `address` on this network afterwards.
+    network:
+      interface: eno2
+      address: 172.22.0.1
+      prefixLength: 24
+      gateway: 172.22.0.1
+      rangeStart: 172.22.0.100
+      rangeEnd: 172.22.0.199
+  nodes:
+{% for i in range(1, 4) %}
+    - name: bm-{{ i }}
+      address: 172.22.0.1{{ i }}
+      mac: "52:54:00:aa:00:0{{ i }}"
+      roles: [control-plane, etcd{% if i > 1 %}, worker{% endif %}]
+      bmc:
+        address: redfish://172.22.1.1{{ i }}/redfish/v1/Systems/1
+        username: admin
+        password: { env: KITI_BMC_PASSWORD }
+      # kiti creates this user with the public half of `key`, and pins the
+      # host key it generates (no `hostKey` here).
+      ssh:
+        user: kiti
+        key: { file: "{{ env('HOME', '/root') }}/.ssh/id_ed25519" }
+{% endfor %}
+  cluster:
+    provider: rke2
+    version: v1.35.12+rke2r1
+    cni: calico

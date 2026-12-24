@@ -7,6 +7,7 @@ mod cluster;
 mod day0;
 mod exec;
 mod kit;
+mod os;
 mod plugin;
 mod service;
 mod workflow;
@@ -43,6 +44,7 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
         Command::Init(kit) => block_on(day0::init(kit, cli.output)),
         Command::Deinit { kit, purge } => block_on(day0::deinit(kit, *purge, cli.output)),
         Command::Exec(cli::ExecCommand::Run(args)) => block_on(exec::run(args, cli.output)),
+        Command::Os(cmd) => block_on(os::run(cmd, cli.output)),
         Command::Cluster(cmd) => block_on(cluster::run(cmd, cli.output)),
         Command::Service(cmd) => block_on(service::run(cmd, cli.output)),
         Command::Workflow(cmd) => workflow::run(cmd, cli.output),

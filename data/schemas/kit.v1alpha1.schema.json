@@ -71,22 +71,48 @@
         "ipmi"
       ]
     },
+    "BootMode": {
+      "description": "Firmware boot mode of the machines.",
+      "type": "string",
+      "enum": [
+        "uefi",
+        "uefi-secure-boot",
+        "legacy"
+      ]
+    },
     "CapiInfrastructure": {
       "description": "CAPI infrastructure provider, selected by `provider`.",
       "oneOf": [
         {
           "type": "object",
           "properties": {
+            "bootMode": {
+              "$ref": "#/$defs/BootMode",
+              "default": "uefi"
+            },
             "image": {
-              "description": "OS image written to the nodes.",
+              "description": "OS image written to the nodes. It needs cloud-init (config drive),\n`curl` and `sha256sum`.\nQCOW2 images are converted to raw before they are served, so the\ndeploy ramdisk streams them to disk.",
               "$ref": "#/$defs/OsImage"
+            },
+            "nodeNetwork": {
+              "description": "Static addressing of each node's `address` (in the provisioning\nnetwork) on its `mac` interface.",
+              "$ref": "#/$defs/NodeNetwork",
+              "default": {}
             },
             "provider": {
               "type": "string",
               "const": "metal3"
             },
             "provisioning": {
-              "$ref": "#/$defs/Metal3Provisioning"
+              "description": "Network Ironic boots the machines on (DHCP, deploy ramdisk, images).",
+              "$ref": "#/$defs/ProvisioningNetwork"
+            },
+            "rootDevice": {
+              "description": "Disk the image is written to on every node (`/dev/vda`); the Bare\nMetal Operator's default is `/dev/sda`.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false,
@@ -270,8 +296,12 @@
           "description": "Cluster API with a bare-metal infrastructure provider.",
           "type": "object",
           "properties": {
+            "cni": {
+              "$ref": "#/$defs/Rke2Cni",
+              "default": "canal"
+            },
             "controlPlaneEndpoint": {
-              "description": "API server virtual IP (kube-vip).",
+              "description": "API server virtual IP (kube-vip), on the nodes' network.",
               "type": "string",
               "format": "ip"
             },
@@ -290,7 +320,7 @@
               "const": "capi"
             },
             "version": {
-              "description": "Kubernetes version of the workload cluster.",
+              "description": "RKE2 release of the workload cluster (`v1.35.12+rke2r1`), one of\nthose pinned by kiti; the newest when omitted.",
               "type": [
                 "string",
                 "null"
@@ -364,7 +394,7 @@
       ]
     },
     "Extensions": {
-      "description": "Optional node-level features. Each is typed; unknown keys are errors.",
+      "description": "Optional node-level features. Each is typed; unknown keys are errors.\nExtensions that need cluster software (operators, device plugins)\nbring their catalog services with them: see `doc/services.md`.",
       "type": "object",
       "properties": {
         "cpuManager": {
@@ -377,10 +407,49 @@
             }
           ]
         },
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Gpu"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nodeFeatureDiscovery": {
+          "description": "Node Feature Discovery: hardware labels on every node\n(`feature.node.kubernetes.io/…`). Implied by `gpu` and `sriov`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeFeatureDiscovery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sriov": {
           "anyOf": [
             {
               "$ref": "#/$defs/Sriov"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Gpu": {
+      "description": "GPU device plugins.",
+      "type": "object",
+      "properties": {
+        "intel": {
+          "description": "Intel GPUs, through the Intel device plugins operator.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntelGpu"
             },
             {
               "type": "null"
@@ -430,6 +499,33 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntelGpu": {
+      "description": "The Intel GPU device plugin (`gpu.intel.com/i915`, `gpu.intel.com/xe`).",
+      "type": "object",
+      "properties": {
+        "enableMonitoring": {
+          "description": "Also advertise the `…_monitoring` resource (all GPUs, for metrics).",
+          "type": "boolean",
+          "default": false
+        },
+        "nodeSelector": {
+          "description": "Nodes that run the plugin. Default: nodes Node Feature Discovery\nlabels `intel.feature.node.kubernetes.io/gpu=true`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "sharedDevNum": {
+          "description": "Containers that may share one GPU.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 1,
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -535,35 +631,6 @@
         "name"
       ]
     },
-    "Metal3Provisioning": {
-      "type": "object",
-      "properties": {
-        "address": {
-          "description": "Address Ironic listens on.",
-          "type": "string",
-          "format": "ip"
-        },
-        "interface": {
-          "description": "Host interface on the provisioning network.",
-          "type": "string"
-        },
-        "rangeEnd": {
-          "type": "string",
-          "format": "ip"
-        },
-        "rangeStart": {
-          "type": "string",
-          "format": "ip"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "interface",
-        "address",
-        "rangeStart",
-        "rangeEnd"
-      ]
-    },
     "NicSelector": {
       "type": "object",
       "properties": {
@@ -655,30 +722,56 @@
         "roles"
       ]
     },
+    "NodeFeatureDiscovery": {
+      "description": "Node Feature Discovery with its default sources; no settings yet.",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "NodeNetwork": {
+      "description": "The network configuration written to each node: `address` with the\nprovisioning network's prefix on the interface with the node's `mac`, a\ndefault route and DNS servers.",
+      "type": "object",
+      "properties": {
+        "dns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
+        },
+        "gateway": {
+          "description": "Default gateway; the provisioning network's `gateway`, else its\n`address` (the Day-0 host), when omitted.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip"
+        }
+      },
+      "additionalProperties": false
+    },
     "Os": {
       "description": "Bare-metal OS provisioning, selected by `provider`.",
       "oneOf": [
         {
-          "description": "PXE provisioning with Edge Software Provisioner.",
+          "description": "Network boot from the Day-0 host; `image` is written to each node's\ndisk, then the cluster provider takes over over SSH.",
           "type": "object",
           "properties": {
-            "distro": {
-              "description": "Distribution profile, e.g. `ubuntu-24.04`.",
-              "type": "string"
+            "image": {
+              "description": "OS image written to the nodes.",
+              "$ref": "#/$defs/OsImage"
             },
             "network": {
-              "description": "DHCP/PXE network served from the Day-0 host.",
-              "$ref": "#/$defs/PxeNetwork"
+              "$ref": "#/$defs/ProvisioningNetwork"
             },
             "provider": {
               "type": "string",
-              "const": "esp"
+              "const": "pxe"
             }
           },
           "additionalProperties": false,
           "required": [
             "provider",
-            "distro",
+            "image",
             "network"
           ]
         }
@@ -744,6 +837,54 @@
         "SCTP"
       ]
     },
+    "ProvisioningNetwork": {
+      "description": "Network the Day-0 host serves DHCP and network boot on.",
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "Day-0 host address on that interface.",
+          "type": "string",
+          "format": "ip"
+        },
+        "gateway": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip"
+        },
+        "interface": {
+          "description": "Host interface on the provisioning network.",
+          "type": "string"
+        },
+        "prefixLength": {
+          "description": "Prefix length of the network (default 24 for IPv4, 64 for IPv6).\nProvisioned nodes get their `address` with it on the provisioning NIC.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "rangeEnd": {
+          "type": "string",
+          "format": "ip"
+        },
+        "rangeStart": {
+          "description": "DHCP range handed to booting machines.",
+          "type": "string",
+          "format": "ip"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "interface",
+        "address",
+        "rangeStart",
+        "rangeEnd"
+      ]
+    },
     "Proxy": {
       "description": "Proxy settings, propagated to the host, nodes and containers.",
       "type": "object",
@@ -771,36 +912,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "PxeNetwork": {
-      "type": "object",
-      "properties": {
-        "gateway": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "ip"
-        },
-        "interface": {
-          "description": "Host interface PXE is served on.",
-          "type": "string"
-        },
-        "rangeEnd": {
-          "type": "string",
-          "format": "ip"
-        },
-        "rangeStart": {
-          "type": "string",
-          "format": "ip"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "interface",
-        "rangeStart",
-        "rangeEnd"
-      ]
     },
     "Registry": {
       "description": "The registry every image and artifact is mirrored into, so cluster\ndeployment works without internet access.",
@@ -1002,7 +1113,7 @@
       "additionalProperties": false
     },
     "Sriov": {
-      "description": "SR-IOV virtual functions, configured through the SR-IOV Network Operator.",
+      "description": "SR-IOV virtual functions, configured through the SR-IOV Network Operator\n(which also creates the VFs: no node scripts). Secondary pod networks\ngo through Multus.",
       "type": "object",
       "properties": {
         "networks": {
@@ -1034,9 +1145,11 @@
       "type": "object",
       "properties": {
         "name": {
+          "description": "Network (`NetworkAttachmentDefinition`) name, DNS-1123 label.",
           "type": "string"
         },
         "namespace": {
+          "description": "Namespace the network is offered in; must exist.",
           "type": "string"
         },
         "resourceName": {
@@ -1059,6 +1172,7 @@
           "default": "netdevice"
         },
         "name": {
+          "description": "`SriovNetworkNodePolicy` name (DNS-1123 label).",
           "type": "string"
         },
         "nicSelector": {
@@ -1071,7 +1185,7 @@
           "minimum": 0
         },
         "resourceName": {
-          "description": "Extended resource name advertised to the scheduler.",
+          "description": "Extended resource name advertised to the scheduler, as\n`openshift.io/<resourceName>` (letters, digits, `_`).",
           "type": "string"
         }
       },

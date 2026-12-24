@@ -46,6 +46,8 @@ pub struct Kind {
     ws: Workspace,
     name: String,
     spec: KindCluster,
+    /// Extra `KubeletConfiguration` fields from `spec.extensions`.
+    kubelet: serde_json::Map<String, serde_json::Value>,
     runtime: ContainerRuntime,
 }
 
@@ -58,6 +60,7 @@ impl Kind {
             ws: Workspace::new(&loaded.base_dir),
             name: loaded.kit.metadata.name.clone(),
             spec: spec.clone(),
+            kubelet: loaded.kit.spec.extensions.kubelet_config(),
             runtime: loaded.kit.spec.host.container_runtime,
         })
     }
@@ -147,7 +150,7 @@ impl Kind {
         let dir = self.dir();
         ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
         let certs_d = self.write_hosts(access)?;
-        let config = kind_config(&self.name, &self.spec, image, &certs_d)?;
+        let config = kind_config(&self.name, &self.spec, &self.kubelet, image, &certs_d)?;
         let config_path = self.config_path();
         let kubeconfig = self.kubeconfig();
         let kc = kubeconfig.to_string_lossy().into_owned();

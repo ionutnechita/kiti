@@ -3,7 +3,7 @@
 
 use std::net::IpAddr;
 
-use kiti_api::v1alpha1::{Node, Rke2Cluster, Rke2Cni, Role};
+use kiti_api::v1alpha1::{Extensions, Node, Rke2Cluster, Rke2Cni, Role};
 use kiti_day0::{MIRRORED_UPSTREAMS, RegistryAccess};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value, json};
@@ -61,6 +61,28 @@ fn cni_name(cni: Rke2Cni) -> &'static str {
         Rke2Cni::Cilium => "cilium",
         Rke2Cni::None => "none",
     }
+}
+
+/// `spec` with the kubelet flags of `ext` (CPU manager) appended to
+/// `config.kubelet-arg`, after the kit's own.
+pub(crate) fn with_extensions(spec: &Rke2Cluster, ext: &Extensions) -> Rke2Cluster {
+    let mut spec = spec.clone();
+    let args = ext.kubelet_args();
+    if !args.is_empty() {
+        let slot = spec
+            .config
+            .entry("kubelet-arg".into())
+            .or_insert_with(|| json!([]));
+        match slot {
+            Value::Array(have) => have.extend(args.into_iter().map(Value::from)),
+            other => {
+                let mut all = vec![other.clone()];
+                all.extend(args.into_iter().map(Value::from));
+                *other = Value::Array(all);
+            }
+        }
+    }
+    spec
 }
 
 /// `/etc/rancher/rke2/config.yaml` for `node`. `init` is the address of the
@@ -179,6 +201,33 @@ mod tests {
 
     fn parse(b: &[u8]) -> Value {
         serde_norway::from_slice(b).unwrap()
+    }
+
+    #[test]
+    fn cpu_manager_reaches_kubelet_args() {
+        let ext: Extensions = serde_json::from_value(json!({
+            "cpuManager": {"policy": "static", "reservedCpus": "0-1"},
+        }))
+        .unwrap();
+        let mut s = spec();
+        s.config
+            .insert("kubelet-arg".into(), json!(["fail-swap-on=false"]));
+        let n = node("w-1", "10.0.0.21", &[Role::Worker]);
+        let c = parse(&node_config(
+            &with_extensions(&s, &ext),
+            &n,
+            None,
+            &"t".to_owned().into(),
+        ));
+        assert_eq!(
+            c["kubelet-arg"],
+            json!([
+                "fail-swap-on=false",
+                "cpu-manager-policy=static",
+                "reserved-cpus=0-1"
+            ])
+        );
+        assert_eq!(with_extensions(&spec(), &Extensions::default()), spec());
     }
 
     #[test]

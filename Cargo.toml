@@ -37,6 +37,10 @@ kiti-rke2 = { path = "pkg/kiti-rke2", version = "0.1.0" }
 kiti-kubeadm = { path = "pkg/kiti-kubeadm", version = "0.1.0" }
 kiti-kind = { path = "pkg/kiti-kind", version = "0.1.0" }
 kiti-service = { path = "pkg/kiti-service", version = "0.1.0" }
+kiti-ironic = { path = "pkg/kiti-ironic", version = "0.1.0" }
+kiti-os = { path = "pkg/kiti-os", version = "0.1.0" }
+kiti-capi = { path = "pkg/kiti-capi", version = "0.1.0" }
+kiti-extensions = { path = "pkg/kiti-extensions", version = "0.1.0" }
 
 # external
 async-trait = "0.1"

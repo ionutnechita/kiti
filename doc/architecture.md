@@ -51,15 +51,17 @@ pkg/
   kiti-kube              server-side apply, apply sets with prune, readiness waits
   kiti-gotmpl            Go text/template + sprig engine (Helm charts only)
   kiti-helm              native Helm: chart loading, values, dependencies, render, hooks
-  kiti-service           service catalog pipeline: select, override, mirror, deploy, prune, list
+  kiti-service           service catalog pipeline: select, override, mirror, deploy, prune, list, extensions
   kiti-provider          ClusterProvider / OsProvider traits
   kiti-nodes             kit nodes over SSH: connect, idempotent remote files/units, kubeconfig, reports
   kiti-cluster           cluster lifecycle (build/join/remove) dispatched to the provider
   kiti-kind              KIND provider
   kiti-rke2              RKE2 provider (airgap tarball, registries.yaml mirror)
   kiti-kubeadm           kubeadm provider (containerd, pinned binaries, CNI)
-  kiti-provider-capi     Cluster API + Metal3, RKE2 bootstrap
-  kiti-os-esp            PXE OS provisioning
+  kiti-capi              Cluster API + Metal3 with the RKE2 bootstrap/control-plane providers
+  kiti-ironic            Ironic on the Day-0 host (API, DHCP/network boot, HTTP) and its client
+  kiti-os                OS provisioning (`pxe`): image + config drive through Ironic
+  kiti-extensions        extension objects (SR-IOV, Intel GPU) and the services they need
 internal/                private helpers (atomic files, safe paths, test utilities)
 data/                    kits, schemas, catalogs, workflows, executor specs
 tools/xtask              schema generation, manifest pin updates

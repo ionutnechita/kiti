@@ -137,6 +137,94 @@ esac
     ;;
 esac
 ;;
+(os)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__os_commands" \
+"*::: :->os" \
+&& ret=0
+
+    case $state in
+    (os)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-os-command-$line[1]:"
+        case $line[1] in
+            (provision)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'*--node=[Node to act on (repeatable), as named in \`spec.nodes\`; default\: all]:NAME:_default' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(deprovision)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'*--node=[Node to act on (repeatable), as named in \`spec.nodes\`; default\: all]:NAME:_default' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__os__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-os-help-command-$line[1]:"
+        case $line[1] in
+            (provision)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(deprovision)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (cluster)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
@@ -741,6 +829,30 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(os)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__os_commands" \
+"*::: :->os" \
+&& ret=0
+
+    case $state in
+    (os)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-os-command-$line[1]:"
+        case $line[1] in
+            (provision)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(deprovision)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (cluster)
 _arguments "${_arguments_options[@]}" : \
 ":: :_kiti__subcmd__help__subcmd__cluster_commands" \
@@ -908,6 +1020,7 @@ _kiti_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
+'os:Install and remove the operating system of bare-metal nodes' \
 'cluster:Build and remove the kit'\''s Kubernetes cluster' \
 'service:Install and remove services on the cluster' \
 'workflow:Run and inspect workflows' \
@@ -1033,6 +1146,7 @@ _kiti__subcmd__help_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
+'os:Install and remove the operating system of bare-metal nodes' \
 'cluster:Build and remove the kit'\''s Kubernetes cluster' \
 'service:Install and remove services on the cluster' \
 'workflow:Run and inspect workflows' \
@@ -1129,6 +1243,24 @@ _kiti__subcmd__help__subcmd__kit__subcmd__schema_commands() {
 _kiti__subcmd__help__subcmd__kit__subcmd__validate_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help kit validate commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__os_commands] )) ||
+_kiti__subcmd__help__subcmd__os_commands() {
+    local commands; commands=(
+'provision:Network-boot the nodes and write \`spec.os.image\`; provisioned nodes are left alone' \
+'deprovision:Undeploy the nodes (no disk wipe) and forget them; stops Ironic when none is left' \
+    )
+    _describe -t commands 'kiti help os commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__os__subcmd__deprovision_commands] )) ||
+_kiti__subcmd__help__subcmd__os__subcmd__deprovision_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help os deprovision commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__os__subcmd__provision_commands] )) ||
+_kiti__subcmd__help__subcmd__os__subcmd__provision_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help os provision commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__plugin_commands] )) ||
 _kiti__subcmd__help__subcmd__plugin_commands() {
@@ -1260,6 +1392,49 @@ _kiti__subcmd__kit__subcmd__schema_commands() {
 _kiti__subcmd__kit__subcmd__validate_commands() {
     local commands; commands=()
     _describe -t commands 'kiti kit validate commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__os_commands] )) ||
+_kiti__subcmd__os_commands() {
+    local commands; commands=(
+'provision:Network-boot the nodes and write \`spec.os.image\`; provisioned nodes are left alone' \
+'deprovision:Undeploy the nodes (no disk wipe) and forget them; stops Ironic when none is left' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti os commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__os__subcmd__deprovision_commands] )) ||
+_kiti__subcmd__os__subcmd__deprovision_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti os deprovision commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__os__subcmd__help_commands] )) ||
+_kiti__subcmd__os__subcmd__help_commands() {
+    local commands; commands=(
+'provision:Network-boot the nodes and write \`spec.os.image\`; provisioned nodes are left alone' \
+'deprovision:Undeploy the nodes (no disk wipe) and forget them; stops Ironic when none is left' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti os help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__os__subcmd__help__subcmd__deprovision_commands] )) ||
+_kiti__subcmd__os__subcmd__help__subcmd__deprovision_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti os help deprovision commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__os__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__os__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti os help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__os__subcmd__help__subcmd__provision_commands] )) ||
+_kiti__subcmd__os__subcmd__help__subcmd__provision_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti os help provision commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__os__subcmd__provision_commands] )) ||
+_kiti__subcmd__os__subcmd__provision_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti os provision commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__plugin_commands] )) ||
 _kiti__subcmd__plugin_commands() {

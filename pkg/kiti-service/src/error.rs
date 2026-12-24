@@ -35,6 +35,13 @@ pub enum ServiceError {
     )]
     MissingDependency { service: String, dependency: String },
 
+    #[error("service `{service}` is needed by `spec.extensions` but disabled")]
+    #[diagnostic(
+        code(kiti::service::extension),
+        help("remove `enabled: false` for `{service}` or the extension that needs it")
+    )]
+    ExtensionNeedsService { service: String },
+
     #[error("dependency cycle among services: {0}")]
     #[diagnostic(code(kiti::service::cycle))]
     Cycle(String),

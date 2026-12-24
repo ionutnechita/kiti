@@ -9,6 +9,7 @@
 mod catalog;
 mod deploy;
 mod error;
+mod extensions;
 mod fetch;
 mod images;
 mod mirror;

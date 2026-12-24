@@ -58,23 +58,49 @@ pub async fn deploy_service(
         .expect("static namespace object");
         objects.insert(0, ns);
     }
-    let inventory = inventory_for(svc.name())?;
+    let report = apply_inventory(
+        client,
+        &inventory_for(svc.name())?,
+        &svc.namespace,
+        objects,
+        Some(svc.timeout),
+        opts,
+    )
+    .await?;
+    Ok(DeployReport {
+        service: svc.name().to_owned(),
+        version: svc.entry.version.clone(),
+        ..report
+    })
+}
+
+/// Apply `objects` as the set `inventory` (default namespace `namespace`),
+/// prune, then wait up to `timeout` for every object to be ready (no wait
+/// without one). `service` and `version` of the report are left empty.
+pub(crate) async fn apply_inventory(
+    client: &KubeClient,
+    inventory: &Inventory,
+    namespace: &str,
+    objects: Vec<DynamicObject>,
+    timeout: Option<std::time::Duration>,
+    opts: &DeployOptions,
+) -> Result<DeployReport, ServiceError> {
     let set_opts = ApplySetOptions {
         apply: ApplyOptions {
             dry_run: opts.dry_run,
-            default_namespace: Some(svc.namespace.clone()),
+            default_namespace: Some(namespace.to_owned()),
             ..ApplyOptions::default()
         },
         prune: true,
         ..ApplySetOptions::default()
     };
-    let report = client.apply_set(&inventory, objects, &set_opts).await?;
+    let report = client.apply_set(inventory, objects, &set_opts).await?;
     let count =
         |a: fn(&ApplyAction) -> bool| report.applied.iter().filter(|r| a(&r.action)).count();
     let mut out = DeployReport {
-        service: svc.name().to_owned(),
-        version: svc.entry.version.clone(),
-        namespace: svc.namespace.clone(),
+        service: String::new(),
+        version: String::new(),
+        namespace: namespace.to_owned(),
         created: count(|a| matches!(a, ApplyAction::Created)),
         configured: count(|a| matches!(a, ApplyAction::Configured)),
         unchanged: count(|a| matches!(a, ApplyAction::Unchanged)),
@@ -85,11 +111,11 @@ pub async fn deploy_service(
             .count(),
         ready: false,
     };
-    if opts.dry_run {
+    let Some(timeout) = timeout.filter(|_| !opts.dry_run) else {
         return Ok(out);
-    }
+    };
     let refs: Vec<ObjectRef> = report.applied.iter().map(|r| r.object.clone()).collect();
-    let mut wait = WaitOptions::with_timeout(svc.timeout);
+    let mut wait = WaitOptions::with_timeout(timeout);
     if let Some(c) = &opts.cancel {
         wait = wait.cancel_on(c.clone());
     }
@@ -109,11 +135,18 @@ pub async fn is_installed(client: &KubeClient, service: &str) -> Result<bool, Se
 /// Delete everything the service installed. Returns the number of objects
 /// deleted; 0 when it was not installed.
 pub async fn remove_service(client: &KubeClient, service: &str) -> Result<usize, ServiceError> {
-    let inv = inventory_for(service)?;
-    if client.inventory_objects(&inv).await?.is_none() {
+    remove_inventory(client, &inventory_for(service)?).await
+}
+
+/// Delete every member of `inv`; 0 when it has no record.
+pub(crate) async fn remove_inventory(
+    client: &KubeClient,
+    inv: &Inventory,
+) -> Result<usize, ServiceError> {
+    if client.inventory_objects(inv).await?.is_none() {
         return Ok(0);
     }
-    let results = client.delete_set(&inv, &DeleteOptions::default()).await?;
+    let results = client.delete_set(inv, &DeleteOptions::default()).await?;
     Ok(results
         .iter()
         .filter(|r| matches!(r.action, DeleteAction::Deleted))

@@ -1,0 +1,968 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Cluster API + Metal3 clusters with the RKE2 bootstrap and control-plane
+//! provider, installed from empty machines with BMCs.
+//!
+//! - **Management cluster**: a KIND cluster on the Day-0 host
+//!   (`<kit>-mgmt`, through [`kiti_kind`], pulling through the Day-0
+//!   registry); its kubeconfig is kept below `.kiti/run/capi/`.
+//! - **Providers** ([`providers`]): cert-manager, Cluster API core, the RKE2
+//!   bootstrap and control-plane providers, Metal3 IPAM, CAPM3 and the Bare
+//!   Metal Operator, from pinned release manifests; BMO talks to kiti's
+//!   Ironic ([`kiti_ironic`]) over TLS with basic auth.
+//! - **Hosts and workload** ([`render`]): a `BareMetalHost` per kit node,
+//!   the `Cluster`, an `RKE2ControlPlane` (kube-vip holds the API VIP) and
+//!   a `MachineDeployment` for workers. The OS image and the RKE2 artifacts
+//!   are served by Ironic's HTTP server; every image comes through the Day-0
+//!   registry.
+//! - **Readiness** ([`status`]): every host provisioned, every Machine
+//!   `Running` and `Ready`, every kit node a `Ready` workload Node.
+
+mod error;
+pub mod providers;
+pub mod render;
+pub mod status;
+pub mod subst;
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use kiti_api::v1alpha1::{
+    CapiCluster, CapiInfrastructure, Cluster, ClusterNetwork, KindCluster, Metal3, Node, Role,
+};
+use kiti_artifact::{Cache, Digest, Downloader, DownloaderOptions};
+use kiti_config::LoadedKit;
+use kiti_core::Workspace;
+use kiti_day0::RegistryAccess;
+use kiti_ironic::{Ironic, IronicEndpoint};
+use kiti_kind::{BuildOutcome, Kind};
+use kiti_kube::{
+    ApplyAction, ApplyOptions, ApplySetOptions, DeleteOptions, DynamicObject, Inventory,
+    KubeClient, ObjectRef, Propagation, WaitOptions,
+};
+use kiti_nodes::{Arch, ClusterOutcome, ClusterReport, NodeAction, NodeReport};
+use kiti_rke2::{RELEASES, Release};
+use kube::api::{Api, ListParams, Patch, PatchParams};
+use secrecy::ExposeSecret;
+use serde_json::{Value, json};
+
+pub use error::CapiError;
+use providers::{BmoConfig, PROVIDERS};
+use render::{CLUSTER_LABEL, Served, Workload};
+use status::Progress;
+
+const PROVIDERS_TIMEOUT: Duration = Duration::from_mins(10);
+/// Inspection, provisioning and the RKE2 install of every host.
+const PROVISION_TIMEOUT: Duration = Duration::from_hours(1);
+const NODES_TIMEOUT: Duration = Duration::from_mins(15);
+/// Deprovisioning (cleaning) of hosts.
+const DELETE_TIMEOUT: Duration = Duration::from_mins(45);
+const POLL: Duration = Duration::from_secs(10);
+
+/// Annotation that makes a scale-down pick this Machine.
+const DELETE_MACHINE: &str = "cluster.x-k8s.io/delete-machine";
+
+/// The Cluster API cluster of one kit and workspace.
+#[derive(Debug)]
+pub struct Capi {
+    kit: kiti_api::v1alpha1::Kit,
+    sources: Vec<PathBuf>,
+    ws: Workspace,
+    name: String,
+    spec: CapiCluster,
+    release: &'static Release,
+}
+
+impl Capi {
+    pub fn for_kit(loaded: &LoadedKit) -> Result<Self, CapiError> {
+        let Cluster::Capi(spec) = &loaded.kit.spec.cluster else {
+            return Err(CapiError::NotThisProvider(
+                loaded.kit.spec.cluster.provider_name(),
+            ));
+        };
+        Ok(Self {
+            kit: loaded.kit.clone(),
+            sources: loaded.sources.clone(),
+            ws: Workspace::new(&loaded.base_dir),
+            name: loaded.kit.metadata.name.clone(),
+            release: release(spec.version.as_deref())?,
+            spec: spec.clone(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn metal3(&self) -> &Metal3 {
+        let CapiInfrastructure::Metal3(m) = &self.spec.infrastructure;
+        m
+    }
+
+    /// Namespace of the cluster's objects in the management cluster.
+    fn namespace(&self) -> &str {
+        &self.name
+    }
+
+    fn nodes(&self) -> &[Node] {
+        &self.kit.spec.nodes
+    }
+
+    /// Workload admin kubeconfig (`.kiti/run/kubeconfig`).
+    fn kubeconfig(&self) -> PathBuf {
+        kiti_nodes::kubeconfig::path(&self.ws)
+    }
+
+    /// Workspace of the management cluster, below `.kiti/run/capi/`.
+    fn mgmt_dir(&self) -> PathBuf {
+        self.ws.run_dir().join("capi")
+    }
+
+    /// The management KIND cluster, through kiti-kind: a kit of its own
+    /// (`<kit>-mgmt`, one node) rooted in [`Self::mgmt_dir`].
+    fn mgmt(&self) -> Result<Kind, CapiError> {
+        let mut kit = self.kit.clone();
+        kit.metadata.name = format!("{}-mgmt", self.name);
+        kit.spec.nodes.clear();
+        kit.spec.cluster = Cluster::Kind(KindCluster {
+            version: None,
+            control_planes: 1,
+            workers: 0,
+            network: ClusterNetwork {
+                pod_cidr: "10.244.0.0/16".into(),
+                service_cidr: "10.96.0.0/16".into(),
+            },
+            port_mappings: Vec::new(),
+        });
+        let loaded = LoadedKit {
+            kit,
+            base_dir: self.mgmt_dir(),
+            sources: self.sources.clone(),
+        };
+        Ok(Kind::for_kit(&loaded)?)
+    }
+
+    fn inventory(&self) -> Result<Inventory, CapiError> {
+        Ok(Inventory::new(&format!("capi-{}", self.name))?)
+    }
+
+    /// Ironic, answering DHCP only for the kit's machines.
+    fn ironic(&self) -> Ironic {
+        Ironic::new(&self.ws, &self.metal3().provisioning)
+            .with_macs(self.nodes().iter().filter_map(|n| n.mac.clone()))
+    }
+
+    /// The management cluster's client when it exists, without creating it.
+    async fn existing_mgmt(&self) -> Result<Option<KubeClient>, CapiError> {
+        let kc = self.mgmt()?.kubeconfig();
+        if !kc.exists() {
+            return Ok(None);
+        }
+        Ok(Some(KubeClient::from_kubeconfig_file(&kc, None).await?))
+    }
+
+    /// Bring the cluster to the kit: management cluster, providers, Ironic,
+    /// a host per node and the machines. With `only` non-empty, the cluster
+    /// must exist and only those nodes are added.
+    pub async fn build(
+        &self,
+        access: &RegistryAccess,
+        only: &[String],
+    ) -> Result<ClusterReport, CapiError> {
+        for n in self.nodes() {
+            for (field, missing) in [("mac", n.mac.is_none()), ("bmc", n.bmc.is_none())] {
+                if missing {
+                    return Err(CapiError::NodeField {
+                        node: n.name.clone(),
+                        field,
+                    });
+                }
+            }
+        }
+        if !self
+            .nodes()
+            .iter()
+            .any(|n| render::role(n) == Role::ControlPlane)
+        {
+            return Err(CapiError::NoControlPlane);
+        }
+        if !only.is_empty() && self.existing_mgmt().await?.is_none() {
+            return Err(CapiError::NoCluster(self.name.clone()));
+        }
+
+        // Management cluster.
+        let mgmt = self.mgmt()?.build(access).await?;
+        let mut changed = mgmt.outcome == BuildOutcome::Created;
+        let kube = KubeClient::from_kubeconfig_file(&mgmt.kubeconfig, None).await?;
+
+        // Ironic and what it serves.
+        let ironic = self.ironic();
+        let endpoint = ironic.up(access).await?;
+        let served = self.publish(&ironic).await?;
+
+        // Providers, every image mirrored first.
+        let bmo = BmoConfig {
+            api: endpoint.api.clone(),
+            deploy_kernel: endpoint.deploy_kernel.clone(),
+            deploy_ramdisk: endpoint.deploy_ramdisk.clone(),
+        };
+        let mut sets = Vec::new();
+        for p in PROVIDERS {
+            let text = p.fetch(&self.ws).await?;
+            sets.push(providers::prepare(p, &text, &bmo)?);
+        }
+        let mut images: BTreeSet<String> = sets.iter().flat_map(|s| providers::images(s)).collect();
+        images.extend(self.release.images(self.spec.cni));
+        images.insert(providers::KUBE_VIP_IMAGE.to_owned());
+        tracing::info!(
+            count = images.len(),
+            "mirroring Cluster API and RKE2 images"
+        );
+        let client = kiti_day0::oci_client(access)?;
+        kiti_day0::mirror_images(&client, access, &images).await?;
+        changed |= self.install_providers(&kube, sets, &endpoint).await?;
+
+        // Hosts and workload.
+        let existing = self.existing_hosts(&kube).await?;
+        let cluster_ref = self.object("cluster.x-k8s.io/v1beta2", "Cluster", &self.name);
+        let created = kube.get(&cluster_ref).await?.is_none();
+        if created && !only.is_empty() {
+            return Err(CapiError::NoCluster(self.name.clone()));
+        }
+        let present: Vec<&Node> = self
+            .nodes()
+            .iter()
+            .filter(|n| only.is_empty() || only.contains(&n.name) || existing.contains(&n.name))
+            .collect();
+        let mut objects = vec![render::namespace(self.namespace())];
+        for n in &present {
+            let bmc = n.bmc.as_ref().expect("checked above");
+            let password = bmc.password.resolve(self.ws.root())?;
+            objects.extend(render::host(
+                &self.name,
+                self.namespace(),
+                n,
+                self.metal3(),
+                &password,
+            ));
+        }
+        let (control_planes, workers) = render::replicas(present.iter().copied());
+        if control_planes.is_multiple_of(2) {
+            return Err(CapiError::EvenControlPlanes(control_planes));
+        }
+        let http_ca = String::from_utf8_lossy(&endpoint.ca_pem).into_owned();
+        let w = Workload {
+            name: &self.name,
+            namespace: self.namespace(),
+            spec: &self.spec,
+            metal3: self.metal3(),
+            version: self.release.version,
+            image: served.image,
+            tarball: served.tarball,
+            install_sh: served.install_sh,
+            http_ca_pem: &http_ca,
+            registry: access,
+            ntp: &self.kit.spec.host.ntp,
+            control_planes,
+            workers,
+            kubelet_args: self.kit.spec.extensions.kubelet_args(),
+        };
+        objects.extend(render::cluster(&w));
+        changed |= self.apply_workload(&kube, objects).await?;
+
+        // Readiness.
+        let names: BTreeSet<String> = present.iter().map(|n| n.name.clone()).collect();
+        self.wait_machines(&kube, &names).await?;
+        let workload = self.store_kubeconfig(&kube).await?;
+        self.wait_nodes(&workload, &names).await?;
+
+        let first_cp = self
+            .nodes()
+            .iter()
+            .find(|n| render::role(n) == Role::ControlPlane)
+            .map(|n| n.name.clone());
+        let nodes = self
+            .nodes()
+            .iter()
+            .map(|n| NodeReport {
+                name: n.name.clone(),
+                roles: n.roles.iter().copied().collect(),
+                action: if !names.contains(&n.name) {
+                    NodeAction::Skipped
+                } else if existing.contains(&n.name) {
+                    NodeAction::Unchanged
+                } else if created && Some(&n.name) == first_cp.as_ref() {
+                    NodeAction::Initialized
+                } else {
+                    NodeAction::Joined
+                },
+            })
+            .collect();
+        Ok(ClusterReport {
+            cluster: self.name.clone(),
+            provider: "capi".into(),
+            outcome: if created {
+                ClusterOutcome::Created
+            } else if changed {
+                ClusterOutcome::Changed
+            } else {
+                ClusterOutcome::Unchanged
+            },
+            version: self.release.version.to_owned(),
+            kubeconfig: Some(self.kubeconfig()),
+            nodes,
+        })
+    }
+
+    /// Download (verified) and publish the OS image and the RKE2 artifacts
+    /// on Ironic's HTTP server.
+    async fn publish(&self, ironic: &Ironic) -> Result<ServedFiles, CapiError> {
+        let m3 = self.metal3();
+        let downloader = Downloader::new(DownloaderOptions::default())?;
+        let digest: Digest = m3.image.checksum.parse()?;
+        let image = Cache::new(self.ws.cache_dir())
+            .get_or_fetch(&downloader, &m3.image.url, &digest)
+            .await?;
+        let image_name = file_name(&m3.image.url);
+        let (tarball, tar_digest) = self.release.tarball(&self.ws, Arch::Amd64).await?;
+        let install = providers::install_sh(&self.ws).await?;
+        let rke2 = self.release.version.replace('+', "-");
+        let (url, sha256) = ironic
+            .publish_raw(&image, digest.hex(), &format!("os-{image_name}"))
+            .await?;
+        let mut out = vec![Served { url, sha256 }];
+        for (path, sha, name) in [
+            (
+                &tarball,
+                tar_digest.hex().to_owned(),
+                format!("rke2-{rke2}.linux-amd64.tar.gz"),
+            ),
+            (
+                &install,
+                providers::INSTALL_SH.1.to_owned(),
+                "rke2-install.sh".into(),
+            ),
+        ] {
+            let url = ironic.publish(path, &sha, &name).await?;
+            out.push(Served { url, sha256: sha });
+        }
+        let mut it = out.into_iter();
+        Ok(ServedFiles {
+            image: it.next().expect("three files"),
+            tarball: it.next().expect("three files"),
+            install_sh: it.next().expect("three files"),
+        })
+    }
+
+    /// Apply the providers (cert-manager first) and wait for their
+    /// controllers. Returns whether anything changed.
+    async fn install_providers(
+        &self,
+        kube: &KubeClient,
+        mut sets: Vec<Vec<Value>>,
+        endpoint: &IronicEndpoint,
+    ) -> Result<bool, CapiError> {
+        let bmo_ns = sets
+            .last()
+            .and_then(|s| providers::namespace_of(s))
+            .ok_or_else(|| CapiError::Manifest {
+                provider: providers::BMO,
+                reason: "no Namespace".into(),
+            })?;
+        sets.last_mut()
+            .expect("BMO is last")
+            .extend(providers::bmo_secrets(
+                &bmo_ns,
+                &endpoint.username,
+                endpoint.password.expose_secret(),
+                &endpoint.ca_pem,
+            ));
+        let mut changed = false;
+        let rest: Vec<Value> = sets.split_off(1).into_iter().flatten().collect();
+        for (what, objects) in [
+            ("cert-manager", sets.remove(0)),
+            ("Cluster API providers", rest),
+        ] {
+            let deployments = providers::deployments(&objects);
+            tracing::info!(what, "applying");
+            let opts = ApplyOptions::default();
+            let results = retry(|| kube.apply(to_dynamic(&objects), &opts)).await?;
+            changed |= any_change(&results);
+            kube.wait_ready(&deployments, &WaitOptions::with_timeout(PROVIDERS_TIMEOUT))
+                .await?;
+        }
+        Ok(changed)
+    }
+
+    /// Apply the cluster's objects as an inventory set (webhooks may need a
+    /// moment after their controllers are ready). Returns whether anything changed.
+    async fn apply_workload(
+        &self,
+        kube: &KubeClient,
+        objects: Vec<Value>,
+    ) -> Result<bool, CapiError> {
+        let inv = self.inventory()?;
+        let opts = ApplySetOptions::default();
+        let report = retry(|| kube.apply_set(&inv, to_dynamic(&objects), &opts)).await?;
+        Ok(any_change(&report.applied))
+    }
+
+    fn object(&self, api_version: &str, kind: &str, name: &str) -> ObjectRef {
+        ObjectRef::new(api_version, kind, Some(self.namespace()), name)
+    }
+
+    /// Kit nodes whose host exists in the management cluster.
+    async fn existing_hosts(&self, kube: &KubeClient) -> Result<BTreeSet<String>, CapiError> {
+        let hosts = list(
+            kube,
+            "metal3.io/v1alpha1",
+            "BareMetalHost",
+            self.namespace(),
+            &format!("{CLUSTER_LABEL}={}", self.name),
+        )
+        .await?;
+        Ok(hosts
+            .iter()
+            .filter_map(|h| h.pointer("/metadata/name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    async fn wait_machines(
+        &self,
+        kube: &KubeClient,
+        names: &BTreeSet<String>,
+    ) -> Result<(), CapiError> {
+        let ns = self.namespace();
+        let hosts_sel = format!("{CLUSTER_LABEL}={}", self.name);
+        let machines_sel = format!("cluster.x-k8s.io/cluster-name={}", self.name);
+        poll("hosts and machines", PROVISION_TIMEOUT, || async {
+            let hosts: Vec<Value> =
+                list(kube, "metal3.io/v1alpha1", "BareMetalHost", ns, &hosts_sel)
+                    .await?
+                    .into_iter()
+                    .filter(|h| {
+                        h.pointer("/metadata/name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|n| names.contains(n))
+                    })
+                    .collect();
+            let machines = list(
+                kube,
+                "cluster.x-k8s.io/v1beta2",
+                "Machine",
+                ns,
+                &machines_sel,
+            )
+            .await?;
+            Ok(status::machines(&hosts, &machines, names.len()))
+        })
+        .await
+    }
+
+    /// Store the workload kubeconfig (server = the VIP) and connect to it.
+    async fn store_kubeconfig(&self, kube: &KubeClient) -> Result<KubeClient, CapiError> {
+        let data = kube
+            .secret_data(
+                self.namespace(),
+                &format!("{}-kubeconfig", self.name),
+                "value",
+            )
+            .await?;
+        let server = match self.spec.control_plane_endpoint {
+            std::net::IpAddr::V4(a) => format!("https://{a}:6443"),
+            std::net::IpAddr::V6(a) => format!("https://[{a}]:6443"),
+        };
+        let text = kiti_nodes::kubeconfig::rewrite(data.expose_secret(), &server, &self.name)?;
+        kiti_nodes::kubeconfig::store(&self.kubeconfig(), &text)?;
+        Ok(KubeClient::from_kubeconfig_file(&self.kubeconfig(), None).await?)
+    }
+
+    async fn wait_nodes(
+        &self,
+        workload: &KubeClient,
+        names: &BTreeSet<String>,
+    ) -> Result<(), CapiError> {
+        poll("workload nodes Ready", NODES_TIMEOUT, || async {
+            let nodes = match list_all(workload, "v1", "Node").await {
+                Ok(n) => n,
+                Err(e) => return Ok(Progress::Pending(vec![format!("workload API: {e}")])),
+            };
+            Ok(status::nodes(&nodes, names))
+        })
+        .await
+    }
+
+    /// Remove `names` from the cluster: scale down with their Machines
+    /// marked for deletion, then delete their hosts (deprovisioned by BMO).
+    pub async fn remove_nodes(&self, names: &[String]) -> Result<ClusterReport, CapiError> {
+        let kube = self
+            .existing_mgmt()
+            .await?
+            .ok_or_else(|| CapiError::NoCluster(self.name.clone()))?;
+        let existing = self.existing_hosts(&kube).await?;
+        let present: Vec<&Node> = self
+            .nodes()
+            .iter()
+            .filter(|n| existing.contains(&n.name))
+            .collect();
+        let removing: Vec<&Node> = present
+            .iter()
+            .copied()
+            .filter(|n| names.contains(&n.name))
+            .collect();
+        let servers = present
+            .iter()
+            .filter(|n| render::role(n) == Role::ControlPlane)
+            .count();
+        let removing_servers = removing
+            .iter()
+            .filter(|n| render::role(n) == Role::ControlPlane)
+            .count();
+        check_quorum(servers, removing_servers)?;
+        if (servers - removing_servers).is_multiple_of(2) {
+            return Err(CapiError::EvenControlPlanes(servers - removing_servers));
+        }
+
+        let mut machines = Vec::new();
+        for n in &removing {
+            let host = kube
+                .get(&self.object("metal3.io/v1alpha1", "BareMetalHost", &n.name))
+                .await?
+                .map(|h| serde_json::to_value(h).unwrap_or_default())
+                .unwrap_or_default();
+            let machine = match status::metal3_machine_of(&host) {
+                Some(m3m) => kube
+                    .get(&self.object(
+                        "infrastructure.cluster.x-k8s.io/v1beta2",
+                        "Metal3Machine",
+                        m3m,
+                    ))
+                    .await?
+                    .and_then(|o| {
+                        status::machine_owner(&serde_json::to_value(o).unwrap_or_default())
+                            .map(str::to_owned)
+                    }),
+                None => None,
+            };
+            let machine = machine.ok_or_else(|| CapiError::Failed {
+                object: format!("BareMetalHost {}", n.name),
+                reason: "not used by a Machine yet; wait for `kiti cluster build` to finish".into(),
+            })?;
+            let r = self.object("cluster.x-k8s.io/v1beta2", "Machine", &machine);
+            merge_patch(
+                &kube,
+                &r,
+                json!({"metadata": {"annotations": {DELETE_MACHINE: "kiti"}}}),
+            )
+            .await?;
+            machines.push(r);
+        }
+        // Nothing listed is in the cluster: leave replicas alone.
+        if !removing.is_empty() {
+            let (cps, workers) =
+                render::replicas(present.iter().copied().filter(|n| !names.contains(&n.name)));
+            merge_patch(
+                &kube,
+                &self.object(
+                    "controlplane.cluster.x-k8s.io/v1beta2",
+                    "RKE2ControlPlane",
+                    &render::control_plane_name(&self.name),
+                ),
+                json!({"spec": {"replicas": cps}}),
+            )
+            .await?;
+            merge_patch(
+                &kube,
+                &self.object(
+                    "cluster.x-k8s.io/v1beta2",
+                    "MachineDeployment",
+                    &render::workers_name(&self.name),
+                ),
+                json!({"spec": {"replicas": workers}}),
+            )
+            .await?;
+            tracing::info!(nodes = ?names, "waiting for the machines to go");
+            kube.wait_deleted(&machines, &WaitOptions::with_timeout(DELETE_TIMEOUT))
+                .await?;
+            let hosts: Vec<ObjectRef> = removing
+                .iter()
+                .flat_map(|n| render::host_object_names(&n.name))
+                .map(|(v, k, name)| self.object(v, k, &name))
+                .collect();
+            kube.delete(hosts, &delete_options()).await?;
+        }
+
+        let gone: BTreeSet<&str> = removing.iter().map(|n| n.name.as_str()).collect();
+        Ok(ClusterReport {
+            cluster: self.name.clone(),
+            provider: "capi".into(),
+            outcome: if gone.is_empty() {
+                ClusterOutcome::Unchanged
+            } else {
+                ClusterOutcome::Changed
+            },
+            version: self.release.version.to_owned(),
+            kubeconfig: Some(self.kubeconfig()),
+            nodes: self
+                .nodes()
+                .iter()
+                .map(|n| NodeReport {
+                    name: n.name.clone(),
+                    roles: n.roles.iter().copied().collect(),
+                    action: if gone.contains(n.name.as_str()) {
+                        NodeAction::Removed
+                    } else {
+                        NodeAction::Skipped
+                    },
+                })
+                .collect(),
+        })
+    }
+
+    /// Delete the whole cluster: the `Cluster` (machines deprovisioned),
+    /// the hosts and the rest of kiti's objects, Ironic, the management
+    /// cluster and the workload kubeconfig. Idempotent.
+    pub async fn remove(&self) -> Result<ClusterReport, CapiError> {
+        let mut existed = false;
+        if let Some(kube) = self.existing_mgmt().await? {
+            let cluster = self.object("cluster.x-k8s.io/v1beta2", "Cluster", &self.name);
+            existed |= kube.get(&cluster).await?.is_some();
+            tracing::info!(cluster = %self.name, "deleting the cluster; hosts are deprovisioned");
+            kube.delete(vec![cluster], &delete_options()).await?;
+            existed |= !kube
+                .delete_set(&self.inventory()?, &delete_options())
+                .await?
+                .is_empty();
+        }
+        self.ironic().down().await?;
+        existed |= self.mgmt()?.remove().await?;
+        for p in [self.kubeconfig(), self.mgmt_dir()] {
+            let res = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            match res {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error::io(&p)(e));
+                }
+                _ => {}
+            }
+        }
+        Ok(ClusterReport {
+            cluster: self.name.clone(),
+            provider: "capi".into(),
+            outcome: if existed {
+                ClusterOutcome::Removed
+            } else {
+                ClusterOutcome::Unchanged
+            },
+            version: String::new(),
+            kubeconfig: None,
+            nodes: self
+                .nodes()
+                .iter()
+                .map(|n| NodeReport {
+                    name: n.name.clone(),
+                    roles: n.roles.iter().copied().collect(),
+                    action: if existed {
+                        NodeAction::Removed
+                    } else {
+                        NodeAction::Skipped
+                    },
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct ServedFiles {
+    image: Served,
+    tarball: Served,
+    install_sh: Served,
+}
+
+/// The release for `spec.cluster.version` (`None`: the newest).
+pub fn release(version: Option<&str>) -> Result<&'static Release, CapiError> {
+    match version {
+        None => Ok(&RELEASES[0]),
+        Some(v) => {
+            RELEASES
+                .iter()
+                .find(|r| r.version == v)
+                .ok_or_else(|| CapiError::UnsupportedVersion {
+                    requested: v.to_owned(),
+                    supported: RELEASES
+                        .iter()
+                        .map(|r| r.version)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                })
+        }
+    }
+}
+
+/// Removing control-plane nodes: never the last one; several at once must
+/// leave a majority of the current etcd members.
+fn check_quorum(servers: usize, removing: usize) -> Result<(), CapiError> {
+    if removing > 0 && removing >= servers {
+        return Err(CapiError::LastControlPlane { servers, removing });
+    }
+    if removing > 1 && servers - removing < servers / 2 + 1 {
+        return Err(CapiError::Quorum { servers, removing });
+    }
+    Ok(())
+}
+
+/// Last path segment of `url`, restricted to `[A-Za-z0-9._-]`.
+fn file_name(url: &url::Url) -> String {
+    let last = url
+        .path_segments()
+        .and_then(|mut s| s.next_back())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("os-image");
+    last.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Whether applying created or changed anything (each change is logged).
+fn any_change(results: &[kiti_kube::ApplyResult]) -> bool {
+    let mut changed = false;
+    for r in results {
+        if matches!(r.action, ApplyAction::Created | ApplyAction::Configured) {
+            tracing::info!(object = %r.object, action = ?r.action, "applied");
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn delete_options() -> DeleteOptions {
+    DeleteOptions {
+        propagation: Propagation::Background,
+        wait: WaitOptions::with_timeout(DELETE_TIMEOUT),
+        dry_run: false,
+    }
+}
+
+fn to_dynamic(objects: &[Value]) -> Vec<DynamicObject> {
+    objects
+        .iter()
+        .map(|o| {
+            serde_json::from_value(o.clone()).expect("rendered objects are Kubernetes objects")
+        })
+        .collect()
+}
+
+/// Retry `f` a few times: admission webhooks answer a moment after their
+/// controllers report ready.
+async fn retry<T, F, Fut>(mut f: F) -> Result<T, kiti_kube::KubeError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, kiti_kube::KubeError>>,
+{
+    let mut attempt = 0;
+    loop {
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt < 11 => {
+                attempt += 1;
+                tracing::debug!(error = %e, attempt, "apply failed, retrying");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Poll `check` until done, failed or `timeout`.
+async fn poll<F, Fut>(what: &str, timeout: Duration, mut check: F) -> Result<(), CapiError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Progress, CapiError>>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut last = Vec::new();
+    loop {
+        match check().await {
+            Ok(Progress::Done) => return Ok(()),
+            Ok(Progress::Failed { object, reason }) => {
+                return Err(CapiError::Failed { object, reason });
+            }
+            Ok(Progress::Pending(p)) => {
+                if p != last {
+                    tracing::info!(what, pending = %p.join("; "), "waiting");
+                }
+                last = p;
+            }
+            Err(e) => {
+                tracing::debug!(what, error = %e, "poll failed");
+                last = vec![e.to_string()];
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(CapiError::Timeout {
+                what: what.to_owned(),
+                after: timeout,
+                pending: last
+                    .iter()
+                    .map(|l| format!("  - {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            });
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn api(
+    kube: &KubeClient,
+    api_version: &str,
+    kind: &str,
+    namespace: Option<&str>,
+) -> Result<Option<Api<DynamicObject>>, CapiError> {
+    let gvk = ObjectRef::new(api_version, kind, namespace, "-").gvk();
+    let resolved = match kube.resolve(&gvk).await {
+        Ok(r) => r,
+        Err(kiti_kube::KubeError::UnknownKind { .. }) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Some(match namespace {
+        Some(ns) => Api::namespaced_with(kube.client().clone(), ns, &resolved.resource),
+        None => Api::all_with(kube.client().clone(), &resolved.resource),
+    }))
+}
+
+/// Objects of a kind in `namespace` matching `selector` (none when the
+/// kind is not installed).
+async fn list(
+    kube: &KubeClient,
+    api_version: &str,
+    kind: &str,
+    namespace: &str,
+    selector: &str,
+) -> Result<Vec<Value>, CapiError> {
+    let Some(api) = api(kube, api_version, kind, Some(namespace)).await? else {
+        return Ok(Vec::new());
+    };
+    let items = api
+        .list(&ListParams::default().labels(selector))
+        .await
+        .map_err(|source| CapiError::KubeApi {
+            op: "list",
+            target: kind.to_owned(),
+            source,
+        })?;
+    Ok(items
+        .items
+        .into_iter()
+        .map(|o| serde_json::to_value(o).unwrap_or_default())
+        .collect())
+}
+
+async fn list_all(
+    kube: &KubeClient,
+    api_version: &str,
+    kind: &str,
+) -> Result<Vec<Value>, CapiError> {
+    let Some(api) = api(kube, api_version, kind, None).await? else {
+        return Ok(Vec::new());
+    };
+    let items = api
+        .list(&ListParams::default())
+        .await
+        .map_err(|source| CapiError::KubeApi {
+            op: "list",
+            target: kind.to_owned(),
+            source,
+        })?;
+    Ok(items
+        .items
+        .into_iter()
+        .map(|o| {
+            let mut v = serde_json::to_value(o).unwrap_or_default();
+            v["kind"] = json!(kind);
+            v
+        })
+        .collect())
+}
+
+/// JSON merge patch (for fields kiti's apply does not own: annotations on
+/// controller-made objects, replicas while scaling down).
+async fn merge_patch(kube: &KubeClient, r: &ObjectRef, patch: Value) -> Result<(), CapiError> {
+    let api = api(kube, &r.api_version(), &r.kind, r.namespace.as_deref())
+        .await?
+        .ok_or_else(|| CapiError::Failed {
+            object: r.to_string(),
+            reason: "kind not installed".into(),
+        })?;
+    api.patch(&r.name, &PatchParams::default(), &Patch::Merge(&patch))
+        .await
+        .map_err(|source| CapiError::KubeApi {
+            op: "patch",
+            target: r.to_string(),
+            source,
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quorum() {
+        assert!(check_quorum(1, 0).is_ok());
+        assert!(matches!(
+            check_quorum(1, 1),
+            Err(CapiError::LastControlPlane { .. })
+        ));
+        assert!(check_quorum(3, 1).is_ok());
+        assert!(check_quorum(5, 2).is_ok());
+        assert!(matches!(check_quorum(3, 2), Err(CapiError::Quorum { .. })));
+        assert!(matches!(
+            check_quorum(2, 2),
+            Err(CapiError::LastControlPlane { .. })
+        ));
+    }
+
+    #[test]
+    fn release_lookup() {
+        assert_eq!(release(None).unwrap().version, RELEASES[0].version);
+        assert!(release(Some("v1.34.13+rke2r1")).is_ok());
+        assert!(matches!(
+            release(Some("v1.34.1")),
+            Err(CapiError::UnsupportedVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn file_names() {
+        let u = |s: &str| s.parse::<url::Url>().unwrap();
+        assert_eq!(file_name(&u("https://x/a/noble.img?x=1")), "noble.img");
+        assert_eq!(file_name(&u("https://x/")), "os-image");
+        assert_eq!(file_name(&u("https://x/a%20b+c.qcow2")), "a-20b-c.qcow2");
+    }
+}
+
+#[cfg(test)]
+mod send_check {
+    fn assert_send<T: Send>(_: T) {}
+
+    #[expect(dead_code, reason = "only needs to type-check")]
+    fn futures_are_send(c: &super::Capi, a: &kiti_day0::RegistryAccess) {
+        assert_send(c.build(a, &[]));
+        assert_send(c.remove_nodes(&[]));
+        assert_send(c.remove());
+    }
+}

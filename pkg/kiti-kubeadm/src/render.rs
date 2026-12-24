@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::IpAddr;
 
-use kiti_api::v1alpha1::{KubeadmCluster, Node, Role};
+use kiti_api::v1alpha1::{Extensions, KubeadmCluster, Node, Role};
 use serde_json::{Value, json};
 
 use crate::KubeadmError;
@@ -169,6 +169,16 @@ pub(crate) fn endpoint(spec: &KubeadmCluster, init: &Node) -> IpAddr {
     spec.control_plane_endpoint.unwrap_or(init.address)
 }
 
+/// `spec` with the `KubeletConfiguration` fields of `ext` (CPU manager);
+/// the kit's own `kubelet` fields win.
+pub(crate) fn with_extensions(spec: &KubeadmCluster, ext: &Extensions) -> KubeadmCluster {
+    let mut spec = spec.clone();
+    for (k, v) in ext.kubelet_config() {
+        spec.kubelet.entry(k).or_insert(v);
+    }
+    spec
+}
+
 /// `InitConfiguration`, `ClusterConfiguration`, `KubeletConfiguration` and
 /// `KubeProxyConfiguration` for `kubeadm init --config`. Contains the
 /// join secrets: write 0600.
@@ -315,6 +325,24 @@ mod tests {
             .filter(|d| !d.trim().is_empty())
             .map(|d| serde_norway::from_str(d).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn cpu_manager_reaches_kubelet_configuration() {
+        let ext: Extensions = serde_json::from_value(json!({
+            "cpuManager": {"policy": "static", "reservedCpus": "0"},
+        }))
+        .unwrap();
+        let mut s = spec();
+        s.kubelet.insert("reservedSystemCPUs".into(), json!("0-1"));
+        let s = with_extensions(&s, &ext);
+        let cp = node("cp-1", "10.0.0.11", &[Role::ControlPlane, Role::Etcd]);
+        let d = docs(&init_config(&s, "v1.35.12", &cp, &[&cp], &secrets()).unwrap());
+        assert_eq!(d[2]["kind"], "KubeletConfiguration");
+        assert_eq!(d[2]["cpuManagerPolicy"], "static");
+        // The kit's own kubelet fields win.
+        assert_eq!(d[2]["reservedSystemCPUs"], "0-1");
+        assert_eq!(with_extensions(&spec(), &Extensions::default()), spec());
     }
 
     #[test]

@@ -17,7 +17,7 @@ spec:
   host: …        # Day-0 host: address, containerRuntime, proxy, dns, ntp
   registry: …    # backend zot (default) | harbor | external
   nodes: […]     # machines: name, address, mac, roles, ssh, bmc, labels
-  os: …          # optional OS provisioning (provider: esp)
+  os: …          # optional OS provisioning (provider: pxe)
   cluster: …     # provider: kind | rke2 | kubeadm | capi
   services: …    # catalogs + selected services
   extensions: …  # cpuManager, sriov

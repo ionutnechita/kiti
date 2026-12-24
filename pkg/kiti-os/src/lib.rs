@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: Apache-2.0
+//! OS provisioning of bare-metal nodes (`spec.os`).
+//!
+//! Provider `pxe`: Ironic (standalone, on the Day-0 host) network-boots each
+//! node with a BMC and writes `spec.os.image` to its disk, with a config
+//! drive that creates the node's SSH user (key derived from `ssh.key`),
+//! installs a host key kiti generated and gives the node its static
+//! `address`. The host key is kept in `.kiti/os/<node>/` and is the only
+//! key SSH accepts for the node afterwards. A provisioned node is left
+//! alone; `deprovision` undeploys it (no disk cleaning) and stops Ironic
+//! when no provisioned node is left.
+
+mod config;
+mod keys;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::try_join_all;
+use kiti_api::v1alpha1::{Node, Os, Pxe};
+use kiti_artifact::{Cache, Digest, Downloader, DownloaderOptions};
+use kiti_config::LoadedKit;
+use kiti_core::Workspace;
+use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
+use kiti_ironic::{Ironic, IronicClient, IronicEndpoint};
+use kiti_nodes::{Remote, UnknownHosts};
+use serde::Serialize;
+
+pub use config::{
+    HostKey, config_drive, instance_info, ironic_node, network_data, user_data, valid_user,
+};
+
+/// How long a deploy may take (boot, image write, reboot).
+const DEPLOY_TIMEOUT: Duration = Duration::from_mins(40);
+/// How long a deployed node may take to answer SSH.
+const SSH_TIMEOUT: Duration = Duration::from_mins(15);
+
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+pub enum OsError {
+    #[error("the kit has no `spec.os`")]
+    #[diagnostic(code(kiti::os::none), help("add `spec.os` with `provider: pxe`"))]
+    NoOs,
+    #[error("node `{0}` is not in `spec.nodes`")]
+    #[diagnostic(code(kiti::os::unknown_node))]
+    UnknownNode(String),
+    #[error("node `{node}`: {reason}")]
+    #[diagnostic(
+        code(kiti::os::unsupported_node),
+        help("PXE provisioning needs `bmc`, `mac` and `ssh` with `user` and `key`")
+    )]
+    Unsupported { node: String, reason: String },
+    #[error("node `{0}` was provisioned but does not answer SSH with its pinned host key")]
+    #[diagnostic(
+        code(kiti::os::unreachable),
+        help("check the machine; `kiti os deprovision --node {0}` then `provision` reinstalls it")
+    )]
+    Unreachable(String),
+    #[error("node `{node}`: SSH not ready after {waited:?}: {last}")]
+    #[diagnostic(code(kiti::os::ssh_timeout))]
+    SshTimeout {
+        node: String,
+        waited: Duration,
+        last: String,
+    },
+    #[error("{}: {source}", path.display())]
+    #[diagnostic(code(kiti::os::io))]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("node `{node}`: SSH key")]
+    #[diagnostic(code(kiti::os::key))]
+    Key { node: String, reason: String },
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Ironic(#[from] kiti_ironic::IronicError),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Day0(#[from] kiti_day0::Day0Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Artifact(#[from] kiti_artifact::ArtifactError),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Secret(#[from] kiti_core::SecretError),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Inventory(#[from] kiti_nodes::InventoryError),
+}
+
+pub(crate) fn io(path: &Path) -> impl FnOnce(std::io::Error) -> OsError + '_ {
+    move |source| OsError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// What happened to one node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OsAction {
+    /// OS written and the node answers SSH.
+    Provisioned,
+    /// Already provisioned and reachable; not touched.
+    Unchanged,
+    /// Undeployed and removed from Ironic.
+    Deprovisioned,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsNodeReport {
+    pub name: String,
+    pub action: OsAction,
+}
+
+/// What `kiti os provision` / `deprovision` did.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsReport {
+    pub kit: String,
+    pub provider: String,
+    pub nodes: Vec<OsNodeReport>,
+    /// What the run left the Ironic services as.
+    pub ironic: IronicState,
+}
+
+/// The Ironic services after a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IronicState {
+    /// Started or kept: some node is (being) provisioned.
+    Running,
+    /// Stopped: no provisioned node is left.
+    Stopped,
+    /// Not needed by this run, so neither started nor stopped.
+    Untouched,
+}
+
+impl OsReport {
+    /// One line per node, for humans.
+    pub fn summary(&self) -> String {
+        use std::fmt::Write as _;
+        let mut s = format!("os `{}` ({})\n", self.kit, self.provider);
+        for n in &self.nodes {
+            let _ = writeln!(s, "  {:<20} {:?}", n.name, n.action);
+        }
+        let state = match self.ironic {
+            IronicState::Running => "running",
+            IronicState::Stopped => "stopped",
+            IronicState::Untouched => "untouched",
+        };
+        let _ = writeln!(s, "  ironic: {state}");
+        s
+    }
+}
+
+/// Per-node state directory (`.kiti/os/<node>`).
+fn node_dir(ws: &Workspace, node: &str) -> PathBuf {
+    ws.state_dir().join("os").join(node)
+}
+
+fn marker(ws: &Workspace, node: &str) -> PathBuf {
+    node_dir(ws, node).join("provisioned.json")
+}
+
+fn pxe(loaded: &LoadedKit) -> Result<&Pxe, OsError> {
+    match &loaded.kit.spec.os {
+        Some(Os::Pxe(p)) => Ok(p),
+        None => Err(OsError::NoOs),
+    }
+}
+
+/// The selected nodes (all when `names` is empty), each checked usable.
+fn select<'a>(loaded: &'a LoadedKit, names: &[String]) -> Result<Vec<&'a Node>, OsError> {
+    let all = &loaded.kit.spec.nodes;
+    let picked: Vec<&Node> = if names.is_empty() {
+        all.iter().collect()
+    } else {
+        names
+            .iter()
+            .map(|n| {
+                all.iter()
+                    .find(|x| &x.name == n)
+                    .ok_or_else(|| OsError::UnknownNode(n.clone()))
+            })
+            .collect::<Result<_, _>>()?
+    };
+    for n in &picked {
+        let unsupported = |reason: &str| OsError::Unsupported {
+            node: n.name.clone(),
+            reason: reason.into(),
+        };
+        if n.bmc.is_none() {
+            return Err(unsupported(
+                "no `bmc`: kiti can only network-boot machines it can power-cycle",
+            ));
+        }
+        if n.mac.is_none() {
+            return Err(unsupported("no `mac` of the provisioning NIC"));
+        }
+        match &n.ssh {
+            Some(s) if s.key.is_some() && valid_user(&s.user) => {}
+            _ => {
+                return Err(unsupported(
+                    "needs `ssh.user` (lower-case login) and `ssh.key`",
+                ));
+            }
+        }
+    }
+    Ok(picked)
+}
+
+fn cpu_arch() -> &'static str {
+    std::env::consts::ARCH
+}
+
+/// Install `spec.os.image` on the selected nodes (all when `names` is
+/// empty) and wait until they answer SSH with their pinned host key.
+pub async fn provision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport, OsError> {
+    let pxe = pxe(loaded)?;
+    let nodes = select(loaded, names)?;
+    let ws = Workspace::new(&loaded.base_dir);
+
+    let mut reports = Vec::new();
+    let mut todo = Vec::new();
+    for n in nodes {
+        if marker(&ws, &n.name).exists() {
+            ssh_ready(loaded, n, Duration::from_secs(30))
+                .await
+                .map_err(|_| OsError::Unreachable(n.name.clone()))?;
+            reports.push(OsNodeReport {
+                name: n.name.clone(),
+                action: OsAction::Unchanged,
+            });
+        } else {
+            todo.push(n);
+        }
+    }
+    if todo.is_empty() {
+        return Ok(OsReport {
+            kit: loaded.kit.metadata.name.clone(),
+            provider: "pxe".into(),
+            nodes: reports,
+            ironic: IronicState::Untouched,
+        });
+    }
+
+    let ironic = ironic_for(loaded, pxe, &ws);
+    let access = kiti_day0::registry_access(loaded)?;
+    let endpoint = ironic.up(&access).await?;
+    let client = IronicClient::new(&endpoint)?;
+
+    // The image: verified into the cache, served raw over TLS.
+    let digest: Digest = pxe.image.checksum.parse()?;
+    let downloader = Downloader::new(DownloaderOptions::default())?;
+    let cached = Cache::new(ws.cache_dir())
+        .get_or_fetch(&downloader, &pxe.image.url, &digest)
+        .await?;
+    let name = format!("os-{}.raw", &digest.hex()[..16]);
+    let (url, raw_sha) = ironic.publish_raw(&cached, digest.hex(), &name).await?;
+    let image = Image {
+        url: url.to_string(),
+        sha256: raw_sha,
+        source: digest.to_string(),
+    };
+
+    let done = try_join_all(
+        todo.iter()
+            .map(|n| provision_node(loaded, pxe, &ws, &client, &image, n)),
+    )
+    .await?;
+    reports.extend(done);
+    reports.sort_by_key(|r| loaded.kit.spec.nodes.iter().position(|n| n.name == r.name));
+    Ok(OsReport {
+        kit: loaded.kit.metadata.name.clone(),
+        provider: "pxe".into(),
+        nodes: reports,
+        ironic: IronicState::Running,
+    })
+}
+
+fn ironic_for(loaded: &LoadedKit, pxe: &Pxe, ws: &Workspace) -> Ironic {
+    Ironic::new(ws, &pxe.network).with_macs(
+        loaded
+            .kit
+            .spec
+            .nodes
+            .iter()
+            .filter(|n| n.bmc.is_some())
+            .filter_map(|n| n.mac.clone()),
+    )
+}
+
+struct Image {
+    url: String,
+    sha256: String,
+    source: String,
+}
+
+async fn provision_node(
+    loaded: &LoadedKit,
+    pxe: &Pxe,
+    ws: &Workspace,
+    c: &IronicClient,
+    image: &Image,
+    n: &Node,
+) -> Result<OsNodeReport, OsError> {
+    let ssh = n.ssh.as_ref().expect("selected");
+    let mac = n.mac.as_deref().expect("selected");
+    let dir = node_dir(ws, &n.name);
+    ensure_dir(&ws.state_dir().join("os"), MODE_DIR_PRIVATE).map_err(io(&dir))?;
+    ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
+    let host_key = keys::host_key(&dir, &n.name)?;
+    let key = ssh
+        .key
+        .as_ref()
+        .expect("selected")
+        .resolve(&loaded.base_dir)?;
+    let authorized = keys::public_of(&key).map_err(|reason| OsError::Key {
+        node: n.name.clone(),
+        reason,
+    })?;
+
+    let node = enrolled(loaded, c, n).await?;
+    if node.provision_state != "active" {
+        to_available(c, &n.name).await?;
+        c.patch_node(&n.name, &instance_info(&image.url, &image.sha256))
+            .await?;
+        let drive = config_drive(
+            &node.uuid,
+            n,
+            &user_data(&n.name, &ssh.user, &authorized, &host_key),
+            &network_data(n, mac, &pxe.network, &loaded.kit.spec.host.dns),
+        );
+        tracing::info!(node = %n.name, "deploying");
+        c.provision(
+            &n.name,
+            "active",
+            Some(serde_json::json!({ "configdrive": drive })),
+        )
+        .await?;
+        c.wait_provision(&n.name, "active", DEPLOY_TIMEOUT).await?;
+    }
+    ssh_ready(loaded, n, SSH_TIMEOUT).await?;
+    let doc = serde_json::json!({ "image": image.source, "ironicUuid": node.uuid });
+    let m = marker(ws, &n.name);
+    write_atomic(&m, doc.to_string().as_bytes(), MODE_SECRET).map_err(io(&m))?;
+    Ok(OsNodeReport {
+        name: n.name.clone(),
+        action: OsAction::Provisioned,
+    })
+}
+
+/// The node in Ironic, enrolled (with its port) if missing.
+async fn enrolled(
+    loaded: &LoadedKit,
+    c: &IronicClient,
+    n: &Node,
+) -> Result<kiti_ironic::Node, OsError> {
+    if let Some(node) = c.node(&n.name).await? {
+        return Ok(node);
+    }
+    let bmc = n.bmc.as_ref().expect("selected");
+    let password = bmc.password.resolve(&loaded.base_dir)?;
+    let cfg = kiti_ironic::driver_config(bmc, &password)?;
+    tracing::info!(node = %n.name, driver = cfg.driver, "enrolling");
+    let node = c.create_node(&ironic_node(n, &cfg, cpu_arch())).await?;
+    c.create_port(&node.uuid, n.mac.as_deref().expect("selected"))
+        .await?;
+    Ok(node)
+}
+
+/// Walk the node to `available` (verify BMC access; no cleaning).
+async fn to_available(c: &IronicClient, id: &str) -> Result<(), OsError> {
+    let t = Duration::from_mins(10);
+    loop {
+        let node = c.wait_settled(id, t).await?;
+        match node.provision_state.as_str() {
+            "available" => return Ok(()),
+            "enroll" => c.provision(id, "manage", None).await?,
+            "manageable" => c.provision(id, "provide", None).await?,
+            // A failed earlier attempt: tear down, then start over.
+            "deploy failed" | "active" | "wait call-back" => {
+                c.provision(id, "deleted", None).await?;
+            }
+            other => {
+                return Err(kiti_ironic::IronicError::Provision {
+                    node: id.to_owned(),
+                    state: other.to_owned(),
+                    error: node.last_error.unwrap_or_default(),
+                }
+                .into());
+            }
+        }
+    }
+}
+
+/// Connect with the pinned host key until it works, then let cloud-init
+/// finish.
+async fn ssh_ready(loaded: &LoadedKit, n: &Node, timeout: Duration) -> Result<(), OsError> {
+    let cfg = kiti_nodes::ssh_config(n, &loaded.base_dir, UnknownHosts::Reject)?;
+    let start = Instant::now();
+    let transport = loop {
+        match kiti_ssh::SshTransport::connect(cfg.clone()).await {
+            Ok(t) => break t,
+            Err(e) if start.elapsed() > timeout => {
+                return Err(OsError::SshTimeout {
+                    node: n.name.clone(),
+                    waited: timeout,
+                    last: e.to_string(),
+                });
+            }
+            Err(e) => tracing::debug!(node = %n.name, error = %e, "SSH not ready"),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    };
+    let remote = Remote::new(n.name.clone(), Arc::new(transport));
+    // 0: done, 2: done with recoverable errors; both leave a usable node.
+    let ok = remote
+        .probe(["cloud-init", "status", "--wait"])
+        .await
+        .unwrap_or(false);
+    if !ok {
+        tracing::warn!(node = %n.name, "cloud-init reported errors");
+    }
+    Ok(())
+}
+
+/// Undeploy the selected nodes (all when `names` is empty) and remove them
+/// from Ironic; stops Ironic when no provisioned node is left.
+pub async fn deprovision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport, OsError> {
+    let pxe = pxe(loaded)?;
+    let nodes = select(loaded, names)?;
+    let ws = Workspace::new(&loaded.base_dir);
+    let ironic = ironic_for(loaded, pxe, &ws);
+    let access = kiti_day0::registry_access(loaded)?;
+    let endpoint: IronicEndpoint = ironic.up(&access).await?;
+    let c = IronicClient::new(&endpoint)?;
+    let mut reports = Vec::new();
+    for n in nodes {
+        let node = enrolled(loaded, &c, n).await?;
+        let t = Duration::from_mins(15);
+        let node = c.wait_settled(&n.name, t).await.unwrap_or(node);
+        match node.provision_state.as_str() {
+            "active" | "deploy failed" | "wait call-back" => {
+                tracing::info!(node = %n.name, "undeploying");
+                c.provision(&n.name, "deleted", None).await?;
+                c.wait_provision(&n.name, "available", t).await?;
+            }
+            "enroll" => {
+                c.provision(&n.name, "manage", None).await?;
+                c.wait_provision(&n.name, "manageable", t).await?;
+                c.power(&n.name, "power off").await?;
+            }
+            _ => c.power(&n.name, "power off").await?,
+        }
+        c.delete_node(&n.name).await?;
+        let dir = node_dir(&ws, &n.name);
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dir)(e)),
+            _ => {}
+        }
+        reports.push(OsNodeReport {
+            name: n.name.clone(),
+            action: OsAction::Deprovisioned,
+        });
+    }
+    let left = loaded
+        .kit
+        .spec
+        .nodes
+        .iter()
+        .any(|n| marker(&ws, &n.name).exists());
+    if !left {
+        ironic.down().await?;
+    }
+    Ok(OsReport {
+        kit: loaded.kit.metadata.name.clone(),
+        provider: "pxe".into(),
+        nodes: reports,
+        ironic: if left {
+            IronicState::Running
+        } else {
+            IronicState::Stopped
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded(yaml: &str) -> (tempfile::TempDir, LoadedKit) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("kit.yaml");
+        std::fs::write(&p, yaml).unwrap();
+        let l = kiti_config::Loader::new().load(&p).unwrap();
+        (d, l)
+    }
+
+    const KIT: &str = "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: t}\nspec:\n  \
+        cluster: {provider: rke2}\n  os:\n    provider: pxe\n    image: {url: 'https://example.com/i.img', checksum: 'sha256:00'}\n    \
+        network: {interface: br, address: 10.0.0.1, rangeStart: 10.0.0.100, rangeEnd: 10.0.0.199}\n  \
+        nodes:\n    \
+        - {name: a, address: 10.0.0.11, mac: '52:54:00:00:00:01', roles: [control-plane], \
+           ssh: {user: kiti, key: {file: k}}, bmc: {address: 'redfish://b/redfish/v1/Systems/1', username: u, password: {env: P}}}\n    \
+        - {name: b, address: 10.0.0.12, roles: [worker], ssh: {user: kiti}}\n";
+
+    #[test]
+    fn selection_checks_nodes() {
+        let (_d, l) = loaded(KIT);
+        assert_eq!(select(&l, &["a".into()]).unwrap().len(), 1);
+        assert!(matches!(
+            select(&l, &["zz".into()]),
+            Err(OsError::UnknownNode(_))
+        ));
+        let e = select(&l, &[]).unwrap_err();
+        assert!(
+            matches!(e, OsError::Unsupported { ref node, .. } if node == "b"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn report_summary() {
+        let r = OsReport {
+            kit: "t".into(),
+            provider: "pxe".into(),
+            nodes: vec![OsNodeReport {
+                name: "a".into(),
+                action: OsAction::Provisioned,
+            }],
+            ironic: IronicState::Running,
+        };
+        let s = r.summary();
+        assert!(s.contains("Provisioned") && s.contains("running"), "{s}");
+    }
+}

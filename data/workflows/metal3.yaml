@@ -1,0 +1,27 @@
+apiVersion: kiti.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: metal3
+  description: Day-0 host, bare-metal cluster (Cluster API + Metal3, RKE2) and the kit's services.
+spec:
+  steps:
+    # PKI and the local registry.
+    - id: host
+      uses: day0.init
+
+    # Charts fetched and every image mirrored into the local registry.
+    - id: mirror
+      uses: service.build
+      needs: [host]
+      retries: 2
+
+    # Management cluster, providers and Ironic; hosts provisioned from
+    # their BMCs; nodes pull through the local registry.
+    - id: cluster
+      uses: cluster.build
+      needs: [host]
+      timeout: 2h
+
+    - id: services
+      uses: service.deploy
+      needs: [cluster, mirror]

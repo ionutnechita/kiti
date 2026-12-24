@@ -185,7 +185,65 @@ node containers of `cargo xtask nodes`:
     ignorePreflightErrors: [Swap, SystemVerification]
 ```
 
-Cluster API with Metal3 comes in phase 6.
+
+## Cluster API + Metal3 (`provider: capi`)
+
+Installs an RKE2 cluster on bare-metal machines that have only a BMC and no
+network access beyond the Day-0 host.
+
+```yaml
+cluster:
+  provider: capi
+  version: v1.35.12+rke2r1             # an RKE2 release pinned by kiti
+  cni: canal
+  controlPlaneEndpoint: 172.22.0.200   # kube-vip VIP: in the node network, outside the DHCP range
+  infrastructure:
+    provider: metal3
+    image: { url: https://…/ubuntu-24.04-server-cloudimg-amd64.img, checksum: "sha256:…" }
+    bootMode: uefi                     # uefi | uefi-secure-boot | legacy
+    rootDevice: /dev/vda               # optional; the default is /dev/sda
+    provisioning: { interface: eno2, address: 172.22.0.1, rangeStart: 172.22.0.50, rangeEnd: 172.22.0.99, gateway: 172.22.0.1, prefixLength: 24 }
+    nodeNetwork: { dns: [172.22.0.1] }
+```
+
+Every node needs `mac`, `bmc` and a static `address` inside the provisioning
+network. The number of control-plane nodes (`control-plane` + `etcd`) must be
+odd.
+
+`kiti cluster build`:
+
+1. starts a local management cluster (`<kit>-mgmt`, KIND); its kubeconfig
+   stays under `.kiti/run/capi`;
+2. starts Ironic on the provisioning network (see [os.md](os.md)) and serves
+   the node image (converted to raw), the RKE2 tarball and `install.sh` over
+   TLS;
+3. installs cert-manager and the Cluster API providers without `clusterctl`:
+   core, the RKE2 bootstrap and control-plane providers, Metal3, IPAM and the
+   Bare Metal Operator. Every manifest is verified by a pinned sha256; every
+   image is digest-pinned and mirrored into the Day-0 registry first;
+4. creates a BareMetalHost per node (BMC credentials in a Secret, static
+   network data) and the cluster objects. RKE2 installs air-gapped from the
+   Ironic-served artifacts and pulls every image through the Day-0 registry;
+   kube-vip holds the API VIP;
+5. waits until every Machine is Running and Ready and every node is Ready,
+   then writes the workload kubeconfig, pointing at the VIP.
+
+A second build changes nothing (`Unchanged`). `kiti cluster join` adds hosts
+and scales the control plane or workers. `kiti cluster remove --node NAME`
+deprovisions one host; it refuses to remove the last control-plane node, to
+break etcd quorum or to leave an even number of control-plane nodes.
+`kiti cluster remove` deletes the cluster, waits until every host is
+deprovisioned, then stops Ironic and deletes the management cluster.
+
+Pinned versions: cert-manager v1.22.0, Cluster API v1.14.5, RKE2 providers
+v0.27.4, Metal3 v1.14.4, IPAM v1.14.4, Bare Metal Operator v0.14.4, kube-vip
+v1.3.3. Disks are not wiped on deprovisioning (Ironic runs without automated
+cleaning).
+
+The management cluster must reach the provisioning network (Ironic and the
+VIP). With the bare-metal lab (`cargo xtask bmc`, see [os.md](os.md)) the
+KIND node container is attached to the lab network by hand:
+`docker network connect <prefix>-net <kit>-mgmt-control-plane`.
 
 ## End to end
 

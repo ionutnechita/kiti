@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use kiti_api::v1alpha1::Cluster;
+use kiti_capi::Capi;
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_kind::{BuildOutcome, Kind};
@@ -29,9 +30,9 @@ pub enum ClusterError {
     )]
     UnknownNode(String),
 
-    #[error("provider `capi` is not available yet")]
-    #[diagnostic(code(kiti::cluster::capi))]
-    Capi,
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Capi(#[from] kiti_capi::CapiError),
 
     #[error(transparent)]
     #[diagnostic(transparent)]
@@ -69,6 +70,7 @@ enum Provider {
     Kind(Kind),
     Rke2(Rke2),
     Kubeadm(Kubeadm),
+    Capi(Box<Capi>),
 }
 
 fn provider(loaded: &LoadedKit) -> Result<Provider, ClusterError> {
@@ -76,7 +78,7 @@ fn provider(loaded: &LoadedKit) -> Result<Provider, ClusterError> {
         Cluster::Kind(_) => Provider::Kind(Kind::for_kit(loaded)?),
         Cluster::Rke2(_) => Provider::Rke2(Rke2::for_kit(loaded)?),
         Cluster::Kubeadm(_) => Provider::Kubeadm(Kubeadm::for_kit(loaded)?),
-        Cluster::Capi(_) => return Err(ClusterError::Capi),
+        Cluster::Capi(_) => Provider::Capi(Box::new(Capi::for_kit(loaded)?)),
     })
 }
 
@@ -113,6 +115,7 @@ pub async fn build(loaded: &LoadedKit, opts: Options) -> Result<ClusterReport, C
         }
         Provider::Rke2(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, &[]).await?),
         Provider::Kubeadm(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, &[]).await?),
+        Provider::Capi(p) => Ok(Box::pin(p.build(&access, &[])).await?),
     }
 }
 
@@ -131,6 +134,7 @@ pub async fn join(
         }),
         Provider::Rke2(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, names).await?),
         Provider::Kubeadm(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, names).await?),
+        Provider::Capi(p) => Ok(Box::pin(p.build(&access, names)).await?),
     }
 }
 
@@ -179,5 +183,10 @@ pub async fn remove(
                 p.remove_nodes(&all, names).await?
             })
         }
+        Provider::Capi(p) => Ok(if names.is_empty() {
+            p.remove().await?
+        } else {
+            p.remove_nodes(names).await?
+        }),
     }
 }

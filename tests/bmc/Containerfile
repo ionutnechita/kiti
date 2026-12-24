@@ -1,0 +1,16 @@
+# Bare-metal lab (`cargo xtask bmc up`): empty QEMU/KVM machines that boot
+# from the network, each behind a small Redfish BMC emulator. Test use only:
+# the container is privileged.
+FROM docker.io/library/ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      qemu-system-x86 qemu-utils ipxe-qemu ovmf python3 iproute2 \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+COPY lab.sh redfish.py /usr/local/lib/bmc/
+
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/bin/bash", "/usr/local/lib/bmc/lab.sh"]

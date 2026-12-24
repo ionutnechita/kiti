@@ -50,6 +50,10 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Exec(ExecCommand),
 
+    /// Install and remove the operating system of bare-metal nodes.
+    #[command(subcommand)]
+    Os(OsCommand),
+
     /// Build and remove the kit's Kubernetes cluster.
     #[command(subcommand)]
     Cluster(ClusterCommand),
@@ -152,6 +156,24 @@ pub(crate) enum ClusterCommand {
 
     /// Print the path of the cluster's admin kubeconfig.
     Kubeconfig(KitArg),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum OsCommand {
+    /// Network-boot the nodes and write `spec.os.image`; provisioned nodes are left alone.
+    Provision(OsArgs),
+
+    /// Undeploy the nodes (no disk wipe) and forget them; stops Ironic when none is left.
+    Deprovision(OsArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct OsArgs {
+    #[command(flatten)]
+    pub kit: KitArg,
+    /// Node to act on (repeatable), as named in `spec.nodes`; default: all.
+    #[arg(long = "node", value_name = "NAME")]
+    pub nodes: Vec<String>,
 }
 
 #[derive(Debug, Args)]

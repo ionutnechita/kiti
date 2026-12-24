@@ -1,0 +1,34 @@
+# Node extensions on a KIND cluster: CPU manager, Node Feature Discovery,
+# Intel GPU and SR-IOV. Without the hardware the operators run and accept
+# the resources but configure nothing.
+apiVersion: kiti.dev/v1alpha1
+kind: Kit
+metadata:
+  name: extensions
+  description: Example of every `spec.extensions` feature.
+spec:
+  cluster:
+    provider: kind
+    controlPlanes: 1
+    workers: 0
+  extensions:
+    cpuManager:
+      policy: static
+      reservedCpus: "0"
+    nodeFeatureDiscovery: {}
+    gpu:
+      intel:
+        sharedDevNum: 2
+    sriov:
+      policies:
+        - name: intel-e810
+          resourceName: intel_e810
+          numVfs: 8
+          nicSelector:
+            vendor: "8086"
+            pfNames: [ens1f0]
+          deviceType: netdevice
+      networks:
+        - name: sriov-net
+          namespace: default
+          resourceName: intel_e810

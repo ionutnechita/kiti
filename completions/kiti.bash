@@ -37,6 +37,9 @@ _kiti() {
             kiti,kit)
                 cmd="kiti__subcmd__kit"
                 ;;
+            kiti,os)
+                cmd="kiti__subcmd__os"
+                ;;
             kiti,plugin)
                 cmd="kiti__subcmd__plugin"
                 ;;
@@ -112,6 +115,9 @@ _kiti() {
             kiti__subcmd__help,kit)
                 cmd="kiti__subcmd__help__subcmd__kit"
                 ;;
+            kiti__subcmd__help,os)
+                cmd="kiti__subcmd__help__subcmd__os"
+                ;;
             kiti__subcmd__help,plugin)
                 cmd="kiti__subcmd__help__subcmd__plugin"
                 ;;
@@ -147,6 +153,12 @@ _kiti() {
                 ;;
             kiti__subcmd__help__subcmd__kit,validate)
                 cmd="kiti__subcmd__help__subcmd__kit__subcmd__validate"
+                ;;
+            kiti__subcmd__help__subcmd__os,deprovision)
+                cmd="kiti__subcmd__help__subcmd__os__subcmd__deprovision"
+                ;;
+            kiti__subcmd__help__subcmd__os,provision)
+                cmd="kiti__subcmd__help__subcmd__os__subcmd__provision"
                 ;;
             kiti__subcmd__help__subcmd__plugin,list)
                 cmd="kiti__subcmd__help__subcmd__plugin__subcmd__list"
@@ -195,6 +207,24 @@ _kiti() {
                 ;;
             kiti__subcmd__kit__subcmd__help,validate)
                 cmd="kiti__subcmd__kit__subcmd__help__subcmd__validate"
+                ;;
+            kiti__subcmd__os,deprovision)
+                cmd="kiti__subcmd__os__subcmd__deprovision"
+                ;;
+            kiti__subcmd__os,help)
+                cmd="kiti__subcmd__os__subcmd__help"
+                ;;
+            kiti__subcmd__os,provision)
+                cmd="kiti__subcmd__os__subcmd__provision"
+                ;;
+            kiti__subcmd__os__subcmd__help,deprovision)
+                cmd="kiti__subcmd__os__subcmd__help__subcmd__deprovision"
+                ;;
+            kiti__subcmd__os__subcmd__help,help)
+                cmd="kiti__subcmd__os__subcmd__help__subcmd__help"
+                ;;
+            kiti__subcmd__os__subcmd__help,provision)
+                cmd="kiti__subcmd__os__subcmd__help__subcmd__provision"
                 ;;
             kiti__subcmd__plugin,help)
                 cmd="kiti__subcmd__plugin__subcmd__help"
@@ -269,7 +299,7 @@ _kiti() {
 
     case "${cmd}" in
         kiti)
-            opts="-v -q -o -h -V --verbose --quiet --output --help --version init deinit exec cluster service workflow plugin kit version completion help"
+            opts="-v -q -o -h -V --verbose --quiet --output --help --version init deinit exec os cluster service workflow plugin kit version completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -675,7 +705,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help)
-            opts="init deinit exec cluster service workflow plugin kit version completion help"
+            opts="init deinit exec os cluster service workflow plugin kit version completion help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -885,6 +915,48 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help__subcmd__kit__subcmd__validate)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__help__subcmd__os)
+            opts="provision deprovision"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__help__subcmd__os__subcmd__deprovision)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__help__subcmd__os__subcmd__provision)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -1239,6 +1311,152 @@ _kiti() {
                 return 0
             fi
             case "${prev}" in
+                --output)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__os)
+            opts="-v -q -o -h -V --verbose --quiet --output --help --version provision deprovision help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --output)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__os__subcmd__deprovision)
+            opts="-k -v -q -o -h -V --kit --node --verbose --quiet --output --help --version"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --kit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -k)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --node)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__os__subcmd__help)
+            opts="provision deprovision help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__os__subcmd__help__subcmd__deprovision)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__os__subcmd__help__subcmd__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__os__subcmd__help__subcmd__provision)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__os__subcmd__provision)
+            opts="-k -v -q -o -h -V --kit --node --verbose --quiet --output --help --version"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --kit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -k)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --node)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --output)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0

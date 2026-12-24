@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
-use granit_parser::{Event, Parser, ScalarStyle};
+use granit_parser::{Event, Options, Parser, ScalarStyle};
 use kiti_gotmpl::{Value, json};
 use regex::Regex;
 
@@ -408,7 +408,12 @@ impl<'a> Decoder<'a> {
 /// Decode every document of `src` (empty documents yield `Nil`).
 pub fn from_yaml_documents(src: &str) -> Result<Vec<Value>, YamlError> {
     let mut events = Vec::new();
-    for r in Parser::new_from_str(src) {
+    // Comments carry no data; capturing them (when another crate enables
+    // granit-parser's `comments` feature) also caps how many may stand in a
+    // row, which long commented-out values sections exceed.
+    let mut options = Options::default();
+    options.emit_comments = false;
+    for r in Parser::new_from_str_with_options(src, options) {
         let (ev, span) = r.map_err(|e| err(e.info(), e.marker().line()))?;
         // Comment events exist when another crate enables granit-parser's
         // `comments` feature; they carry no data.
@@ -1182,6 +1187,15 @@ mod tests {
 
     fn y(src: &str) -> String {
         to_yaml(&from_yaml(src).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn long_comment_runs_parse() {
+        // A commented-out block inside a sequence, longer than the
+        // parser's comment buffer.
+        let src = format!("a:\n  - 1\n{}  - 2\nb: 3\n", "  # x\n".repeat(500));
+        let v = from_yaml_documents(&src).unwrap();
+        assert_eq!(to_yaml(&v[0]).unwrap(), "a:\n- 1\n- 2\nb: 3\n");
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl Rke2 {
         Ok(Self {
             ws: Workspace::new(&loaded.base_dir),
             name: loaded.kit.metadata.name.clone(),
-            spec: spec.clone(),
+            spec: config::with_extensions(spec, &loaded.kit.spec.extensions),
         })
     }
 

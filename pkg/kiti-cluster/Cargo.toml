@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 kiti-api.workspace = true
+kiti-capi.workspace = true
 kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true

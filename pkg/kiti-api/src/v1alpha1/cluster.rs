@@ -7,6 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use super::ProvisioningNetwork;
+
 /// The Kubernetes cluster, selected by `provider`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "provider", rename_all = "lowercase")]
@@ -193,12 +195,15 @@ pub enum KubeadmCni {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CapiCluster {
-    /// Kubernetes version of the workload cluster.
+    /// RKE2 release of the workload cluster (`v1.35.12+rke2r1`), one of
+    /// those pinned by kiti; the newest when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default)]
+    pub cni: Rke2Cni,
+    #[serde(default)]
     pub network: ClusterNetwork,
-    /// API server virtual IP (kube-vip).
+    /// API server virtual IP (kube-vip), on the nodes' network.
     pub control_plane_endpoint: IpAddr,
     pub infrastructure: CapiInfrastructure,
 }
@@ -213,9 +218,47 @@ pub enum CapiInfrastructure {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Metal3 {
-    /// OS image written to the nodes.
+    /// OS image written to the nodes. It needs cloud-init (config drive),
+    /// `curl` and `sha256sum`.
+    /// QCOW2 images are converted to raw before they are served, so the
+    /// deploy ramdisk streams them to disk.
     pub image: OsImage,
-    pub provisioning: Metal3Provisioning,
+    #[serde(default)]
+    pub boot_mode: BootMode,
+    /// Disk the image is written to on every node (`/dev/vda`); the Bare
+    /// Metal Operator's default is `/dev/sda`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_device: Option<String>,
+    /// Network Ironic boots the machines on (DHCP, deploy ramdisk, images).
+    pub provisioning: ProvisioningNetwork,
+    /// Static addressing of each node's `address` (in the provisioning
+    /// network) on its `mac` interface.
+    #[serde(default)]
+    pub node_network: NodeNetwork,
+}
+
+/// Firmware boot mode of the machines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum BootMode {
+    #[default]
+    Uefi,
+    UefiSecureBoot,
+    Legacy,
+}
+
+/// The network configuration written to each node: `address` with the
+/// provisioning network's prefix on the interface with the node's `mac`, a
+/// default route and DNS servers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeNetwork {
+    /// Default gateway; the provisioning network's `gateway`, else its
+    /// `address` (the Day-0 host), when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<IpAddr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<IpAddr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -224,15 +267,4 @@ pub struct OsImage {
     pub url: Url,
     /// `sha256:<hex>`. Mandatory: images are always verified.
     pub checksum: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Metal3Provisioning {
-    /// Host interface on the provisioning network.
-    pub interface: String,
-    /// Address Ironic listens on.
-    pub address: IpAddr,
-    pub range_start: IpAddr,
-    pub range_end: IpAddr,
 }

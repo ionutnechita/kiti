@@ -1912,6 +1912,7 @@ dependencies = [
  "kiti-executor",
  "kiti-kube",
  "kiti-nodes",
+ "kiti-os",
  "kiti-plugin",
  "kiti-plugins",
  "kiti-service",
@@ -1961,10 +1962,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiti-capi"
+version = "0.1.0"
+dependencies = [
+ "kiti-api",
+ "kiti-artifact",
+ "kiti-config",
+ "kiti-core",
+ "kiti-day0",
+ "kiti-ironic",
+ "kiti-kind",
+ "kiti-kube",
+ "kiti-nodes",
+ "kiti-registry",
+ "kiti-rke2",
+ "kube",
+ "miette",
+ "secrecy",
+ "serde_json",
+ "serde_norway",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "kiti-cluster"
 version = "0.1.0"
 dependencies = [
  "kiti-api",
+ "kiti-capi",
  "kiti-config",
  "kiti-core",
  "kiti-day0",
@@ -2080,6 +2108,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiti-extensions"
+version = "0.1.0"
+dependencies = [
+ "kiti-api",
+ "serde_json",
+ "serde_norway",
+]
+
+[[package]]
 name = "kiti-gotmpl"
 version = "0.1.0"
 dependencies = [
@@ -2115,6 +2152,30 @@ dependencies = [
  "serde_json",
  "tar",
  "thiserror",
+]
+
+[[package]]
+name = "kiti-ironic"
+version = "0.1.0"
+dependencies = [
+ "bcrypt",
+ "kiti-api",
+ "kiti-artifact",
+ "kiti-container",
+ "kiti-core",
+ "kiti-day0",
+ "kiti-pki",
+ "kiti-registry",
+ "miette",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -2235,6 +2296,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiti-os"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "kiti-api",
+ "kiti-artifact",
+ "kiti-config",
+ "kiti-core",
+ "kiti-day0",
+ "kiti-ironic",
+ "kiti-nodes",
+ "kiti-ssh",
+ "miette",
+ "rand",
+ "russh",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kiti-pki"
 version = "0.1.0"
 dependencies = [
@@ -2283,6 +2369,7 @@ dependencies = [
  "kiti-exec",
  "kiti-executor",
  "kiti-nodes",
+ "kiti-os",
  "kiti-plugin",
  "kiti-service",
  "kiti-template",
@@ -2350,6 +2437,7 @@ dependencies = [
  "kiti-config",
  "kiti-core",
  "kiti-day0",
+ "kiti-extensions",
  "kiti-helm",
  "kiti-kube",
  "kiti-oci",

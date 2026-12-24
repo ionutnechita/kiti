@@ -11,7 +11,8 @@ use std::net::IpAddr;
 
 use kiti_api::SecretRef;
 use kiti_api::v1alpha1::{
-    API_VERSION, Cluster, ClusterNetwork, Kit, Node, Os, RegistryBackend, Role,
+    API_VERSION, CapiCluster, CapiInfrastructure, Cluster, ClusterNetwork, CpuManagerPolicy, Kit,
+    Node, Os, RegistryBackend, Role,
 };
 use serde::Serialize;
 
@@ -343,66 +344,241 @@ impl Validator {
                     }
                 }
             }
-            Cluster::Capi(capi) => {
-                self.network("spec.cluster.network", &capi.network);
-                self.quorum(cps);
-                if nodes
-                    .iter()
-                    .any(|n| n.address == capi.control_plane_endpoint)
-                {
-                    self.error(
-                        "capi.endpoint",
-                        "spec.cluster.controlPlaneEndpoint",
-                        "must be a free virtual IP, not a node address",
-                    );
-                }
-                let kiti_api::v1alpha1::CapiInfrastructure::Metal3(m3) = &capi.infrastructure;
-                if !is_sha256_digest(&m3.image.checksum) {
-                    self.error(
-                        "image.checksum",
-                        "spec.cluster.infrastructure.image.checksum",
-                        "expected `sha256:<64 hex>`",
-                    );
-                }
-                let p = &m3.provisioning;
-                self.range(
-                    "spec.cluster.infrastructure.provisioning",
-                    p.range_start,
-                    p.range_end,
+            Cluster::Capi(capi) => self.capi(kit, capi),
+        }
+    }
+
+    /// Cluster API + Metal3 (RKE2 bootstrap): hosts are provisioned from
+    /// their BMC; nodes get `address` statically on their `mac` interface.
+    fn capi(&mut self, kit: &Kit, capi: &CapiCluster) {
+        let nodes = &kit.spec.nodes;
+        let cps = nodes
+            .iter()
+            .filter(|n| n.has_role(Role::ControlPlane))
+            .count();
+        self.network("spec.cluster.network", &capi.network);
+        if cps > 0 && cps.is_multiple_of(2) {
+            self.error(
+                "capi.control-planes",
+                "spec.nodes",
+                format!(
+                    "{cps} control-plane nodes: the RKE2 control-plane provider needs an odd number"
+                ),
+            );
+        }
+        if let Some(v) = &capi.version
+            && is_kube_version(v)
+            && !v
+                .split_once("+rke2r")
+                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        {
+            self.error(
+                "capi.version",
+                "spec.cluster.version",
+                "expected an RKE2 release such as `v1.35.12+rke2r1`",
+            );
+        }
+        if kit.spec.os.is_some() {
+            self.error(
+                "capi.os",
+                "spec.os",
+                "Metal3 provisions the OS itself; remove `spec.os`",
+            );
+        }
+        let vip = capi.control_plane_endpoint;
+        if nodes.iter().any(|n| n.address == vip) {
+            self.error(
+                "capi.endpoint",
+                "spec.cluster.controlPlaneEndpoint",
+                "must be a free virtual IP, not a node address",
+            );
+        }
+        let CapiInfrastructure::Metal3(m3) = &capi.infrastructure;
+        if !is_sha256_digest(&m3.image.checksum) {
+            self.error(
+                "image.checksum",
+                "spec.cluster.infrastructure.image.checksum",
+                "expected `sha256:<64 hex>`",
+            );
+        }
+        let p = &m3.provisioning;
+        self.range(
+            "spec.cluster.infrastructure.provisioning",
+            p.range_start,
+            p.range_end,
+        );
+        let in_range = |a: IpAddr| p.range_start <= a && a <= p.range_end;
+        if in_range(vip) {
+            self.error(
+                "metal3.address-range",
+                "spec.cluster.controlPlaneEndpoint",
+                "inside the provisioning DHCP range",
+            );
+        }
+        if !p.contains(vip) {
+            self.error(
+                "metal3.network",
+                "spec.cluster.controlPlaneEndpoint",
+                "outside the provisioning network",
+            );
+        }
+        if let Some(dev) = &m3.root_device
+            && dev.strip_prefix("/dev/").is_none_or(str::is_empty)
+        {
+            self.error(
+                "metal3.root-device",
+                "spec.cluster.infrastructure.rootDevice",
+                "expected a device path such as `/dev/vda`",
+            );
+        }
+        let mut macs = HashSet::new();
+        for (i, n) in nodes.iter().enumerate() {
+            let path = format!("spec.nodes[{i}]");
+            if n.bmc.as_ref().is_none_or(|b| b.address.is_empty()) {
+                self.error("metal3.bmc", format!("{path}.bmc"), "required by Metal3");
+            }
+            match &n.mac {
+                None => self.error("metal3.mac", format!("{path}.mac"), "required by Metal3"),
+                Some(mac) if !macs.insert(mac.to_ascii_lowercase()) => self.error(
+                    "metal3.duplicate-mac",
+                    format!("{path}.mac"),
+                    format!("{mac} used twice"),
+                ),
+                Some(_) => {}
+            }
+            if in_range(n.address) {
+                self.error(
+                    "metal3.address-range",
+                    format!("{path}.address"),
+                    "inside the provisioning DHCP range; node addresses are static",
                 );
-                for (i, n) in nodes.iter().enumerate() {
-                    if n.bmc.is_none() {
-                        self.error(
-                            "metal3.bmc",
-                            format!("spec.nodes[{i}].bmc"),
-                            "required by Metal3",
-                        );
-                    }
-                    if n.mac.is_none() {
-                        self.error(
-                            "metal3.mac",
-                            format!("spec.nodes[{i}].mac"),
-                            "required by Metal3",
-                        );
-                    }
-                }
+            }
+            if !p.contains(n.address) {
+                self.error(
+                    "metal3.network",
+                    format!("{path}.address"),
+                    "outside the provisioning network: nodes get it on their provisioning NIC",
+                );
+            }
+            // RKE2 servers always run etcd and the control plane together.
+            if n.has_role(Role::ControlPlane) != n.has_role(Role::Etcd) {
+                self.error(
+                    "capi.roles",
+                    format!("{path}.roles"),
+                    "RKE2 servers need both `control-plane` and `etcd`",
+                );
             }
         }
     }
 
     fn os(&mut self, kit: &Kit, os: &Os) {
-        let Os::Esp(esp) = os;
+        let Os::Pxe(pxe) = os;
+        if !is_sha256_digest(&pxe.image.checksum) {
+            self.error(
+                "image.checksum",
+                "spec.os.image.checksum",
+                "expected `sha256:<64 hex>`",
+            );
+        }
         self.range(
             "spec.os.network",
-            esp.network.range_start,
-            esp.network.range_end,
+            pxe.network.range_start,
+            pxe.network.range_end,
         );
-        for (i, n) in kit.spec.nodes.iter().enumerate() {
-            if n.mac.is_none() {
+        let net = &pxe.network;
+        let max = if net.address.is_ipv4() { 32 } else { 128 };
+        if net.prefix() > max {
+            self.error(
+                "os.network.prefix",
+                "spec.os.network.prefixLength",
+                format!("must be at most {max}"),
+            );
+        }
+        for (field, a) in [("rangeStart", net.range_start), ("rangeEnd", net.range_end)] {
+            if !net.contains(a) {
                 self.error(
-                    "os.mac",
-                    format!("spec.nodes[{i}].mac"),
-                    "required for OS provisioning",
+                    "os.network.range",
+                    format!("spec.os.network.{field}"),
+                    "outside the provisioning network",
+                );
+            }
+        }
+        for (i, n) in kit.spec.nodes.iter().enumerate() {
+            let p = format!("spec.nodes[{i}]");
+            if n.mac.is_none() {
+                self.error("os.mac", format!("{p}.mac"), "required for OS provisioning");
+            }
+            match &n.bmc {
+                None => self.error(
+                    "os.bmc",
+                    format!("{p}.bmc"),
+                    "required: kiti network-boots machines through their BMC",
+                ),
+                Some(b) => {
+                    let scheme = b.address.split_once("://").map_or("", |(s, _)| s);
+                    let ok = match b.protocol {
+                        kiti_api::v1alpha1::BmcProtocol::Ipmi => scheme == "ipmi",
+                        _ => matches!(
+                            scheme.split_once('+').map_or(scheme, |(f, t)| {
+                                if matches!(t, "http" | "https") { f } else { "" }
+                            }),
+                            "redfish" | "redfish-virtualmedia" | "http" | "https"
+                        ),
+                    };
+                    if !ok {
+                        self.error(
+                            "os.bmc.address",
+                            format!("{p}.bmc.address"),
+                            "expected redfish[+http|+https]://host/redfish/v1/Systems/<id> or ipmi://host",
+                        );
+                    }
+                }
+            }
+            match &n.ssh {
+                Some(ssh) => {
+                    if ssh.key.is_none() {
+                        self.error(
+                            "os.ssh.key",
+                            format!("{p}.ssh.key"),
+                            "required: its public key is installed for `ssh.user`",
+                        );
+                    }
+                    let mut c = ssh.user.bytes();
+                    let valid = c
+                        .next()
+                        .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+                        && ssh.user.len() <= 32
+                        && c.all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                        });
+                    if !valid {
+                        self.error(
+                            "os.ssh.user",
+                            format!("{p}.ssh.user"),
+                            "must be a lower-case login name ([a-z_][a-z0-9_-]*)",
+                        );
+                    }
+                    if ssh.host_key.is_some() {
+                        self.error(
+                            "os.ssh.host-key",
+                            format!("{p}.ssh.hostKey"),
+                            "must be unset: kiti generates and pins the host key of provisioned nodes",
+                        );
+                    }
+                }
+                None => self.error("os.ssh", format!("{p}.ssh"), "required for OS provisioning"),
+            }
+            if !net.contains(n.address) {
+                self.error(
+                    "os.address",
+                    format!("{p}.address"),
+                    "must be on the provisioning network (it is configured on that NIC)",
+                );
+            } else if n.address >= net.range_start && n.address <= net.range_end {
+                self.error(
+                    "os.address.range",
+                    format!("{p}.address"),
+                    "inside the DHCP range of the provisioning network",
                 );
             }
         }
@@ -422,12 +598,88 @@ impl Validator {
     }
 
     fn extensions(&mut self, kit: &Kit) {
-        let Some(sriov) = &kit.spec.extensions.sriov else {
+        /// Linux CPU list: `0-1,4,6-7`.
+        fn is_cpu_list(s: &str) -> bool {
+            let num =
+                |n: &str| !n.is_empty() && n.len() <= 5 && n.bytes().all(|b| b.is_ascii_digit());
+            s.split(',').all(|part| match part.split_once('-') {
+                Some((a, b)) => num(a) && num(b) && a.parse::<u32>().ok() <= b.parse::<u32>().ok(),
+                None => num(part),
+            })
+        }
+        /// PCI vendor/device id: 4 hex digits.
+        fn is_pci_id(s: &str) -> bool {
+            s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+
+        let ext = &kit.spec.extensions;
+        if let Some(cm) = &ext.cpu_manager {
+            let path = "spec.extensions.cpuManager.reservedCpus";
+            match &cm.reserved_cpus {
+                Some(c) if !is_cpu_list(c) => self.error(
+                    "cpu-manager.cpus",
+                    path,
+                    format!("`{c}` is not a CPU list like `0-1,4`"),
+                ),
+                None if cm.policy == CpuManagerPolicy::Static => self.error(
+                    "cpu-manager.reserved",
+                    path,
+                    "the static policy needs CPUs reserved for system daemons",
+                ),
+                _ => {}
+            }
+        }
+        if let Some(gpu) = &ext.gpu {
+            match &gpu.intel {
+                None => self.warn(
+                    "gpu.empty",
+                    "spec.extensions.gpu",
+                    "no GPU vendor set; nothing is installed",
+                ),
+                Some(i) if i.shared_dev_num == 0 => self.error(
+                    "gpu.shared-dev-num",
+                    "spec.extensions.gpu.intel.sharedDevNum",
+                    "must be at least 1",
+                ),
+                Some(_) => {}
+            }
+        }
+        let Some(sriov) = &ext.sriov else {
             return;
         };
+        if sriov.policies.is_empty() {
+            self.error(
+                "sriov.policies",
+                "spec.extensions.sriov.policies",
+                "needs at least one policy",
+            );
+        }
         let mut resources = HashSet::new();
+        let mut names = HashSet::new();
         for (i, p) in sriov.policies.iter().enumerate() {
             let path = format!("spec.extensions.sriov.policies[{i}]");
+            if !is_dns_label(&p.name) {
+                self.error(
+                    "sriov.name",
+                    format!("{path}.name"),
+                    "must be a DNS-1123 label (a-z, 0-9, '-')",
+                );
+            }
+            if !names.insert(p.name.as_str()) {
+                self.error(
+                    "sriov.duplicate",
+                    format!("{path}.name"),
+                    format!("policy `{}` defined twice", p.name),
+                );
+            }
+            let r = &p.resource_name;
+            if r.is_empty() || !r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                self.error(
+                    "sriov.resource-name",
+                    format!("{path}.resourceName"),
+                    "letters, digits and `_` only (advertised as `openshift.io/<name>`)",
+                );
+            }
             if p.num_vfs == 0 {
                 self.error(
                     "sriov.num-vfs",
@@ -443,13 +695,49 @@ impl Validator {
                     "selects every NIC; set at least one field",
                 );
             }
+            for (field, id) in [("vendor", &sel.vendor), ("deviceId", &sel.device_id)] {
+                if let Some(id) = id
+                    && !is_pci_id(id)
+                {
+                    self.error(
+                        "sriov.selector",
+                        format!("{path}.nicSelector.{field}"),
+                        format!("`{id}` is not a PCI id (4 hex digits, e.g. `8086`)"),
+                    );
+                }
+            }
+            if sel.pf_names.iter().any(|n| n.trim().is_empty()) {
+                self.error(
+                    "sriov.selector",
+                    format!("{path}.nicSelector.pfNames"),
+                    "interface names must not be empty",
+                );
+            }
             resources.insert(p.resource_name.as_str());
         }
+        let mut networks = HashSet::new();
         for (i, n) in sriov.networks.iter().enumerate() {
+            let path = format!("spec.extensions.sriov.networks[{i}]");
+            for (field, v) in [("name", &n.name), ("namespace", &n.namespace)] {
+                if !is_dns_label(v) {
+                    self.error(
+                        "sriov.name",
+                        format!("{path}.{field}"),
+                        "must be a DNS-1123 label (a-z, 0-9, '-')",
+                    );
+                }
+            }
+            if !networks.insert(n.name.as_str()) {
+                self.error(
+                    "sriov.duplicate",
+                    format!("{path}.name"),
+                    format!("network `{}` defined twice", n.name),
+                );
+            }
             if !resources.contains(n.resource_name.as_str()) {
                 self.error(
                     "sriov.resource",
-                    format!("spec.extensions.sriov.networks[{i}].resourceName"),
+                    format!("{path}.resourceName"),
                     format!("no policy provides `{}`", n.resource_name),
                 );
             }

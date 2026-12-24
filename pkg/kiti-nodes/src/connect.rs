@@ -64,7 +64,8 @@ pub fn ssh_config(
         (None, Some(p)) => Auth::Password(p.resolve(base).map_err(secret)?),
         (None, None) => Auth::Agent,
     };
-    let policy = match (&ssh.host_key, unknown) {
+    let provisioned = provisioned_host_key(base, &node.name);
+    let policy = match (ssh.host_key.as_ref().or(provisioned.as_ref()), unknown) {
         (Some(pin), _) => HostKeyPolicy::Pinned(pin.clone()),
         (None, u) => {
             let path = kiti_ssh::default_known_hosts_path().ok_or(InventoryError::NoKnownHosts)?;
@@ -82,6 +83,20 @@ pub fn ssh_config(
         policy,
     )
     .port(ssh.port))
+}
+
+/// Host public key kiti generated for `node` when it installed its OS
+/// (`<workspace>/.kiti/os/<node>/ssh_host_ed25519_key.pub`); such nodes
+/// are trusted with exactly that key.
+fn provisioned_host_key(base: &Path, node: &str) -> Option<String> {
+    let path = kiti_core::Workspace::new(base)
+        .state_dir()
+        .join("os")
+        .join(node)
+        .join("ssh_host_ed25519_key.pub");
+    let line = std::fs::read_to_string(path).ok()?;
+    let mut parts = line.split_whitespace();
+    Some(format!("{} {}", parts.next()?, parts.next()?))
 }
 
 /// The Day-0 host plus every node of the kit, connected in parallel.
@@ -150,4 +165,32 @@ pub async fn connect_nodes(
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provisioned_nodes_are_pinned_to_their_generated_key() {
+        let d = tempfile::tempdir().unwrap();
+        let node: Node = serde_json::from_value(serde_json::json!({
+            "name": "bm-1", "address": "10.0.0.11", "roles": ["worker"],
+            "ssh": { "user": "kiti", "password": { "value": "x" } }
+        }))
+        .unwrap();
+        let dir = d.path().join(".kiti/os/bm-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ssh_host_ed25519_key.pub"),
+            "ssh-ed25519 AAAAC3Nza bm-1\n",
+        )
+        .unwrap();
+        let cfg = ssh_config(&node, d.path(), UnknownHosts::AcceptNew).unwrap();
+        assert_eq!(
+            cfg.host_key_policy,
+            HostKeyPolicy::Pinned("ssh-ed25519 AAAAC3Nza".into())
+        );
+        assert_eq!(provisioned_host_key(d.path(), "other"), None);
+    }
 }

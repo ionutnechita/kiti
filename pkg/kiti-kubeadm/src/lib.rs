@@ -208,7 +208,7 @@ impl Kubeadm {
         Ok(Self {
             ws: Workspace::new(&loaded.base_dir),
             name: loaded.kit.metadata.name.clone(),
-            spec: spec.clone(),
+            spec: render::with_extensions(spec, &loaded.kit.spec.extensions),
         })
     }
 
