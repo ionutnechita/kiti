@@ -7,7 +7,7 @@ with an expression, and runs typed commands on each target. Run it with:
 kiti exec run spec.yaml -k kit.yaml [--var name=value]... [--dry-run] [--accept-new-host-keys]
 ```
 
-Schema: [`data/schemas/executor.v1alpha1.schema.json`](../data/schemas/executor.v1alpha1.schema.json).
+Schema: [`data/schemas/executor.v1alpha1.schema.json`](https://github.com/ionutnechita/kiti/blob/main/data/schemas/executor.v1alpha1.schema.json).
 
 ```yaml
 apiVersion: kiti.dev/v1alpha1

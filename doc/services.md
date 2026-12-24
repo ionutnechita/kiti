@@ -34,8 +34,8 @@ the next `kiti service deploy`.
 
 ## Catalogs
 
-Schema: [`data/schemas/catalog.v1alpha1.schema.json`](../data/schemas/catalog.v1alpha1.schema.json).
-Built-in catalog: [`data/catalog/services.yaml`](../data/catalog/services.yaml).
+Schema: [`data/schemas/catalog.v1alpha1.schema.json`](https://github.com/ionutnechita/kiti/blob/main/data/schemas/catalog.v1alpha1.schema.json).
+Built-in catalog: [`data/catalog/services.yaml`](https://github.com/ionutnechita/kiti/blob/main/data/catalog/services.yaml).
 
 ```yaml
 apiVersion: kiti.dev/v1alpha1
@@ -152,4 +152,4 @@ Charts are loaded and rendered by kiti itself (`kiti-helm` on `kiti-gotmpl`,
 a Go `text/template` + sprig implementation). Output is byte-identical to
 `helm template` for the reference charts in `pkg/kiti-helm/tests`
 (ingress-nginx, cert-manager, podinfo and feature charts). Known gaps are
-listed in [`pkg/kiti-helm/README.md`](../pkg/kiti-helm/README.md).
+listed in [`pkg/kiti-helm/README.md`](https://github.com/ionutnechita/kiti/blob/main/pkg/kiti-helm/README.md).

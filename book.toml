@@ -1,0 +1,14 @@
+[book]
+title = "kiti"
+description = "Kit integrator for edge Kubernetes"
+authors = ["kiti contributors"]
+language = "en"
+src = "doc"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/ionutnechita/kiti"
+edit-url-template = "https://github.com/ionutnechita/kiti/edit/main/{path}"

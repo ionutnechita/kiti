@@ -2,7 +2,7 @@
 
 A **kit** is one YAML document describing everything kiti builds. The full
 machine-readable reference is the JSON Schema in
-[`data/schemas/kit.v1alpha1.schema.json`](../data/schemas/kit.v1alpha1.schema.json)
+[`data/schemas/kit.v1alpha1.schema.json`](https://github.com/ionutnechita/kiti/blob/main/data/schemas/kit.v1alpha1.schema.json)
 (also printed by `kiti kit schema`; point your editor's YAML language server at it).
 
 ```yaml

@@ -11,8 +11,8 @@ kiti plugin list
 kiti plugin show core.download      # input/output JSON Schema
 ```
 
-Schema: [`data/schemas/workflow.v1alpha1.schema.json`](../data/schemas/workflow.v1alpha1.schema.json).
-Examples: [`data/workflows/`](../data/workflows).
+Schema: [`data/schemas/workflow.v1alpha1.schema.json`](https://github.com/ionutnechita/kiti/blob/main/data/schemas/workflow.v1alpha1.schema.json).
+Examples: [`data/workflows/`](https://github.com/ionutnechita/kiti/tree/main/data/workflows).
 
 ```yaml
 apiVersion: kiti.dev/v1alpha1
