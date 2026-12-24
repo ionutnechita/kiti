@@ -51,6 +51,9 @@ impl TypedPlugin for Run {
             .map_err(|e| PluginError::retryable("connecting to hosts").with_source(e))?;
         let opts = RunOptions {
             vars: i.vars,
+            globals: kiti_service::executor_context(kit),
+            pusher: kiti_service::image_pusher(kit)
+                .map_err(|e| PluginError::fatal("Day-0 registry").with_source(e))?,
             base_dir: spec_dir,
             dry_run: false,
         };

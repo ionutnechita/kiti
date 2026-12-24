@@ -2,9 +2,13 @@
 //! End-to-end `init`/`deinit` with `backend: harbor` against real Docker.
 //! Gated: set `KITI_TEST_HARBOR=1` (needs Docker, Compose >= 2.24 and network
 //! access to pull the Harbor images; the first run takes a few minutes).
+//! Also mirrors an image into Harbor (projects are created first) and reads
+//! it back.
 
 use kiti_config::Loader;
 use kiti_day0::{Day0State, InitOptions, deinit, init};
+
+const MIRRORED: &str = "docker.io/library/busybox:1.37";
 
 fn enabled() -> bool {
     std::env::var_os("KITI_TEST_HARBOR").is_some_and(|v| v == "1")
@@ -66,6 +70,34 @@ async fn harbor_init_is_idempotent_and_purge_leaves_nothing() {
         let state = Day0State::load(&root.join(".kiti/run")).unwrap().unwrap();
         assert!(state.registry.starts_with("127.0.0.1:"));
         assert_eq!(state.registry_username, "admin");
+
+        // Mirroring creates the per-source project, then pushes; the image
+        // reads back with the source digest (twice: the second is a no-op).
+        let access = kiti_day0::registry_access(&loaded).unwrap();
+        let client = kiti_day0::oci_client(&access).unwrap();
+        let images = std::collections::BTreeSet::from([MIRRORED.to_owned()]);
+        let first = kiti_day0::mirror_images(&client, &access, &images)
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(
+            first[0]
+                .target
+                .starts_with(&format!("{}/docker.io/library/busybox", access.host))
+        );
+        let again = kiti_day0::mirror_images(&client, &access, &images)
+            .await
+            .unwrap();
+        assert!(again[0].up_to_date, "{again:?}");
+        let target = kiti_oci::Reference::parse(&first[0].target).unwrap();
+        let m = client.get_manifest(&target).await.unwrap();
+        assert_eq!(m.digest.to_string(), first[0].digest);
+        let src = client
+            .head_manifest(&kiti_oci::Reference::parse(MIRRORED).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(src.digest.unwrap(), m.digest);
 
         // A changed port re-renders the project and moves the listener.
         let port = free_port();

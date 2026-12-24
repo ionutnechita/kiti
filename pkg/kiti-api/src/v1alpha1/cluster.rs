@@ -21,6 +21,9 @@ pub enum Cluster {
     Kubeadm(KubeadmCluster),
     /// Cluster API with a bare-metal infrastructure provider.
     Capi(CapiCluster),
+    /// A cluster kiti did not build, reached through a kubeconfig. kiti
+    /// deploys services on it and never changes or deletes the cluster.
+    Existing(ExistingCluster),
 }
 
 impl Cluster {
@@ -30,6 +33,7 @@ impl Cluster {
             Self::Rke2(_) => "rke2",
             Self::Kubeadm(_) => "kubeadm",
             Self::Capi(_) => "capi",
+            Self::Existing(_) => "existing",
         }
     }
 
@@ -40,13 +44,35 @@ impl Cluster {
             Self::Rke2(c) => c.version.as_deref(),
             Self::Kubeadm(c) => c.version.as_deref(),
             Self::Capi(c) => c.version.as_deref(),
+            Self::Existing(c) => c.version.as_deref(),
         }
     }
 
     /// Whether `spec.nodes` are used by this provider.
     pub fn uses_nodes(&self) -> bool {
-        !matches!(self, Self::Kind(_))
+        !matches!(self, Self::Kind(_) | Self::Existing(_))
     }
+}
+
+/// A cluster built elsewhere. `kiti cluster build` checks that it answers
+/// (and runs `version`, when set) and records it; `kiti cluster remove`
+/// only forgets it. Its nodes pull from wherever they are configured to:
+/// for an offline cluster, point their container runtime at the Day-0
+/// registry yourself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExistingCluster {
+    /// The kubeconfig, read on every use (`{file: ~/.kube/edge.yaml}`,
+    /// `{env: EDGE_KUBECONFIG}`). Certificates must be embedded
+    /// (`*-data`) or referenced by absolute path.
+    pub kubeconfig: SecretRef,
+    /// Context to use; the kubeconfig's `current-context` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// Expected Kubernetes version (`v1.34.1`); `kiti cluster build` fails
+    /// when the server reports another one (a `+suffix` is ignored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Pod and service networks.
@@ -88,9 +114,14 @@ pub struct KindCluster {
     pub workers: u8,
     #[serde(default)]
     pub network: ClusterNetwork,
-    /// Ports published from the first control-plane container.
+    /// Ports published from the first control-plane container, which is
+    /// labelled `ingress-ready=true` (where the catalog ingress runs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub port_mappings: Vec<PortMapping>,
+    /// Extra `KubeletConfiguration` fields for every node, merged over the
+    /// extensions' (`cpuManager`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kubelet: BTreeMap<String, serde_json::Value>,
 }
 
 fn one() -> u8 {
@@ -179,6 +210,10 @@ pub struct KubeadmCluster {
     /// …). Meant for test beds, not production nodes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore_preflight_errors: Vec<String>,
+    /// Turn swap off on every node, persistently: swap entries in
+    /// `/etc/fstab` are commented out and swap units masked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_swap: bool,
 }
 
 /// Pod network installed by kiti after `kubeadm init`.

@@ -1,4 +1,4 @@
-# Operations: `doctor` and `status`
+# Operations
 
 Both commands only read. They start, write, generate and trust nothing. An SSH
 host key that is neither pinned (`ssh.hostKey`, or the key kiti generated when
@@ -34,6 +34,11 @@ failed.
 | `node.ssh` (target: node) | nodes with `ssh`\* | login with the pinned or known host key; **unknown host key** and **host key mismatch** fail with a hint |
 | `node.sudo` (target: node) | nodes with `ssh`\* | `sudo -n true` succeeds |
 | `node.arch` (target: node) | nodes with `ssh`\* | `uname -m` is amd64 or arm64 |
+| `host.cpu` | always | CPU count (warn below 2) and architecture (fail unless x86-64 or arm64) |
+| `host.ports` | `os: pxe`, `capi`, `kind` | Ironic 6385/6180 (TCP), DHCP 67 and TFTP 69 (UDP), KIND `portMappings`: free, or held by kiti |
+| `node.jump` (target: node) | nodes with `ssh.jump` | the jump host accepts TCP |
+| `node.swap` (target: node) | rke2, kubeadm | swap active: warn (kubeadm passes with `disableSwap`, or `failSwapOn: false` plus the ignored `Swap` preflight check) |
+| `node.prereq` (target: node) | rke2, kubeadm | commands and kernel modules the provider needs (iptables or nft, conntrack, socat, ip, mount; overlay, br_netfilter) |
 | `node.time` (target: node) | nodes with `ssh`\* | clock skew against the Day-0 host: warn ≥ 3 s, fail ≥ 60 s |
 
 \* Not for `capi` nodes (empty machines), and for `os: pxe` kits only for
@@ -116,3 +121,39 @@ JSON (`-o json`) is the typed report:
 
 Fields that are not known are omitted. `os`, `capi` and `services` appear only
 when they apply, and any part may carry an `error` string.
+
+## Offline installs
+
+- `kiti cluster build --download-only` caches the provider's artifacts and
+  mirrors its images without touching any node (see [Clusters](clusters.md)).
+- `kiti image import FILE... [--name IMAGE]` loads `docker save` tarballs and
+  OCI layouts (directories or tarballs) into the Day-0 registry at
+  `<registry>/<source-host>/<repository>`, where nodes pull them, and verifies
+  every blob. Use `--name nginx:1.27` for an archive that only records a tag.
+  An archive holding one platform of a multi-platform image imports that
+  platform, so its digest then differs from upstream.
+
+## Certificates: `kiti pki`
+
+- `kiti pki list` shows the CA, the previous CA during a rotation, and every
+  certificate with its names and expiry.
+- `kiti pki rotate` reissues every leaf certificate and restarts the registry.
+- `kiti pki rotate --ca` replaces the CA, with the kit's `host.pki.ca` if set.
+  The old CA stays trusted, and nodes receive both on the next
+  `kiti cluster build`. On bare metal, re-run `kiti os provision` /
+  `kiti cluster build` so that Ironic restarts with its new certificate.
+- When every node has been rebuilt, `kiti pki rotate --finish` stops trusting
+  the old CA. Run `kiti cluster build` once more.
+
+## Deinit
+
+`kiti deinit --purge` refuses while the workspace still records a cluster, a
+Cluster API management cluster or provisioned nodes, and names the command
+that removes each. `--force` purges anyway: their kubeconfigs, tokens and keys
+are then lost.
+
+## Log file
+
+`--log-file PATH` (or `KITI_LOG_FILE`) also appends the log to a file, at the
+same level as stderr, with timestamps, no colours and mode 0600. Secrets are
+typed references resolved at use time and are never logged.

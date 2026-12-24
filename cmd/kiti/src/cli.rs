@@ -22,6 +22,11 @@ pub(crate) struct Cli {
     #[arg(short, long, value_enum, default_value_t = Output::Text, global = true)]
     pub output: Output,
 
+    /// Also append the log to this file (mode 0600, no colours, with
+    /// timestamps), at the same level as stderr.
+    #[arg(long, value_name = "PATH", env = "KITI_LOG_FILE", global = true)]
+    pub log_file: Option<PathBuf>,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -42,9 +47,18 @@ pub(crate) enum Command {
         #[command(flatten)]
         kit: KitArg,
         /// Also delete the workspace state (PKI, registry data, secrets).
+        /// Refused while a cluster, a management cluster or provisioned
+        /// nodes are recorded.
         #[arg(long)]
         purge: bool,
+        /// Purge even then (their kubeconfigs, tokens and keys are lost).
+        #[arg(long, requires = "purge")]
+        force: bool,
     },
+
+    /// Put images into the Day-0 registry.
+    #[command(subcommand)]
+    Image(ImageCommand),
 
     /// Run executor specs on the Day-0 host and the kit's nodes.
     #[command(subcommand)]
@@ -61,6 +75,10 @@ pub(crate) enum Command {
     /// Install and remove services on the cluster.
     #[command(subcommand)]
     Service(ServiceCommand),
+
+    /// Work with service catalogs.
+    #[command(subcommand)]
+    Catalog(CatalogCommand),
 
     /// Run and inspect workflows.
     #[command(subcommand)]
@@ -86,6 +104,10 @@ pub(crate) enum Command {
     /// Show what exists now: Day-0 host, OS, cluster, services, workflows.
     Status(KitArg),
 
+    /// Inspect and rotate the workspace certificates.
+    #[command(subcommand)]
+    Pki(PkiCommand),
+
     /// Print version information.
     Version,
 
@@ -93,6 +115,30 @@ pub(crate) enum Command {
     Completion {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PkiCommand {
+    /// List the CA, the previous CA during a rotation, and every
+    /// certificate bundle with its expiry.
+    List(KitArg),
+
+    /// Reissue every certificate (with `--ca`: replace the CA first), then
+    /// restart the local registry with its new certificate.
+    ///
+    /// After `--ca` the previous CA stays trusted (nodes get both) until
+    /// `--finish`; run `kiti cluster build` so nodes receive the new CA.
+    Rotate {
+        #[command(flatten)]
+        kit: KitArg,
+        /// Replace the CA: with the kit's `spec.host.pki.ca` when set,
+        /// else a newly generated one.
+        #[arg(long, conflicts_with = "finish")]
+        ca: bool,
+        /// End a CA rotation: stop trusting the previous CA.
+        #[arg(long)]
+        finish: bool,
     },
 }
 
@@ -106,6 +152,27 @@ pub(crate) enum KitCommand {
 
     /// Print the JSON Schema of the kit format.
     Schema,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ImageCommand {
+    /// Import `docker save` tarballs and OCI layouts (directories or
+    /// tarballs) into the Day-0 registry, where nodes pull them from.
+    ///
+    /// Each image lands at `<registry>/<source-host>/<repository>`, like a
+    /// mirrored image; blobs and manifests are verified against their
+    /// digests.
+    Import {
+        #[command(flatten)]
+        kit: KitArg,
+        /// Archives to import.
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+        /// Image name (`nginx:1.27`) for an archive holding one image whose
+        /// archive does not name it fully.
+        #[arg(long, value_name = "IMAGE")]
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -146,7 +213,15 @@ pub(crate) struct ExecRun {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ClusterCommand {
     /// Create the cluster, or bring it to the kit (install and join missing nodes).
-    Build(ClusterArgs),
+    Build {
+        #[command(flatten)]
+        args: ClusterArgs,
+        /// Only download and cache the provider's artifacts and mirror its
+        /// images (the KIND node image too); touch no node. A later build
+        /// then works with the Day-0 host offline.
+        #[arg(long)]
+        download_only: bool,
+    },
 
     /// Install and join the named nodes of the kit.
     Join {
@@ -166,8 +241,25 @@ pub(crate) enum ClusterCommand {
         nodes: Vec<String>,
     },
 
-    /// Print the path of the cluster's admin kubeconfig.
-    Kubeconfig(KitArg),
+    /// Print the path of the cluster's admin kubeconfig, or export it.
+    ///
+    /// The exported cluster, user and context are named `kiti-<kit>`.
+    Kubeconfig(KubeconfigArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct KubeconfigArgs {
+    #[command(flatten)]
+    pub kit: KitArg,
+
+    /// Write the kubeconfig to PATH (replaced, mode 0600).
+    #[arg(long, value_name = "PATH", conflicts_with = "merge")]
+    pub export: Option<PathBuf>,
+
+    /// Merge it into the first file of `$KUBECONFIG`, else `~/.kube/config`,
+    /// and make it the current context; other contexts are kept.
+    #[arg(long)]
+    pub merge: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -222,6 +314,24 @@ pub(crate) enum ServiceCommand {
         kit: KitArg,
         /// Service name.
         name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum CatalogCommand {
+    /// Pin a chart of a Helm repository: download it, check it and print a
+    /// catalog entry with its URL and sha256 digest.
+    ///
+    /// Trust is placed when you run this: review the chart before you
+    /// commit the entry.
+    Pin {
+        /// Helm repository URL (the directory holding `index.yaml`).
+        repo: String,
+        /// Chart name.
+        chart: String,
+        /// Chart version.
+        #[arg(value_name = "VERSION")]
+        chart_version: String,
     },
 }
 

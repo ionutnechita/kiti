@@ -8,6 +8,15 @@ pub enum Day0Error {
     #[diagnostic(code(kiti::day0::not_initialized), help("run `kiti init` first"))]
     NotInitialized,
 
+    #[error("refusing to purge: the workspace still records {0}")]
+    #[diagnostic(
+        code(kiti::day0::state_remains),
+        help(
+            "remove them first with the commands shown, or pass `--force` to purge anyway (their kubeconfigs, tokens and keys are lost)"
+        )
+    )]
+    StateRemains(String),
+
     #[error("I/O error on `{}`", path.display())]
     #[diagnostic(code(kiti::day0::io))]
     Io {
@@ -26,6 +35,10 @@ pub enum Day0Error {
         help("use `backend: zot`, `backend: harbor` or `backend: external`")
     )]
     Unsupported(&'static str),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Secret(#[from] kiti_core::SecretError),
 
     #[error(transparent)]
     #[diagnostic(transparent)]

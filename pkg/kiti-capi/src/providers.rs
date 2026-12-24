@@ -142,9 +142,13 @@ impl Provider {
     }
 
     /// The verified manifest from the workspace cache, downloaded on first use.
-    pub(crate) async fn fetch(&self, ws: &Workspace) -> Result<String, CapiError> {
+    pub(crate) async fn fetch(
+        &self,
+        ws: &Workspace,
+        download: &DownloaderOptions,
+    ) -> Result<String, CapiError> {
         let url: Url = self.url.parse().expect("static URL");
-        let downloader = Downloader::new(DownloaderOptions::default())?;
+        let downloader = Downloader::new(download.clone())?;
         let path = Cache::new(ws.cache_dir())
             .get_or_fetch(&downloader, &url, &self.digest())
             .await?;
@@ -155,12 +159,15 @@ impl Provider {
 }
 
 /// The verified `install.sh` in the workspace cache.
-pub(crate) async fn install_sh(ws: &Workspace) -> Result<std::path::PathBuf, CapiError> {
+pub(crate) async fn install_sh(
+    ws: &Workspace,
+    download: &DownloaderOptions,
+) -> Result<std::path::PathBuf, CapiError> {
     let url: Url = INSTALL_SH.0.parse().expect("static URL");
     let digest: Digest = format!("sha256:{}", INSTALL_SH.1)
         .parse()
         .expect("pinned digest");
-    let downloader = Downloader::new(DownloaderOptions::default())?;
+    let downloader = Downloader::new(download.clone())?;
     Ok(Cache::new(ws.cache_dir())
         .get_or_fetch(&downloader, &url, &digest)
         .await?)

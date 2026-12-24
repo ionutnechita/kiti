@@ -27,6 +27,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+tar.workspace = true
 kiti-pki.workspace = true
 kiti-registry.workspace = true
 wiremock.workspace = true

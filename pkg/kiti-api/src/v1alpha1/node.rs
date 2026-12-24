@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 use kiti_core::SecretRef;
 use schemars::JsonSchema;
@@ -62,6 +63,36 @@ pub struct Ssh {
     /// user's `known_hosts` must already contain the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_key: Option<String>,
+    /// Bastion the connection is tunnelled through (one hop, like
+    /// OpenSSH's `ProxyJump`). Both host keys are verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<SshJump>,
+}
+
+/// A jump host: either another node of the kit (`node`), whose address and
+/// `ssh` settings are used, or an explicit host (`address` and `user`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshJump {
+    /// Name of a node in `spec.nodes` that serves as the jump host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// Host name or IP address of the jump host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Private key; with neither `key` nor `password`, the SSH agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<SecretRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<SecretRef>,
+    /// Expected host public key of the jump host. When omitted the user's
+    /// `known_hosts` must already contain it (never trusted on first use).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<String>,
 }
 
 fn default_ssh_port() -> u16 {
@@ -80,6 +111,10 @@ pub struct Bmc {
     /// Skip TLS verification of the BMC. Only for lab hardware.
     #[serde(default)]
     pub insecure: bool,
+    /// CA bundle (PEM) the BMC's HTTPS certificate chains to, relative to
+    /// the kit file. Used by `kiti doctor` and handed to Ironic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -89,4 +124,32 @@ pub enum BmcProtocol {
     Redfish,
     RedfishVirtualmedia,
     Ipmi,
+    /// Dell iDRAC over Redfish (network boot).
+    IdracRedfish,
+    /// Dell iDRAC over Redfish, booting from virtual media.
+    IdracVirtualmedia,
+    /// HPE iLO 5 or newer over Redfish.
+    Ilo5Redfish,
+    /// Fujitsu iRMC.
+    Irmc,
+}
+
+impl BmcProtocol {
+    /// Whether the BMC is driven over Redfish (HTTPS, system path).
+    pub fn is_redfish(self) -> bool {
+        !matches!(self, Self::Ipmi | Self::Irmc)
+    }
+
+    /// The address scheme of this protocol (`redfish`, `idrac-redfish`, …).
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Self::Redfish => "redfish",
+            Self::RedfishVirtualmedia => "redfish-virtualmedia",
+            Self::Ipmi => "ipmi",
+            Self::IdracRedfish => "idrac-redfish",
+            Self::IdracVirtualmedia => "idrac-virtualmedia",
+            Self::Ilo5Redfish => "ilo5-redfish",
+            Self::Irmc => "irmc",
+        }
+    }
 }

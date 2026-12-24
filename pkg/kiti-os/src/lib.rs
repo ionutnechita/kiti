@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::try_join_all;
 use kiti_api::v1alpha1::{Node, Os, Pxe};
-use kiti_artifact::{Cache, Digest, Downloader, DownloaderOptions};
+use kiti_artifact::{Cache, Digest, Downloader};
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
@@ -28,7 +28,8 @@ use kiti_nodes::{Remote, UnknownHosts};
 use serde::Serialize;
 
 pub use config::{
-    HostKey, config_drive, instance_info, ironic_node, network_data, user_data, valid_user,
+    Customisation, HostKey, RESERVED_USER_DATA, config_drive, custom_user_data, grub_dropin,
+    has_kernel_args, instance_info, ironic_node, network_data, user_data, valid_user,
 };
 
 /// How long a deploy may take (boot, image write, reboot).
@@ -73,6 +74,17 @@ pub enum OsError {
     #[error("node `{node}`: SSH key")]
     #[diagnostic(code(kiti::os::key))]
     Key { node: String, reason: String },
+    #[error("node `{node}`: cannot set the kernel arguments: {reason}")]
+    #[diagnostic(
+        code(kiti::os::kernel_args),
+        help(
+            "use an image with GRUB (grubby or update-grub), or bake the arguments into the image"
+        )
+    )]
+    KernelArgs { node: String, reason: String },
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Nodes(#[from] kiti_nodes::NodesError),
     #[error(transparent)]
     #[diagnostic(transparent)]
     Ironic(#[from] kiti_ironic::IronicError),
@@ -281,14 +293,14 @@ pub async fn provision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport,
         });
     }
 
-    let ironic = ironic_for(loaded, pxe, &ws);
+    let ironic = ironic_for(loaded, pxe, &ws)?;
     let access = kiti_day0::registry_access(loaded)?;
     let endpoint = ironic.up(&access).await?;
     let client = IronicClient::new(&endpoint)?;
 
     // The image: verified into the cache, served raw over TLS.
     let digest: Digest = pxe.image.checksum.parse()?;
-    let downloader = Downloader::new(DownloaderOptions::default())?;
+    let downloader = Downloader::new(access.downloader_options())?;
     let cached = Cache::new(ws.cache_dir())
         .get_or_fetch(&downloader, &pxe.image.url, &digest)
         .await?;
@@ -315,16 +327,41 @@ pub async fn provision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport,
     })
 }
 
-fn ironic_for(loaded: &LoadedKit, pxe: &Pxe, ws: &Workspace) -> Ironic {
-    Ironic::new(ws, &pxe.network).with_macs(
-        loaded
-            .kit
-            .spec
-            .nodes
-            .iter()
-            .filter(|n| n.bmc.is_some())
-            .filter_map(|n| n.mac.clone()),
-    )
+fn ironic_for(loaded: &LoadedKit, pxe: &Pxe, ws: &Workspace) -> Result<Ironic, OsError> {
+    let mut cas = Vec::new();
+    for n in &loaded.kit.spec.nodes {
+        if let Some(f) = n.bmc.as_ref().and_then(|b| b.ca_file.as_ref()) {
+            let p = loaded.base_dir.join(f);
+            cas.push((n.name.clone(), std::fs::read(&p).map_err(io(&p))?));
+        }
+    }
+    Ok(Ironic::new(ws, &pxe.network)
+        .with_macs(
+            loaded
+                .kit
+                .spec
+                .nodes
+                .iter()
+                .filter(|n| n.bmc.is_some())
+                .filter_map(|n| n.mac.clone()),
+        )
+        .with_bmc_cas(cas))
+}
+
+/// Proxy URLs for cloud-init's package manager, from `spec.host.proxy`.
+/// A proxy with a login is not written into the config drive (Ironic
+/// keeps it): packages then need a repository reachable without it.
+fn package_proxy(loaded: &LoadedKit) -> Option<(Option<String>, Option<String>)> {
+    // Proxy call site (kit model; the login stays out of the config drive).
+    let p = loaded.kit.spec.host.proxy.as_ref()?;
+    if p.username.is_some() {
+        tracing::warn!("spec.host.proxy has a login: not passed to cloud-init packages");
+        return None;
+    }
+    Some((
+        p.http.as_ref().map(ToString::to_string),
+        p.https.as_ref().map(ToString::to_string),
+    ))
 }
 
 struct Image {
@@ -360,12 +397,19 @@ async fn provision_node(
     let node = enrolled(loaded, c, n).await?;
     if node.provision_state != "active" {
         to_available(c, &n.name).await?;
-        c.patch_node(&n.name, &instance_info(&image.url, &image.sha256))
+        c.patch_node(&n.name, &instance_info(&image.url, &image.sha256, pxe))
             .await?;
+        let proxy = package_proxy(loaded);
+        let custom = Customisation {
+            ntp: &loaded.kit.spec.host.ntp,
+            packages: &pxe.packages,
+            extra: &pxe.user_data,
+            proxy: proxy.as_ref().map(|(h, s)| (h.as_deref(), s.as_deref())),
+        };
         let drive = config_drive(
             &node.uuid,
             n,
-            &user_data(&n.name, &ssh.user, &authorized, &host_key),
+            &custom_user_data(&n.name, &ssh.user, &authorized, &host_key, &custom),
             &network_data(n, mac, &pxe.network, &loaded.kit.spec.host.dns),
         );
         tracing::info!(node = %n.name, "deploying");
@@ -377,7 +421,8 @@ async fn provision_node(
         .await?;
         c.wait_provision(&n.name, "active", DEPLOY_TIMEOUT).await?;
     }
-    ssh_ready(loaded, n, SSH_TIMEOUT).await?;
+    let remote = ssh_ready(loaded, n, SSH_TIMEOUT).await?;
+    kernel_args(loaded, &remote, n, &pxe.kernel_args).await?;
     let doc = serde_json::json!({ "image": image.source, "ironicUuid": node.uuid });
     let m = marker(ws, &n.name);
     write_atomic(&m, doc.to_string().as_bytes(), MODE_SECRET).map_err(io(&m))?;
@@ -398,7 +443,10 @@ async fn enrolled(
     }
     let bmc = n.bmc.as_ref().expect("selected");
     let password = bmc.password.resolve(&loaded.base_dir)?;
-    let cfg = kiti_ironic::driver_config(bmc, &password)?;
+    let mut cfg = kiti_ironic::driver_config(bmc, &password)?;
+    if bmc.ca_file.is_some() {
+        cfg.set_ca_file(&Ironic::bmc_ca_path(&n.name));
+    }
     tracing::info!(node = %n.name, driver = cfg.driver, "enrolling");
     let node = c.create_node(&ironic_node(n, &cfg, cpu_arch())).await?;
     c.create_port(&node.uuid, n.mac.as_deref().expect("selected"))
@@ -433,8 +481,13 @@ async fn to_available(c: &IronicClient, id: &str) -> Result<(), OsError> {
 
 /// Connect with the pinned host key until it works, then let cloud-init
 /// finish.
-async fn ssh_ready(loaded: &LoadedKit, n: &Node, timeout: Duration) -> Result<(), OsError> {
-    let cfg = kiti_nodes::ssh_config(n, &loaded.base_dir, UnknownHosts::Reject)?;
+async fn ssh_ready(loaded: &LoadedKit, n: &Node, timeout: Duration) -> Result<Remote, OsError> {
+    let cfg = kiti_nodes::ssh_config(
+        n,
+        &loaded.kit.spec.nodes,
+        &loaded.base_dir,
+        UnknownHosts::Reject,
+    )?;
     let start = Instant::now();
     let transport = loop {
         match kiti_ssh::SshTransport::connect(cfg.clone()).await {
@@ -459,6 +512,60 @@ async fn ssh_ready(loaded: &LoadedKit, n: &Node, timeout: Duration) -> Result<()
     if !ok {
         tracing::warn!(node = %n.name, "cloud-init reported errors");
     }
+    Ok(remote)
+}
+
+/// Add `args` to the installed OS's kernel command line (`grubby` on the
+/// RHEL family, a `/etc/default/grub.d` drop-in and `update-grub` on the
+/// Debian family), reboot once and check `/proc/cmdline`.
+async fn kernel_args(
+    loaded: &LoadedKit,
+    r: &Remote,
+    n: &Node,
+    args: &[String],
+) -> Result<(), OsError> {
+    let cmdline = |r: &Remote| {
+        let r = r.clone();
+        async move {
+            let out = r.read("/proc/cmdline").await?.unwrap_or_default();
+            Ok::<_, OsError>(String::from_utf8_lossy(&out).into_owned())
+        }
+    };
+    if args.is_empty() || has_kernel_args(&cmdline(r).await?, args) {
+        return Ok(());
+    }
+    let has = |tool: &'static str| r.probe(["sh", "-c", "command -v \"$1\"", "sh", tool]);
+    if has("grubby").await? {
+        let joined = args.join(" ");
+        r.run(["grubby", "--update-kernel=ALL", &format!("--args={joined}")])
+            .await?;
+    } else if has("update-grub").await? {
+        r.write(
+            "/etc/default/grub.d/90-kiti.cfg",
+            grub_dropin(args).as_bytes(),
+            0o644,
+        )
+        .await?;
+        r.run(["update-grub"]).await?;
+    } else {
+        return Err(OsError::KernelArgs {
+            node: n.name.clone(),
+            reason: "neither grubby nor update-grub on the node".into(),
+        });
+    }
+    tracing::info!(node = %n.name, "rebooting for the kernel arguments");
+    // The connection drops with the reboot: the result does not matter.
+    let _ = r
+        .exec(kiti_exec::Cmd::new(["systemctl", "reboot"]).sudo(true))
+        .await;
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let r = ssh_ready(loaded, n, SSH_TIMEOUT).await?;
+    if !has_kernel_args(&cmdline(&r).await?, args) {
+        return Err(OsError::KernelArgs {
+            node: n.name.clone(),
+            reason: "the arguments are not in /proc/cmdline after the reboot".into(),
+        });
+    }
     Ok(())
 }
 
@@ -468,7 +575,7 @@ pub async fn deprovision(loaded: &LoadedKit, names: &[String]) -> Result<OsRepor
     let pxe = pxe(loaded)?;
     let nodes = select(loaded, names)?;
     let ws = Workspace::new(&loaded.base_dir);
-    let ironic = ironic_for(loaded, pxe, &ws);
+    let ironic = ironic_for(loaded, pxe, &ws)?;
     let access = kiti_day0::registry_access(loaded)?;
     let endpoint: IronicEndpoint = ironic.up(&access).await?;
     let c = IronicClient::new(&endpoint)?;

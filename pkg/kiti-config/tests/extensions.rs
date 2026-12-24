@@ -91,3 +91,68 @@ fn unknown_fields_are_rejected() {
     .unwrap();
     assert!(Loader::new().load(&p).is_err());
 }
+
+#[test]
+fn cpu_manager_reservations_and_options() {
+    // A CPU quantity in kubeReserved also satisfies the static policy.
+    assert!(codes("{cpuManager: {kubeReserved: {cpu: 500m, memory: 1Gi}}}").is_empty());
+    assert!(
+        codes("{cpuManager: {systemReserved: {memory: 1Gi}}}").contains(&"cpu-manager.reserved")
+    );
+    let c = codes("{cpuManager: {reservedCpus: '0', kubeReserved: {gpu: '1', memory: 'a=b'}}}");
+    assert_eq!(
+        c.iter()
+            .filter(|c| **c == "cpu-manager.reserved-resource")
+            .count(),
+        2,
+        "{c:?}"
+    );
+    assert!(
+        codes("{cpuManager: {reservedCpus: '0', policyOptions: {full-pcpus-only: 'true'}, topologyManagerPolicy: single-numa-node}}")
+            .is_empty()
+    );
+    let c = codes(
+        "{cpuManager: {policy: none, policyOptions: {full-pcpus-only: 'yes', bogus: 'true'}}}",
+    );
+    assert_eq!(
+        c.iter()
+            .filter(|c| **c == "cpu-manager.policy-options")
+            .count(),
+        3,
+        "{c:?}"
+    );
+    assert!(c.contains(&"cpu-manager.policy-option"), "{c:?}");
+}
+
+#[test]
+fn sriov_network_options() {
+    let net = |extra: &str| {
+        codes(&format!(
+            "{{sriov: {{policies: [{POLICY}], networks: [{{name: n, namespace: default, resourceName: intel_vf, {extra}}}]}}}}"
+        ))
+    };
+    assert!(net("vlan: 100, vlanQos: 2, spoofChk: true, trust: false, linkState: auto, capabilities: [mac, ips]").is_empty());
+    assert!(net("ipam: {type: host-local, subnet: 10.0.0.0/24, rangeStart: 10.0.0.10, rangeEnd: 10.0.0.20, routes: [{dst: 0.0.0.0/0, gw: 10.0.0.1}]}").is_empty());
+    assert!(
+        net("ipam: {type: whereabouts, range: 10.0.0.10-10.0.0.20/24, exclude: [10.0.0.16/30]}")
+            .is_empty()
+    );
+    assert!(net("ipam: {type: raw, config: {type: static}}").is_empty());
+    assert!(net("vlan: 5000").contains(&"sriov.vlan"));
+    assert!(net("vlanQos: 2").contains(&"sriov.vlan"));
+    let c = net(
+        "ipam: {type: host-local, subnet: 10.0.0.0, rangeStart: 10.0.0.20, rangeEnd: 10.0.0.10, routes: [{dst: x}]}",
+    );
+    assert_eq!(c.iter().filter(|c| **c == "sriov.ipam").count(), 2, "{c:?}");
+    assert!(c.contains(&"range.order"), "{c:?}");
+    assert!(net("ipam: {type: whereabouts, range: nope}").contains(&"sriov.ipam"));
+    assert!(net("ipam: {type: raw, config: {ranges: []}}").contains(&"sriov.ipam"));
+}
+
+#[test]
+fn rt_kernel_and_gpu_options_parse() {
+    assert!(
+        codes("{nodeFeatureDiscovery: {rtKernel: false}, gpu: {intel: {resourceManager: true}}}")
+            .is_empty()
+    );
+}

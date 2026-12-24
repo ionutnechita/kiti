@@ -27,6 +27,23 @@ pub struct Registry {
     /// CA bundle for an `external` registry with a private CA.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_file: Option<PathBuf>,
+    /// Logins for the registries images are mirrored from (private
+    /// registries, authenticated Docker Hub). They take precedence over the
+    /// user's container auth file (`REGISTRY_AUTH_FILE`,
+    /// `$DOCKER_CONFIG/config.json`, `~/.docker/config.json`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upstream: Vec<UpstreamLogin>,
+}
+
+/// A login for one source registry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpstreamLogin {
+    /// Registry name as in image references (`docker.io`, `quay.io`,
+    /// `registry.corp:5000`).
+    pub host: String,
+    pub username: String,
+    pub password: SecretRef,
 }
 
 impl Default for Registry {
@@ -38,6 +55,7 @@ impl Default for Registry {
             username: default_username(),
             password: None,
             ca_file: None,
+            upstream: Vec::new(),
         }
     }
 }

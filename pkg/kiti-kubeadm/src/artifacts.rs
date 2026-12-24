@@ -27,13 +27,17 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> KubeadmError + '_ {
     }
 }
 
-async fn fetch(ws: &Workspace, a: &Artifact) -> Result<(PathBuf, Digest), KubeadmError> {
+async fn fetch(
+    ws: &Workspace,
+    a: &Artifact,
+    download: &DownloaderOptions,
+) -> Result<(PathBuf, Digest), KubeadmError> {
     let digest: Digest = format!("sha256:{}", a.sha256).parse()?;
     let url = a
         .url
         .parse()
         .map_err(|e: url::ParseError| KubeadmError::Render(format!("{}: {e}", a.url)))?;
-    let downloader = Downloader::new(DownloaderOptions::default())?;
+    let downloader = Downloader::new(download.clone())?;
     let path = Cache::new(ws.cache_dir())
         .get_or_fetch(&downloader, &url, &digest)
         .await?;
@@ -46,10 +50,11 @@ pub(crate) async fn node_files(
     ws: &Workspace,
     release: &Release,
     arch: Arch,
+    download: &DownloaderOptions,
 ) -> Result<Vec<NodeFile>, KubeadmError> {
     let mut out = Vec::new();
     for a in release.artifacts(arch) {
-        let (path, digest) = fetch(ws, &a).await?;
+        let (path, digest) = fetch(ws, &a, download).await?;
         match a.install {
             Install::File(remote) => out.push(NodeFile {
                 local: path,
@@ -110,6 +115,7 @@ pub(crate) async fn fetch_text(
     ws: &Workspace,
     url: &str,
     sha256: &'static str,
+    download: &DownloaderOptions,
 ) -> Result<String, KubeadmError> {
     let a = Artifact {
         name: "manifest",
@@ -118,6 +124,6 @@ pub(crate) async fn fetch_text(
         install: Install::File(""),
         mode: 0o644,
     };
-    let (path, _) = fetch(ws, &a).await?;
+    let (path, _) = fetch(ws, &a, download).await?;
     tokio::fs::read_to_string(&path).await.map_err(io(&path))
 }

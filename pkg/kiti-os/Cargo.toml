@@ -16,6 +16,7 @@ kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
 kiti-ironic.workspace = true
+kiti-exec.workspace = true
 kiti-nodes.workspace = true
 kiti-ssh.workspace = true
 miette.workspace = true

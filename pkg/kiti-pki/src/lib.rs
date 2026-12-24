@@ -43,7 +43,8 @@ pub use options::{
     DEFAULT_RENEW_BEFORE, KeyAlgorithm, LeafOptions, Usage,
 };
 pub use store::{
-    CA_CERT, CA_DIR, CA_KEY, Ca, IssueReason, Leaf, LeafStatus, Pki, TLS_CERT, TLS_KEY,
+    CA_CERT, CA_DIR, CA_KEY, Ca, IssueReason, Leaf, LeafStatus, PREVIOUS_CA, Pki, StoredCert,
+    TLS_CERT, TLS_KEY,
 };
 pub use tls::{client_config, server_config};
 

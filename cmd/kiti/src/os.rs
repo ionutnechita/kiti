@@ -9,11 +9,11 @@ pub(crate) async fn run(cmd: &OsCommand, output: Output) -> miette::Result<ExitC
     let report = match cmd {
         OsCommand::Provision(a) => {
             let loaded = crate::day0::load_valid(&a.kit)?;
-            kiti_os::provision(&loaded, &a.nodes).await?
+            Box::pin(kiti_os::provision(&loaded, &a.nodes)).await?
         }
         OsCommand::Deprovision(a) => {
             let loaded = crate::day0::load_valid(&a.kit)?;
-            kiti_os::deprovision(&loaded, &a.nodes).await?
+            Box::pin(kiti_os::deprovision(&loaded, &a.nodes)).await?
         }
     };
     match output {

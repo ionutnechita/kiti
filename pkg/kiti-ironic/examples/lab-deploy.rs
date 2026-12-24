@@ -44,6 +44,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             username: String::new(),
             password: String::new().into(),
         },
+        backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+        upstream: kiti_day0::Upstream::default(),
     };
     let endpoint = ironic.up(&access).await?;
     println!("endpoint {endpoint:?}");
@@ -56,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         username: "admin".into(),
         password: SecretRef::File(pw_file.into()),
         insecure: false,
+        ca_file: None,
     };
     let cfg = kiti_ironic::driver_config(&bmc, &bmc.password.resolve(std::path::Path::new("/"))?)?;
     let c = IronicClient::new(&endpoint)?;

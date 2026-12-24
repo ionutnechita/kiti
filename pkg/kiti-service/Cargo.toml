@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+base64.workspace = true
 kiti-api.workspace = true
 kiti-artifact.workspace = true
 kiti-config.workspace = true
@@ -17,19 +18,27 @@ kiti-day0.workspace = true
 kiti-extensions.workspace = true
 kiti-helm.workspace = true
 kiti-kube.workspace = true
+kiti-executor.workspace = true
+kiti-nodes.workspace = true
 kiti-oci.workspace = true
+kiti-pki.workspace = true
+kiti-template.workspace = true
 miette.workspace = true
+reqwest.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 serde_path_to_error.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

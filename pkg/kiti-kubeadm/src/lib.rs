@@ -29,6 +29,7 @@ use kiti_nodes::{
 };
 use kube::Api;
 use kube::api::{DeleteParams, Patch, PatchParams};
+use secrecy::SecretString;
 
 use crate::release::Release;
 
@@ -196,6 +197,10 @@ pub struct Kubeadm {
     pub ws: Workspace,
     pub name: String,
     pub spec: KubeadmCluster,
+    /// `spec.host.ntp`, configured on every node before the kubelet.
+    pub ntp: Vec<String>,
+    /// The kit's proxy as a systemd drop-in for containerd and the kubelet.
+    pub proxy: Option<SecretString>,
 }
 
 impl Kubeadm {
@@ -209,6 +214,8 @@ impl Kubeadm {
             ws: Workspace::new(&loaded.base_dir),
             name: loaded.kit.metadata.name.clone(),
             spec: render::with_extensions(spec, &loaded.kit.spec.extensions),
+            ntp: loaded.kit.spec.host.ntp.clone(),
+            proxy: node_proxy(loaded)?,
         })
     }
 
@@ -227,6 +234,34 @@ impl Kubeadm {
             kubeconfig: (outcome != ClusterOutcome::Removed && kc.exists()).then_some(kc),
             nodes,
         }
+    }
+
+    /// Download only: mirror the release's (and the CNI's) images into the
+    /// Day-0 registry and cache the node files for every architecture, so
+    /// a later [`Kubeadm::build`] needs no internet.
+    pub async fn fetch(
+        &self,
+        access: &RegistryAccess,
+    ) -> Result<Vec<kiti_day0::MirroredImage>, KubeadmError> {
+        let release = release::release(self.spec.version.as_deref())?;
+        let download = access.downloader_options();
+        let mut images = release.images();
+        if self.spec.cni == KubeadmCni::Flannel {
+            let text = artifacts::fetch_text(
+                &self.ws,
+                &cni::flannel_url(),
+                cni::FLANNEL_MANIFEST_SHA,
+                &download,
+            )
+            .await?;
+            let objs = cni::flannel_objects(&text, &self.spec.network.pod_cidr)?;
+            images.extend(cni::images(&objs));
+        }
+        let mirrored = mirror_images(&oci_client(access)?, access, &images).await?;
+        for arch in [kiti_nodes::Arch::Amd64, kiti_nodes::Arch::Arm64] {
+            artifacts::node_files(&self.ws, release, arch, &download).await?;
+        }
+        Ok(mirrored)
     }
 
     /// Bring the cluster to the kit: create it on the first control-plane
@@ -278,9 +313,13 @@ impl Kubeadm {
         let mut images = release.images();
         let flannel = match self.spec.cni {
             KubeadmCni::Flannel => {
-                let text =
-                    artifacts::fetch_text(&self.ws, &cni::flannel_url(), cni::FLANNEL_MANIFEST_SHA)
-                        .await?;
+                let text = artifacts::fetch_text(
+                    &self.ws,
+                    &cni::flannel_url(),
+                    cni::FLANNEL_MANIFEST_SHA,
+                    &access.downloader_options(),
+                )
+                .await?;
                 let objs = cni::flannel_objects(&text, &self.spec.network.pod_cidr)?;
                 images.extend(cni::images(&objs));
                 Some(objs)
@@ -297,10 +336,23 @@ impl Kubeadm {
         for t in &targets {
             let arch = t.remote.arch().await?;
             if !files.contains_key(arch.as_str()) {
-                let f = artifacts::node_files(&self.ws, release, arch).await?;
+                let f =
+                    artifacts::node_files(&self.ws, release, arch, &access.downloader_options())
+                        .await?;
                 files.insert(arch.as_str(), f);
             }
-            let restarted = prepare(t, release, access, &files[arch.as_str()]).await?;
+            kiti_nodes::system::configure_ntp(&t.remote, &self.ntp).await?;
+            if self.spec.disable_swap {
+                kiti_nodes::system::disable_swap(&t.remote).await?;
+            }
+            let restarted = prepare(
+                t,
+                release,
+                access,
+                &files[arch.as_str()],
+                self.proxy.as_ref(),
+            )
+            .await?;
             actions.insert(
                 t.node.name.clone(),
                 if restarted {
@@ -581,6 +633,7 @@ async fn prepare(
     release: &Release,
     access: &RegistryAccess,
     files: &[NodeFile],
+    proxy: Option<&SecretString>,
 ) -> Result<bool, KubeadmError> {
     let r = &n.remote;
     let joined = r.exists(KUBELET_CONF).await?;
@@ -626,6 +679,10 @@ async fn prepare(
     if units_changed {
         r.systemctl(&["daemon-reload"]).await?;
     }
+    if kiti_nodes::system::configure_proxy(r, proxy, &["containerd", "kubelet"]).await? {
+        containerd_changed = true;
+        kubelet_changed = true;
+    }
     kernel(n).await?;
 
     let mut restarted = false;
@@ -646,6 +703,19 @@ async fn prepare(
         restarted = true;
     }
     Ok(restarted)
+}
+
+/// `spec.host.proxy` rendered for the nodes (no-proxy list with the Day-0
+/// host and registry once `kiti init` ran).
+fn node_proxy(loaded: &LoadedKit) -> Result<Option<SecretString>, KubeadmError> {
+    let ws = Workspace::new(&loaded.base_dir);
+    let state = kiti_day0::Day0State::load(&ws.run_dir())?;
+    let proxy = kiti_day0::resolve_proxy(
+        loaded,
+        state.as_ref().map(|s| s.host_address),
+        state.as_ref().map(|s| s.registry.as_str()),
+    )?;
+    Ok(proxy.map(|p| kiti_day0::node_proxy_files(&p).systemd_dropin))
 }
 
 /// Kernel modules and sysctls, persisted and applied unless already in

@@ -103,6 +103,8 @@ mod tests {
                 username: "admin".into(),
                 password: "pw".to_owned().into(),
             },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: crate::Upstream::default(),
         };
         let files = containerd_hosts(&access);
         let own = String::from_utf8(files["10.0.0.1:9000/hosts.toml"].clone()).unwrap();

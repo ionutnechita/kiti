@@ -32,6 +32,68 @@ Values merge like Helm's: maps merge deeply, everything else is replaced,
 `null` removes a key. Removing a service from the selection uninstalls it on
 the next `kiti service deploy`.
 
+`valuesFiles: [file.yaml, …]` (relative to the kit) are merged in order, over
+the catalog defaults and under `values`. Secrets go into values as
+placeholders, for example
+`adminPassword: {kitiSecret: {env: GRAFANA_PASSWORD}}` (or `file:`; `value:`
+is flagged), and a placeholder must be the only key of its map. Placeholders
+are resolved only by `kiti service deploy`. `service build` renders the string
+`kiti-secret-placeholder` instead, so nothing it caches holds a secret.
+
+A selection can ask for certificates in its namespace (see
+[Service certificates](#service-certificates)):
+
+```yaml
+    selected:
+      - name: portainer
+        tls:
+          - secretName: portainer-tls
+            dnsNames: [portainer.edge.example]
+            ipAddresses: [10.0.0.10]
+            duration: 90d          # default 90d, at least 1h
+            # usages: [digital signature, server auth]   (default)
+            # issuer: my-issuer    (ClusterIssuer; default kiti-ca)
+```
+
+`kiti kit validate` checks every selection against the catalogs: unknown
+service or version, a service not offered on the cluster's provider, a
+dependency cycle, `tls:` without cert-manager, or a disabled service an
+extension needs.
+
+## Built-in catalog
+
+| Service | Version | Notes |
+|---|---|---|
+| cert-manager | v1.22.0 | certificates; kiti adds the `kiti-ca` ClusterIssuer |
+| ingress-nginx | 4.15.1 | default IngressClass, TLS 1.3 only (see below) |
+| metrics-server | 3.14.0 | resource metrics |
+| local-path-provisioner | 0.0.39 | default StorageClass `local-path` (in the common layer; off on KIND, which has its own) |
+| kube-prometheus-stack | 96.9.5 | Prometheus, Alertmanager, Grafana in `monitoring`; needs cert-manager |
+| rook-ceph, rook-ceph-cluster | 1.21.5 | Ceph storage (rke2, kubeadm, capi) |
+| node-feature-discovery | 0.20.1 | node labels (extensions) |
+| sriov-network-operator, multus | 1.7.0, 4.3.215 | SR-IOV (extensions) |
+| intel-device-plugins-operator | 0.37.3 | Intel GPU (extensions) |
+| portainer | 245.6.0 | Portainer CE, ClusterIP |
+| kubevirt-operator, kubevirt | 1.10.0 | virtual machines |
+| akri | 0.14.0 | leaf device discovery |
+
+ingress-nginx is the default IngressClass and accepts only TLS 1.3. On KIND
+it binds hostPorts on the node labelled `ingress-ready=true` (the first
+control plane, which kiti labels); map ports with `spec.cluster.portMappings`.
+On RKE2, kubeadm and Cluster API it runs as a DaemonSet with hostPorts 80/443,
+and on RKE2 and Cluster API kiti disables RKE2's own `rke2-ingress-nginx`.
+
+Rook-Ceph on a single node needs, in the `rook-ceph-cluster` selection values:
+
+```yaml
+cephClusterSpec:
+  mon: {count: 1, allowMultiplePerNode: true}
+  mgr: {count: 1, allowMultiplePerNode: true}
+cephBlockPools: [{name: ceph-blockpool, spec: {replicated: {size: 1, requireSafeReplicaSize: false}}, storageClass: {enabled: true, name: ceph-block, isDefault: false}}]
+cephFileSystems: []
+cephObjectStores: []
+```
+
 ## Catalogs
 
 Schema: [`data/schemas/catalog.v1alpha1.schema.json`](https://github.com/ionutnechita/kiti/blob/main/data/schemas/catalog.v1alpha1.schema.json).
@@ -60,6 +122,35 @@ spec:
 Every remote source is pinned by digest: a catalog either reproduces the
 same bytes or fails.
 
+Further entry fields:
+
+- `providerValues`: a map from cluster provider (`kind`, `rke2`, `kubeadm`,
+  `capi`) to values merged over `values` on that provider. The kit's values
+  still win.
+- `providers`: the providers the entry supports. Selecting it on another
+  provider is a `service.provider` error. Empty means all.
+- `patches`: changes to rendered objects, `{kind, name, namespace?, patch}`.
+  Maps merge deeply, and lists of maps that all have `name` merge by name
+  (containers, env). A patch that matches nothing is an error. It is used, for
+  example, to pin images that an operator reads from its environment.
+- `images`: images the service starts at run time that do not appear in the
+  rendered objects (operator-managed pods). `service build` mirrors them too.
+
+`kiti catalog pin REPO_URL CHART VERSION` downloads a chart from a classic
+Helm repository, checks it against `index.yaml` and prints a catalog entry
+with `url` and `digest`. Review the chart before you commit the pin.
+
+`executor: {build, deploy, remove}` names [executor specs](executor.md)
+(relative to the catalog) to run for a service:
+
+- `build` runs before its images are mirrored;
+- `deploy` runs once its objects are ready;
+- `remove` runs before its objects are deleted, also when the service is pruned.
+
+An entry may have only `executor`. Templates see the kit context plus
+`vars.service`, `vars.namespace`, `vars.version` and `vars.values`. Secrets in
+`vars.values` are resolved at deploy: pass them through `env:`.
+
 ## Build: offline readiness
 
 `kiti service build` renders each selected service (charts natively, see
@@ -84,10 +175,32 @@ For each service, dependencies first:
 3. wait until every workload is ready (rollouts, Jobs, CRDs);
 4. post-install (or post-upgrade) hooks.
 
+At deploy time Helm's `lookup` reads the live cluster, and
+`.Capabilities.APIVersions`/`KubeVersion` reflect it. At build time (offline)
+`lookup` returns an empty map and the default API versions apply, as with
+`helm template`, so charts should guard their lookups.
+
 Hook delete policies follow Helm (`before-hook-creation`, `hook-succeeded`).
 `--dry-run` validates the objects against the API server (server-side dry
 run) and skips hooks. System namespaces (`kube-system`, `default`, …) are
 never deleted.
+
+## Service certificates
+
+When cert-manager is deployed, `kiti service deploy` also installs a
+`ClusterIssuer` named `kiti-ca`. It signs with an intermediate CA ("kiti
+cluster issuer") that kiti issues from the workspace CA, so the root key never
+leaves the Day-0 host. The intermediate is stored in
+`.kiti/pki/cluster-issuer/`, is valid for two years, and is reissued by
+`service deploy` during its last 30 days. The chain in every issued Secret ends
+at the workspace CA, so clients trust the same `ca.crt` as for the registry. A
+CA created by an older kiti cannot sign intermediates
+(`kiti::pki::ca_path_len`): rotate it with `kiti pki rotate --ca`.
+
+Certificates requested with `tls:` are Ready before the service is applied, and
+selecting `tls:` pulls in cert-manager. The Certificates belong to the
+service's apply set and are pruned with it. The Secrets cert-manager wrote
+stay until you delete them.
 
 ## Extensions
 
@@ -137,14 +250,38 @@ networks' target namespaces must exist.
 **Intel GPU.** The Intel device plugins operator (webhooks certified by
 cert-manager) runs the GPU plugin on nodes that kiti's `NodeFeatureRule`
 labels `intel.feature.node.kubernetes.io/gpu=true` (Intel display-class GPU
-with `i915` or `xe`), or on `nodeSelector`.
+with `i915` or `xe`), or on `nodeSelector`. With the GPU extension on, NFD
+also accepts labels in `gpu.intel.com`; `gpu.intel.resourceManager: true`
+turns on the plugin's resource manager (for the GPU scheduler extension).
+
+**SR-IOV networks** also take `ipam`:
+
+- `{type: host-local, subnet, rangeStart, rangeEnd, gateway, routes}`;
+- `{type: whereabouts, range, exclude, gateway, routes}`;
+- `{type: raw, config: {...}}`, the CNI ipam object, which must contain
+  `type`.
+
+They also take `vlan` (0–4094), `vlanQos` (0–7, needs `vlan`), `spoofChk`,
+`trust`, `linkState` (`auto`, `enable`, `disable`) and `capabilities` (`mac`,
+`ips`).
+
+**Real-time kernels.** `nodeFeatureDiscovery.rtKernel` (default true) labels
+nodes running a PREEMPT_RT kernel `kiti.dev/rt-kernel=true`, through a
+`NodeFeatureRule` applied after NFD.
 
 **CPU manager.** `cpuManager` reaches every kubelet:
 `cpuManagerPolicy`/`reservedSystemCPUs` in the `KubeletConfiguration` on
 kubeadm and KIND, and `kubelet-arg: [cpu-manager-policy=…, reserved-cpus=…]`
 on RKE2 and Cluster API (after the kit's own). The `static` policy needs
-`reservedCpus`. Changing the policy of an existing node requires removing
-`/var/lib/kubelet/cpu_manager_state`.
+`reservedCpus` or a `cpu` entry in `kubeReserved`/`systemReserved`.
+`kubeReserved` and `systemReserved` map a resource to a quantity
+(`cpu: 500m`, `memory: 1Gi`). `policyOptions` takes static-policy options with
+the value `"true"` or `"false"` (e.g. `full-pcpus-only`), and
+`topologyManagerPolicy` is one of `none`, `best-effort`, `restricted` or
+`single-numa-node`. Changing the policy of an existing node requires removing
+`/var/lib/kubelet/cpu_manager_state`. KIND also takes a `kubelet` map in
+`spec.cluster` (`KubeletConfiguration` fields, e.g. `maxPods: 80`), merged
+last.
 
 ## Helm charts without `helm`
 

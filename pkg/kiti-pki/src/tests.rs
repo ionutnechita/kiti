@@ -430,3 +430,88 @@ fn ed25519_and_p384_handshake() {
         connect(s, c, "server.local").unwrap();
     }
 }
+
+#[test]
+fn intermediate_is_issued_reused_and_chains_to_the_ca() {
+    let (_d, pki, ca) = ca_and_pki();
+    let opts = CaOptions {
+        common_name: "kiti cluster issuer".into(),
+        validity: Duration::from_hours(2 * 365 * 24),
+        ..CaOptions::default()
+    };
+    let int = pki.ensure_intermediate(&ca, "issuer", &opts).unwrap();
+    assert_eq!(issued(&int), &IssueReason::Missing);
+    let info = int.info().unwrap();
+    assert!(info.is_ca);
+    assert_eq!(info.issuer, "CN=kiti root CA");
+    let again = pki.ensure_intermediate(&ca, "issuer", &opts).unwrap();
+    assert_eq!(again.status(), &LeafStatus::Reused);
+    assert_eq!(again.cert_pem(), int.cert_pem());
+    let renamed = CaOptions {
+        common_name: "other".into(),
+        ..opts.clone()
+    };
+    let re = pki.ensure_intermediate(&ca, "issuer", &renamed).unwrap();
+    assert_eq!(issued(&re), &IssueReason::SubjectChanged);
+
+    // A server certificate signed by the intermediate verifies against the
+    // workspace CA when the server sends the intermediate along.
+    let int_key = rcgen::KeyPair::from_pem(re.key_pem()).unwrap();
+    let issuer = rcgen::Issuer::from_ca_cert_pem(re.cert_pem(), int_key).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec!["svc.local".to_owned()]).unwrap();
+    params.use_authority_key_identifier_extension = true;
+    let leaf = params.signed_by(&key, &issuer).unwrap();
+    let server = |chain: Vec<rustls_pki_types::CertificateDer<'static>>| {
+        rustls::ServerConfig::builder_with_provider(Arc::new(crate::tls::ring_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                chain,
+                rustls_pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+            )
+            .unwrap()
+    };
+    let chain = vec![leaf.der().clone(), re.cert_der().clone()];
+    connect(
+        server(chain),
+        client_config(&ca, None).unwrap(),
+        "svc.local",
+    )
+    .unwrap();
+    let alone = vec![leaf.der().clone()];
+    assert!(
+        connect(
+            server(alone),
+            client_config(&ca, None).unwrap(),
+            "svc.local"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn ca_without_intermediates_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pki = Pki::open(dir.path());
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::default();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "old root");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    let cert = params.self_signed(&key).unwrap();
+    std::fs::create_dir_all(pki.ca_dir()).unwrap();
+    std::fs::write(pki.ca_dir().join(CA_CERT), cert.pem()).unwrap();
+    std::fs::write(pki.ca_dir().join(CA_KEY), key.serialize_pem()).unwrap();
+    let ca = pki.load_ca().unwrap().unwrap();
+    let err = pki
+        .ensure_intermediate(&ca, "issuer", &CaOptions::default())
+        .unwrap_err();
+    assert!(matches!(err, PkiError::CaPathLen { .. }), "{err}");
+}

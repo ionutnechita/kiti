@@ -105,6 +105,17 @@ Only one run per workflow and workspace at a time (file lock).
 | `cluster.build` | `acceptNewHostKeys` (needs `-k`) | the `kiti cluster build` report |
 | `service.build` | — (needs `-k`) | per service: objects, mirrored images |
 | `service.deploy` | — (needs `-k`) | per service: apply counts, readiness; removed services |
+| `day0.deinit` | `purge`, `force` (needs `-k`) | the `kiti deinit` report |
+| `cluster.join` | `nodes`, `acceptNewHostKeys` (needs `-k`) | the cluster report |
+| `cluster.remove` | `nodes` (empty: the whole cluster) (needs `-k`) | the cluster report |
+| `os.provision` | `nodes` (default all) (needs `-k`) | the provisioning report |
+| `os.deprovision` | `nodes` (needs `-k`) | the deprovisioning report |
+| `service.remove` | `name` (needs `-k`) | the removal report |
+| `service.list` | — (needs `-k`) | the service list |
+
+Shipped workflows in `data/workflows/`: `day0`, `kind`, `rke2`, `kubeadm`,
+`pxe`, `metal3` and `tool-install`. The node workflows take
+`--var accept_new_host_keys=true` to trust the host keys of new nodes.
 
 Paths of existing files (`archive`, `spec`) resolve against the workflow's
 directory; places kiti creates (`dest`) resolve against the workspace.

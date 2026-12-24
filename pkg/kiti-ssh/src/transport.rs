@@ -2,6 +2,7 @@
 //! [`SshTransport`]: one multiplexed SSH connection per node.
 
 use std::fmt;
+use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -86,6 +87,21 @@ impl client::Handler for Client {
     }
 }
 
+/// A live connection to the target, and to the jump host it is tunnelled
+/// through (kept open as long as the target connection).
+struct Conn {
+    target: Handle<Client>,
+    _jump: Option<Handle<Client>>,
+}
+
+impl Deref for Conn {
+    type Target = Handle<Client>;
+
+    fn deref(&self) -> &Handle<Client> {
+        &self.target
+    }
+}
+
 /// SSH implementation of [`Transport`]. One TCP connection carries every
 /// command and transfer as separate channels; if the connection drops it
 /// is re-established once, on the next operation. Commands are never
@@ -93,7 +109,7 @@ impl client::Handler for Client {
 pub struct SshTransport {
     cfg: Arc<SshConfig>,
     client_cfg: Arc<client::Config>,
-    conn: Mutex<Arc<Handle<Client>>>,
+    conn: Mutex<Arc<Conn>>,
 }
 
 impl fmt::Debug for SshTransport {
@@ -159,16 +175,7 @@ impl SshTransport {
     /// Connect, verify the host key and authenticate.
     pub async fn connect(cfg: SshConfig) -> Result<Self, ExecError> {
         let cfg = Arc::new(cfg);
-        let mut cc = client::Config::default();
-        cc.preferred = preferred(&hostkey::expected_key_types(
-            &cfg.host_key_policy,
-            &cfg.host,
-            cfg.port,
-        ));
-        cc.keepalive_interval = cfg.keepalive;
-        cc.keepalive_max = KEEPALIVE_MAX;
-        cc.nodelay = true;
-        let client_cfg = Arc::new(cc);
+        let client_cfg = client_config(&cfg);
         let handle = Self::dial(&cfg, &client_cfg)
             .await
             .map_err(|e| e.into_exec(&cfg.name))?;
@@ -179,13 +186,15 @@ impl SshTransport {
         })
     }
 
+    /// Connect to the target, through its jump host when it has one; the
+    /// deadline covers both connections.
     async fn dial(
         cfg: &Arc<SshConfig>,
         client_cfg: &Arc<client::Config>,
-    ) -> Result<Handle<Client>, SshError> {
+    ) -> Result<Conn, SshError> {
         let addr = addr(cfg);
         let after = cfg.connect_timeout;
-        tokio::time::timeout(after, Self::dial_inner(cfg, client_cfg, &addr))
+        tokio::time::timeout(after, Self::dial_conn(cfg, client_cfg, &addr))
             .await
             .map_err(|_| SshError::ConnectTimeout {
                 addr: addr.clone(),
@@ -193,23 +202,75 @@ impl SshTransport {
             })?
     }
 
-    async fn dial_inner(
+    async fn dial_conn(
         cfg: &Arc<SshConfig>,
         client_cfg: &Arc<client::Config>,
         addr: &str,
-    ) -> Result<Handle<Client>, SshError> {
-        tracing::debug!(target_host = %cfg.name, %addr, user = %cfg.user, "ssh connect");
-        let tcp = tokio::net::TcpStream::connect((cfg.host.as_str(), cfg.port))
+    ) -> Result<Conn, SshError> {
+        let Some(jump) = &cfg.jump else {
+            let tcp = tokio::net::TcpStream::connect((cfg.host.as_str(), cfg.port))
+                .await
+                .map_err(|source| SshError::Connect {
+                    addr: addr.to_owned(),
+                    source,
+                })?;
+            let _ = tcp.set_nodelay(true);
+            tracing::debug!(target_host = %cfg.name, %addr, user = %cfg.user, "ssh connect");
+            return Ok(Conn {
+                target: Self::handshake(cfg, client_cfg, addr, tcp).await?,
+                _jump: None,
+            });
+        };
+        let jump_addr = self::addr(jump);
+        let wrap = |source| SshError::Jump {
+            jump: jump_addr.clone(),
+            source: Box::new(source),
+        };
+        if jump.jump.is_some() {
+            return Err(SshError::JumpChain { jump: jump_addr });
+        }
+        let jump_cfg = Arc::new(SshConfig {
+            jump: None,
+            ..(**jump).clone()
+        });
+        let bastion = Box::pin(Self::dial_conn(
+            &jump_cfg,
+            &client_config(&jump_cfg),
+            &jump_addr,
+        ))
+        .await
+        .map_err(wrap)?;
+        tracing::debug!(target_host = %cfg.name, %addr, jump = %jump_addr, "ssh tunnel");
+        let channel = bastion
+            .channel_open_direct_tcpip(cfg.host.as_str(), u32::from(cfg.port), "127.0.0.1", 0)
             .await
-            .map_err(|source| SshError::Connect {
-                addr: addr.to_owned(),
+            .map_err(|source| SshError::Tunnel {
+                jump: jump_addr.clone(),
+                target: addr.to_owned(),
                 source,
             })?;
-        let _ = tcp.set_nodelay(true);
+        let target = Self::handshake(cfg, client_cfg, addr, channel.into_stream()).await?;
+        Ok(Conn {
+            target,
+            _jump: Some(bastion.target),
+        })
+    }
+
+    /// SSH handshake, host-key verification and authentication over
+    /// `stream`.
+    async fn handshake<S>(
+        cfg: &Arc<SshConfig>,
+        client_cfg: &Arc<client::Config>,
+        addr: &str,
+        stream: S,
+    ) -> Result<Handle<Client>, SshError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let client = Client {
             cfg: Arc::clone(cfg),
         };
-        let mut handle = client::connect_stream(Arc::clone(client_cfg), tcp, client)
+        let mut handle = client::connect_stream(Arc::clone(client_cfg), stream, client)
             .await
             .map_err(|e| match e {
                 HandlerError::HostKey(e) => e,
@@ -223,7 +284,7 @@ impl SshTransport {
     }
 
     /// The live connection, re-established if it has dropped.
-    async fn handle(&self) -> Result<Arc<Handle<Client>>, SshError> {
+    async fn handle(&self) -> Result<Arc<Conn>, SshError> {
         let mut conn = self.conn.lock().await;
         if conn.is_closed() {
             tracing::info!(target_host = %self.cfg.name, "ssh reconnect");
@@ -264,6 +325,20 @@ impl SshTransport {
     fn err(&self, e: SshError) -> ExecError {
         e.into_exec(&self.cfg.name)
     }
+}
+
+/// russh client settings for `cfg`.
+fn client_config(cfg: &SshConfig) -> Arc<client::Config> {
+    let mut cc = client::Config::default();
+    cc.preferred = preferred(&hostkey::expected_key_types(
+        &cfg.host_key_policy,
+        &cfg.host,
+        cfg.port,
+    ));
+    cc.keepalive_interval = cfg.keepalive;
+    cc.keepalive_max = KEEPALIVE_MAX;
+    cc.nodelay = true;
+    Arc::new(cc)
 }
 
 fn session_err(context: &str, source: russh::Error) -> SshError {

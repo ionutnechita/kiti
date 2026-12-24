@@ -178,7 +178,14 @@ impl TypedPlugin for Download {
             .digest
             .parse()
             .map_err(|e: ArtifactError| PluginError::invalid_input(format!("digest: {e}")))?;
-        let downloader = Downloader::new(DownloaderOptions::default()).map_err(artifact_error)?;
+        // The kit's `spec.host.proxy` applies; without a kit, the
+        // environment's proxy.
+        let opts = match &ctx.kit {
+            Some(k) => kiti_day0::download_options(&k.kit, &k.base_dir)
+                .map_err(|e| PluginError::fatal("download options").with_source(e))?,
+            None => DownloaderOptions::default(),
+        };
+        let downloader = Downloader::new(opts).map_err(artifact_error)?;
         let cache = Cache::new(ctx.workspace.cache_dir());
         let path = cache
             .get_or_fetch(&downloader, &i.url, &digest)

@@ -18,6 +18,7 @@ use url::Url;
 
 use crate::digest::{Hasher, hash_file};
 use crate::{ArtifactError, Digest, Result};
+use crate::{ProxyConfig, configure_proxy};
 
 /// Progress callback: `(bytes downloaded so far, total if known)`.
 ///
@@ -46,6 +47,9 @@ pub struct DownloaderOptions {
     pub extra_ca_pem: Option<Vec<u8>>,
     /// Optional progress callback.
     pub progress: Option<ProgressFn>,
+    pub proxy: ProxyConfig,
+    /// Hosts (`host[:port]`), domains and CIDRs always reached directly.
+    pub no_proxy: Vec<String>,
 }
 
 impl Default for DownloaderOptions {
@@ -60,6 +64,8 @@ impl Default for DownloaderOptions {
             max_size: None,
             extra_ca_pem: None,
             progress: None,
+            proxy: ProxyConfig::Env,
+            no_proxy: Vec::new(),
         }
     }
 }
@@ -76,6 +82,8 @@ impl fmt::Debug for DownloaderOptions {
             .field("max_size", &self.max_size)
             .field("extra_ca_pem", &self.extra_ca_pem.as_ref().map(Vec::len))
             .field("progress", &self.progress.is_some())
+            .field("proxy", &self.proxy)
+            .field("no_proxy", &self.no_proxy)
             .finish()
     }
 }
@@ -122,8 +130,8 @@ impl From<ArtifactError> for Failure {
 }
 
 impl Downloader {
-    /// Build a downloader. Proxies are taken from the standard environment
-    /// variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, …).
+    /// Build a downloader. Proxies follow [`DownloaderOptions::proxy`]
+    /// (by default the standard `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, …).
     pub fn new(opts: DownloaderOptions) -> Result<Self> {
         kiti_core::tls::ensure_crypto_provider();
         let mut builder = reqwest::Client::builder()
@@ -143,6 +151,10 @@ impl Downloader {
             }
             builder = builder.tls_certs_merge(certs);
         }
+        builder = configure_proxy(builder, &opts.proxy, &opts.no_proxy, |k| {
+            std::env::var(k).ok()
+        })
+        .map_err(|reason| ArtifactError::Proxy { reason })?;
         let client = builder
             .build()
             .map_err(|e| ArtifactError::Client(e.without_url()))?;

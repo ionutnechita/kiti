@@ -477,3 +477,72 @@ async fn manifest_push_and_registry_errors() {
         .unwrap_err();
     assert!(err.to_string().contains("MANIFEST_INVALID: nope"), "{err}");
 }
+
+#[tokio::test]
+async fn auth_file_login_reaches_a_registry_requiring_auth() {
+    let server = MockServer::start().await;
+    // `u:pw`
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/tags/list"))
+        .and(header("authorization", "Basic dTpwdw=="))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"a/b","tags":["1"]}"#))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="r""#),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    let file = format!(
+        r#"{{"auths": {{"http://{}": {{"auth": "dTpwdw=="}}}}}}"#,
+        host(&server)
+    );
+    let mut o = opts(&server);
+    o.credentials =
+        kiti_oci::parse_auth_file(file.as_bytes(), std::path::Path::new("auth.json")).unwrap();
+    let tags = Client::new(o)
+        .unwrap()
+        .list_tags(&repo(&server))
+        .await
+        .unwrap();
+    assert_eq!(tags, ["1"]);
+    // Anonymous: refused.
+    let err = Client::new(opts(&server))
+        .unwrap()
+        .list_tags(&repo(&server))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OciError::Unauthorized { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn explicit_proxy_with_login_is_used() {
+    // The mock plays the proxy: plain-HTTP requests to another host arrive
+    // with an absolute URI and the proxy login.
+    let proxy = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/a/b/tags/list"))
+        // `bob:s3cret`
+        .and(header("proxy-authorization", "Basic Ym9iOnMzY3JldA=="))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"a/b","tags":["p"]}"#))
+        .mount(&proxy)
+        .await;
+    let o = ClientOptions {
+        plain_http: vec!["registry.invalid:5000".into()],
+        proxy: ProxyConfig::Explicit(kiti_oci::ExplicitProxy {
+            http: Some(proxy.uri().parse().unwrap()),
+            username: Some("bob".into()),
+            password: Some(SecretString::from("s3cret".to_owned())),
+            ..kiti_oci::ExplicitProxy::default()
+        }),
+        max_attempts: 1,
+        ..ClientOptions::default()
+    };
+    let client = Client::new(o).unwrap();
+    assert!(!format!("{client:?}").contains("s3cret"));
+    let r = Reference::new("registry.invalid:5000", "a/b").unwrap();
+    assert_eq!(client.list_tags(&r).await.unwrap(), ["p"]);
+}

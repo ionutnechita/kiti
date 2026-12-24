@@ -24,6 +24,7 @@ kiti-executor.workspace = true
 kiti-cluster.workspace = true
 kiti-nodes.workspace = true
 kiti-os.workspace = true
+kiti-pki.workspace = true
 kiti-kube.workspace = true
 kiti-plugin.workspace = true
 kiti-plugins.workspace = true
@@ -31,6 +32,7 @@ kiti-service.workspace = true
 kiti-workflow.workspace = true
 kiti-template.workspace = true
 miette = { workspace = true, features = ["fancy"] }
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true

@@ -22,12 +22,14 @@ mod digest;
 mod download;
 mod error;
 mod extract;
+mod proxy;
 
 pub use cache::Cache;
 pub use digest::{Algorithm, Digest, Hasher};
 pub use download::{Downloader, DownloaderOptions, FetchOutcome, ProgressFn, redact_url};
 pub use error::ArtifactError;
 pub use extract::{ExtractOptions, extract_tar, extract_tar_async, extract_tar_reader};
+pub use proxy::{ExplicitProxy, ProxyConfig, configure_proxy};
 
 /// Result type used throughout this crate.
 pub type Result<T, E = ArtifactError> = std::result::Result<T, E>;

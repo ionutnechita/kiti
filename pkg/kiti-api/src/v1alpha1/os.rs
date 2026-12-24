@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::OsImage;
+use super::{BootMode, OsImage};
 
 /// Bare-metal OS provisioning, selected by `provider`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -21,6 +22,27 @@ pub struct Pxe {
     /// OS image written to the nodes.
     pub image: OsImage,
     pub network: ProvisioningNetwork,
+    /// Firmware boot mode of the machines.
+    #[serde(default)]
+    pub boot_mode: BootMode,
+    /// Disk the image is written to (`/dev/sda`); Ironic picks the
+    /// smallest disk of at least 4 GiB when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_device: Option<String>,
+    /// Packages cloud-init installs at first boot. Needs a package
+    /// repository the nodes can reach.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<String>,
+    /// Kernel command-line arguments added to the installed OS
+    /// (`isolcpus=2-3`, `hugepagesz=1G`). kiti adds them over SSH after
+    /// the first boot and reboots the node once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kernel_args: Vec<String>,
+    /// Extra cloud-config merged into kiti's: lists (`runcmd`,
+    /// `write_files`, `bootcmd`, `packages`, …) are appended, other keys
+    /// added. Keys kiti owns (users, SSH keys, host name) are refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub user_data: BTreeMap<String, serde_json::Value>,
 }
 
 /// Network the Day-0 host serves DHCP and network boot on.

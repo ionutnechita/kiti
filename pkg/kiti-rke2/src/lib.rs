@@ -45,6 +45,10 @@ pub struct Rke2 {
     pub ws: Workspace,
     pub name: String,
     pub spec: Rke2Cluster,
+    /// `spec.host.ntp`, configured on every node before RKE2 starts.
+    pub ntp: Vec<String>,
+    /// The kit's proxy as a systemd drop-in for the RKE2 unit.
+    pub proxy: Option<SecretString>,
 }
 
 /// What every node install needs.
@@ -65,7 +69,12 @@ impl Rke2 {
         Ok(Self {
             ws: Workspace::new(&loaded.base_dir),
             name: loaded.kit.metadata.name.clone(),
-            spec: config::with_extensions(spec, &loaded.kit.spec.extensions),
+            spec: config::with_disabled(
+                config::with_extensions(spec, &loaded.kit.spec.extensions),
+                &loaded.kit.spec.services.rke2_disabled_charts(),
+            ),
+            ntp: loaded.kit.spec.host.ntp.clone(),
+            proxy: node_proxy(loaded)?,
         })
     }
 
@@ -100,6 +109,27 @@ impl Rke2 {
             .version
             .clone()
             .unwrap_or_else(|| RELEASES[0].version.to_owned())
+    }
+
+    /// Download only: mirror the release's images into the Day-0 registry
+    /// and cache its tarball for every architecture, so a later
+    /// [`Rke2::build`] needs no internet.
+    pub async fn fetch(
+        &self,
+        access: &RegistryAccess,
+    ) -> Result<Vec<kiti_day0::MirroredImage>, Rke2Error> {
+        let release = release::release(self.spec.version.as_deref())?;
+        let client = kiti_day0::oci_client(access)?;
+        let mirrored =
+            kiti_day0::mirror_images(&client, access, &release.images(self.spec.cni)).await?;
+        let download = access.downloader_options();
+        for arch in [kiti_nodes::Arch::Amd64, kiti_nodes::Arch::Arm64] {
+            match release.tarball(&self.ws, arch, &download).await {
+                Ok(_) | Err(Rke2Error::NoArtifact { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(mirrored)
     }
 
     /// Bring the cluster to the kit: create it on the first control-plane
@@ -220,8 +250,13 @@ impl Rke2 {
     ) -> Result<NodeAction, Rke2Error> {
         let r = &n.remote;
         let name = n.node.name.as_str();
+        // Clocks first: certificates and etcd depend on them.
+        kiti_nodes::system::configure_ntp(r, &self.ntp).await?;
         let arch = r.arch().await?;
-        let (tarball, digest) = plan.release.tarball(&self.ws, arch).await?;
+        let (tarball, digest) = plan
+            .release
+            .tarball(&self.ws, arch, &plan.access.downloader_options())
+            .await?;
         let staged = format!("{STAGE_DIR}/{}", Release::tarball_name(arch));
         let uploaded = r.upload(&tarball, &digest, &staged, 0o600).await?;
         if uploaded || !r.exists(BIN).await? {
@@ -245,6 +280,7 @@ impl Rke2 {
         changed |= r.write(CONFIG, &cfg, 0o600).await?;
 
         let unit = config::unit(&n.node);
+        changed |= kiti_nodes::system::configure_proxy(r, self.proxy.as_ref(), &[unit]).await?;
         r.systemctl(&["enable", "--quiet", unit]).await?;
         let active = r.is_active(unit).await?;
         let action = if !had_config {
@@ -384,6 +420,19 @@ impl Rke2 {
 }
 
 /// The first node with role `control-plane`.
+/// `spec.host.proxy` rendered for the nodes (no-proxy list with the Day-0
+/// host and registry once `kiti init` ran).
+fn node_proxy(loaded: &LoadedKit) -> Result<Option<SecretString>, Rke2Error> {
+    let ws = Workspace::new(&loaded.base_dir);
+    let state = kiti_day0::Day0State::load(&ws.run_dir())?;
+    let proxy = kiti_day0::resolve_proxy(
+        loaded,
+        state.as_ref().map(|s| s.host_address),
+        state.as_ref().map(|s| s.registry.as_str()),
+    )?;
+    Ok(proxy.map(|p| kiti_day0::node_proxy_files(&p).systemd_dropin))
+}
+
 fn init_node(nodes: &[ClusterNode]) -> Result<&ClusterNode, Rke2Error> {
     nodes
         .iter()

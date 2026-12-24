@@ -6,13 +6,15 @@
 //! - [`Remote`]: idempotent operations on one node (files, uploads,
 //!   systemd units), always as argv, never as concatenated shell strings;
 //! - [`ClusterReport`]: what a provider did, per node;
-//! - [`kubeconfig`]: storing a cluster's admin kubeconfig in the workspace.
+//! - [`kubeconfig`]: storing a cluster's admin kubeconfig in the workspace;
+//! - [`system`]: time synchronisation and swap on the nodes.
 
 mod connect;
 mod error;
 pub mod kubeconfig;
 mod remote;
 mod report;
+pub mod system;
 
 pub use connect::{ClusterNode, InventoryError, UnknownHosts, connect, connect_nodes, ssh_config};
 pub use error::NodesError;

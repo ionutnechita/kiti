@@ -27,6 +27,8 @@ pub(crate) async fn run(args: &ExecRun, output: Output) -> miette::Result<ExitCo
             .iter()
             .map(|(k, v)| (k.clone(), serde_json::Value::from(v.as_str())))
             .collect::<BTreeMap<_, _>>(),
+        globals: kiti_service::executor_context(&loaded),
+        pusher: kiti_service::image_pusher(&loaded)?,
         base_dir: spec_dir,
         dry_run: args.dry_run,
     };

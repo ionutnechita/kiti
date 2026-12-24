@@ -1,0 +1,35 @@
+apiVersion: kiti.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: kubeadm
+  description: Day-0 host, an upstream kubeadm cluster on the kit's nodes (over SSH) and the kit's services.
+spec:
+  inputs:
+    accept_new_host_keys:
+      description: >-
+        "true" to trust and record SSH host keys of nodes not yet in
+        known_hosts (a changed key is still rejected).
+      default: "false"
+  steps:
+    # PKI and the local registry.
+    - id: host
+      uses: day0.init
+
+    # Charts fetched and every image mirrored into the local registry.
+    - id: mirror
+      uses: service.build
+      needs: [host]
+      retries: 2
+
+    # Installed over SSH; nodes pull through the local registry. Nodes
+    # missing from the cluster are joined on a re-run.
+    - id: cluster
+      uses: cluster.build
+      needs: [host]
+      timeout: 1h
+      with:
+        acceptNewHostKeys: "{{ vars.accept_new_host_keys | string == 'true' }}"
+
+    - id: services
+      uses: service.deploy
+      needs: [cluster, mirror]

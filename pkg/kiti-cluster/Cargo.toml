@@ -15,11 +15,19 @@ kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
 kiti-kind.workspace = true
+kiti-kube.workspace = true
 kiti-kubeadm.workspace = true
 kiti-nodes.workspace = true
 kiti-rke2.workspace = true
+kiti-service.workspace = true
 miette.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_norway.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

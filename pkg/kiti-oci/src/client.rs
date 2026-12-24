@@ -14,7 +14,7 @@ use base64::Engine as _;
 use bytes::{Bytes, BytesMut};
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
-use kiti_artifact::{Digest, Hasher, redact_url};
+use kiti_artifact::{Digest, Hasher, ProxyConfig, redact_url};
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
@@ -31,19 +31,6 @@ const MAX_ERROR_BODY: u64 = 16 * 1024;
 const MAX_TOKEN_BODY: u64 = 64 * 1024;
 const MAX_LIST_BODY: u64 = 8 * 1024 * 1024;
 const PAGE_SIZE: u32 = 1000;
-
-/// How the client reaches registries through proxies.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum ProxyConfig {
-    /// Honour `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY`
-    /// (either case), plus [`ClientOptions::no_proxy`].
-    #[default]
-    Env,
-    /// Never use a proxy.
-    Direct,
-    /// Use this proxy for every scheme, except [`ClientOptions::no_proxy`].
-    Url(Url),
-}
 
 /// How blobs are uploaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,7 +228,10 @@ impl Client {
             }
             builder = builder.tls_certs_merge(certs);
         }
-        builder = apply_proxy(builder, &opts, |k| std::env::var(k).ok())?;
+        builder = kiti_artifact::configure_proxy(builder, &opts.proxy, &opts.no_proxy, |k| {
+            std::env::var(k).ok()
+        })
+        .map_err(|reason| OciError::Proxy { reason })?;
         let http = builder
             .build()
             .map_err(|e| OciError::Client(e.without_url()))?;
@@ -1249,93 +1239,6 @@ fn random_u64() -> u64 {
     std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now())
 }
 
-/// Configure proxies on `builder`: automatic environment detection is
-/// replaced by explicit proxies so that [`ClientOptions::no_proxy`] always
-/// bypasses them.
-fn apply_proxy(
-    builder: reqwest::ClientBuilder,
-    opts: &ClientOptions,
-    env: impl Fn(&str) -> Option<String>,
-) -> Result<reqwest::ClientBuilder, OciError> {
-    let Some(plan) = proxy_plan(opts, env) else {
-        return Ok(builder.no_proxy());
-    };
-    let mut builder = builder.no_proxy();
-    let bad = |e: reqwest::Error| OciError::Proxy {
-        reason: e.without_url().to_string(),
-    };
-    let no_proxy = reqwest::NoProxy::from_string(&plan.no_proxy.join(","));
-    if let Some(p) = &plan.https {
-        builder = builder.proxy(
-            reqwest::Proxy::https(p.as_str())
-                .map_err(bad)?
-                .no_proxy(no_proxy.clone()),
-        );
-    }
-    if let Some(p) = &plan.http {
-        builder = builder.proxy(
-            reqwest::Proxy::http(p.as_str())
-                .map_err(bad)?
-                .no_proxy(no_proxy),
-        );
-    }
-    Ok(builder)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ProxyPlan {
-    https: Option<String>,
-    http: Option<String>,
-    no_proxy: Vec<String>,
-}
-
-fn proxy_plan(opts: &ClientOptions, env: impl Fn(&str) -> Option<String>) -> Option<ProxyPlan> {
-    let get = |names: &[&str]| {
-        names
-            .iter()
-            .find_map(|n| env(n).filter(|v| !v.trim().is_empty()))
-            .map(|v| v.trim().to_owned())
-    };
-    let (https, http, mut no_proxy) = match &opts.proxy {
-        ProxyConfig::Direct => return None,
-        ProxyConfig::Url(u) => (Some(u.to_string()), Some(u.to_string()), Vec::new()),
-        ProxyConfig::Env => {
-            let all = get(&["ALL_PROXY", "all_proxy"]);
-            let no: Vec<String> = get(&["NO_PROXY", "no_proxy"])
-                .map(|v| {
-                    v.split(',')
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            (
-                get(&["HTTPS_PROXY", "https_proxy"]).or_else(|| all.clone()),
-                get(&["HTTP_PROXY", "http_proxy"]).or(all),
-                no,
-            )
-        }
-    };
-    for h in &opts.no_proxy {
-        no_proxy.push(host_without_port(h).to_owned());
-    }
-    (https.is_some() || http.is_some()).then_some(ProxyPlan {
-        https,
-        http,
-        no_proxy,
-    })
-}
-
-fn host_without_port(h: &str) -> &str {
-    if let Some(rest) = h.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or(rest);
-    }
-    match h.rsplit_once(':') {
-        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
-        _ => h,
-    }
-}
-
 #[cfg(unix)]
 fn set_public_mode(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1362,32 +1265,6 @@ mod tests {
             Some("https://x/b")
         );
         assert_eq!(next_link("garbage"), None);
-    }
-
-    #[test]
-    fn proxy_plan_from_env() {
-        let env = |k: &str| match k {
-            "https_proxy" => Some("http://proxy:3128".to_owned()),
-            "NO_PROXY" => Some("10.0.0.0/8, .corp".to_owned()),
-            _ => None,
-        };
-        let opts = ClientOptions {
-            no_proxy: vec!["registry.local:9000".into(), "[fd00::1]:9000".into()],
-            ..ClientOptions::default()
-        };
-        let plan = proxy_plan(&opts, env).unwrap();
-        assert_eq!(plan.https.as_deref(), Some("http://proxy:3128"));
-        assert_eq!(plan.http, None);
-        assert_eq!(
-            plan.no_proxy,
-            ["10.0.0.0/8", ".corp", "registry.local", "fd00::1"]
-        );
-        assert!(proxy_plan(&ClientOptions::default(), |_| None).is_none());
-        let direct = ClientOptions {
-            proxy: ProxyConfig::Direct,
-            ..ClientOptions::default()
-        };
-        assert!(proxy_plan(&direct, env).is_none());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use kiti_config::LoadedKit;
 use kiti_container::{EnsureOutcome, PullPolicy, Runtime, RuntimeKind, RuntimePreference};
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_PUBLIC, MODE_SECRET, ensure_dir, write_atomic};
-use kiti_pki::{CaOptions, LeafOptions, LeafStatus, Pki, Usage};
+use kiti_pki::{LeafOptions, LeafStatus, Pki, Usage};
 use kiti_registry::{
     Credentials, Harbor, HarborLayout, HarborSettings, ProbeOptions, RegistryError, ZotLayout,
 };
@@ -78,10 +78,7 @@ pub async fn init(loaded: &LoadedKit, opts: &InitOptions) -> Result<InitReport, 
     tracing::info!(%host, "Day-0 host address");
 
     let pki = Pki::for_workspace(&ws);
-    let ca = pki.ensure_ca(&CaOptions {
-        organization: Some(kit.metadata.name.clone()),
-        ..CaOptions::default()
-    })?;
+    let ca = crate::pki::workspace_ca(loaded, &pki)?;
     let registry = match kit.spec.registry.backend {
         RegistryBackend::Zot => local_zot(loaded, &ws, &pki, &ca, host, opts).await?,
         RegistryBackend::Harbor => local_harbor(loaded, &ws, &pki, &ca, host, opts).await?,
@@ -137,7 +134,7 @@ async fn local_zot(
 ) -> Result<RegistryReport, Day0Error> {
     let kit = &loaded.kit;
     let reg = &kit.spec.registry;
-    let leaf = registry_leaf(kit, pki, ca, host)?;
+    let leaf = registry_leaf(loaded, pki, ca, host)?;
     let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
 
     let layout = ZotLayout {
@@ -203,11 +200,15 @@ async fn local_zot(
 
 /// The registry certificate, valid for every name nodes or the host may use.
 fn registry_leaf(
-    kit: &Kit,
+    loaded: &LoadedKit,
     pki: &Pki,
     ca: &kiti_pki::Ca,
     host: IpAddr,
 ) -> Result<kiti_pki::Leaf, Day0Error> {
+    if let Some(leaf) = crate::pki::kit_registry_leaf(loaded, pki, ca, host)? {
+        return Ok(leaf);
+    }
+    let kit = &loaded.kit;
     let mut leaf_opts = LeafOptions::new("kiti registry", Usage::ServerAuth)
         .ip(host)
         .ip(IpAddr::V4(Ipv4Addr::LOCALHOST))
@@ -292,7 +293,7 @@ async fn local_harbor(
     let compose = harbor.check_compose().await?;
     tracing::info!(docker = runtime.version(), compose = %compose, "container runtime");
 
-    let leaf = registry_leaf(kit, pki, ca, host)?;
+    let leaf = registry_leaf(loaded, pki, ca, host)?;
     let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
     let db_store = secrets_dir(ws).join("harbor-db-password");
     let (db_password, _) =
@@ -395,11 +396,71 @@ pub struct DeinitReport {
     pub purged: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DeinitOptions {
+    /// Also delete the workspace state directory.
+    pub purge: bool,
+    /// Purge even while a cluster, a management cluster or provisioned
+    /// nodes are recorded (their kubeconfigs and secrets are lost).
+    pub force: bool,
+}
+
 /// Stop and remove every container this workspace started (including the
 /// Harbor Compose project); with `purge`, also delete the workspace state
-/// directory (PKI, registry data, state).
+/// directory (PKI, registry data, state). A purge is refused while
+/// [`remaining_state`] finds anything.
 pub async fn deinit(loaded: &LoadedKit, purge: bool) -> Result<DeinitReport, Day0Error> {
+    deinit_with(
+        loaded,
+        &DeinitOptions {
+            purge,
+            force: false,
+        },
+    )
+    .await
+}
+
+/// What the workspace still records outside the Day-0 host: each entry
+/// names it and the command that removes it. Purging loses access to them.
+pub fn remaining_state(ws: &Workspace) -> Vec<String> {
+    let run = ws.run_dir();
+    let mut out = Vec::new();
+    if run.join("capi").exists() {
+        out.push("a Cluster API management cluster (`kiti cluster remove`)".to_owned());
+    }
+    if run.join("kubeconfig").exists() || run.join("kind").exists() {
+        out.push("a cluster (`kiti cluster remove`)".to_owned());
+    }
+    let mut nodes: Vec<String> = std::fs::read_dir(ws.state_dir().join("os"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("provisioned.json").exists())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    nodes.sort();
+    if !nodes.is_empty() {
+        out.push(format!(
+            "provisioned nodes {} (`kiti os deprovision`)",
+            nodes.join(", ")
+        ));
+    }
+    out
+}
+
+/// [`deinit`] with options.
+pub async fn deinit_with(
+    loaded: &LoadedKit,
+    opts: &DeinitOptions,
+) -> Result<DeinitReport, Day0Error> {
+    let purge = opts.purge;
     let ws = Workspace::new(&loaded.base_dir);
+    if purge && !opts.force {
+        let remaining = remaining_state(&ws);
+        if !remaining.is_empty() {
+            return Err(Day0Error::StateRemains(remaining.join("; ")));
+        }
+    }
     let mut report = DeinitReport::default();
     let runtime = Runtime::connect(runtime_pref(&loaded.kit)).await?;
     let harbor = harbor_for(&ws);
@@ -510,4 +571,40 @@ fn htpasswd_matches(path: &Path, creds: &Credentials) -> bool {
                 && bcrypt::verify(creds.password.expose_secret(), hash).unwrap_or(false)
         });
     ok && lines.next().is_none()
+}
+
+#[cfg(test)]
+mod deinit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn purge_refuses_while_state_remains() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(d.path());
+        assert!(remaining_state(&ws).is_empty());
+        std::fs::create_dir_all(ws.run_dir().join("capi")).unwrap();
+        std::fs::write(ws.run_dir().join("kubeconfig"), "x").unwrap();
+        let os = ws.state_dir().join("os/n2");
+        std::fs::create_dir_all(&os).unwrap();
+        std::fs::write(os.join("provisioned.json"), "{}").unwrap();
+        std::fs::create_dir_all(ws.state_dir().join("os/n1")).unwrap();
+        let r = remaining_state(&ws);
+        assert_eq!(r.len(), 3, "{r:?}");
+        assert!(r[2].contains("n2") && !r[2].contains("n1"), "{r:?}");
+
+        let kit: Kit = serde_json::from_value(serde_json::json!({
+            "apiVersion": "kiti.dev/v1alpha1", "kind": "Kit", "metadata": {"name": "t"},
+            "spec": {"cluster": {"provider": "kind"}}
+        }))
+        .unwrap();
+        let loaded = LoadedKit {
+            kit,
+            base_dir: d.path().to_owned(),
+            sources: Vec::new(),
+        };
+        // Refused before any container runtime is contacted.
+        let e = deinit(&loaded, true).await.unwrap_err();
+        assert!(matches!(e, Day0Error::StateRemains(_)), "{e:?}");
+        assert!(ws.state_dir().exists());
+    }
 }

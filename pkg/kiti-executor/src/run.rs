@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,11 +16,34 @@ use tokio::task::JoinSet;
 use crate::spec::parse_mode;
 use crate::{ExecutorError, Inventory, Report, Status, StepReport, Target, TargetResult};
 
+/// Pushes an image archive (its bytes) into the Day-0 registry as the
+/// given `repository:tag`; returns the pushed reference.
+pub type PushImageFn = Arc<
+    dyn Fn(Vec<u8>, String) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Where `pushImage` commands push to.
+#[derive(Clone)]
+pub struct ImagePusher(pub PushImageFn);
+
+impl fmt::Debug for ImagePusher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ImagePusher")
+    }
+}
+
 /// Options for one run.
 #[derive(Clone, Debug, Default)]
 pub struct RunOptions {
     /// Exposed to templates as `vars`.
     pub vars: BTreeMap<String, Value>,
+    /// Further top-level template names (`kit`, `host`, `registry`,
+    /// `workspace`); `target`, `node` and `vars` cannot be replaced.
+    pub globals: serde_json::Map<String, Value>,
+    /// Needed by `pushImage` commands.
+    pub pusher: Option<ImagePusher>,
     /// Directory relative `put.src` / `fetch.dst` resolve against.
     pub base_dir: PathBuf,
     /// Render and report, do not execute.
@@ -100,7 +125,10 @@ async fn run_target(
     opts: &RunOptions,
     default_timeout: Option<Duration>,
 ) -> Status {
-    let ctx = json!({ "target": target.name, "node": target.node_view(), "vars": opts.vars });
+    let mut ctx = Value::Object(opts.globals.clone());
+    ctx["target"] = json!(target.name);
+    ctx["node"] = json!(target.node_view());
+    ctx["vars"] = json!(opts.vars);
     let label = format!("{}/{}", step.name, target.name);
     if let Some(expr) = &step.when {
         match engine.eval_bool(&format!("{label} when"), expr, &ctx) {
@@ -145,6 +173,11 @@ enum Action {
         dst: PathBuf,
         sudo: bool,
     },
+    PushImage {
+        archive: PathBuf,
+        image: String,
+        sudo: bool,
+    },
 }
 
 impl Action {
@@ -169,6 +202,9 @@ impl Action {
                 if *sudo { " as root" } else { "" }
             ),
             Self::Fetch { src, dst, .. } => format!("fetch {} -> {}", src.display(), dst.display()),
+            Self::PushImage { archive, image, .. } => {
+                format!("push image {} -> <registry>/{image}", archive.display())
+            }
         }
     }
 
@@ -194,6 +230,20 @@ impl Action {
                 }
                 kiti_core::fs::write_atomic(&dst, &data, kiti_core::fs::MODE_PUBLIC)
                     .map_err(|e| format!("{}: {e}", dst.display()))
+            }
+            Self::PushImage {
+                archive,
+                image,
+                sudo,
+            } => {
+                let push = opts
+                    .pusher
+                    .as_ref()
+                    .ok_or("`pushImage` needs a Day-0 registry (run the spec for a kit)")?;
+                let data = t.get(&archive, sudo).await.map_err(|e| e.to_string())?;
+                let pushed = (push.0)(data, image).await?;
+                tracing::info!(target = %target.name, image = %pushed, "image pushed");
+                Ok(())
             }
         }
     }
@@ -242,6 +292,11 @@ fn prepare(
                 sudo: c.sudo,
             }
         }
+        Command::PushImage(c) => Action::PushImage {
+            archive: PathBuf::from(r(&c.archive)?),
+            image: r(&c.image)?,
+            sudo: c.sudo,
+        },
         Command::Fetch(c) => Action::Fetch {
             src: PathBuf::from(r(&c.src)?),
             dst: PathBuf::from(r(&c.dst)?),

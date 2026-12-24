@@ -82,7 +82,10 @@ fn arch() -> Result<&'static str, KindError> {
 
 /// Path of the verified `kind` binary in the workspace, downloading it
 /// on first use.
-pub(crate) async fn ensure_kind(ws: &Workspace) -> Result<PathBuf, KindError> {
+pub(crate) async fn ensure_kind(
+    ws: &Workspace,
+    download: &DownloaderOptions,
+) -> Result<PathBuf, KindError> {
     let arch = arch()?;
     let sha = BINARIES
         .iter()
@@ -100,7 +103,7 @@ pub(crate) async fn ensure_kind(ws: &Workspace) -> Result<PathBuf, KindError> {
     )
     .parse()
     .expect("static URL");
-    let downloader = Downloader::new(DownloaderOptions::default())?;
+    let downloader = Downloader::new(download.clone())?;
     let cached = Cache::new(ws.cache_dir())
         .get_or_fetch(&downloader, &url, &digest)
         .await?;

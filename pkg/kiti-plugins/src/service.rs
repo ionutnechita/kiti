@@ -50,10 +50,58 @@ impl TypedPlugin for Deploy {
 
     async fn run(&self, ctx: &PluginContext, _: NoInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;
-        let kc = kiti_service::kubeconfig_path(kit);
-        let r = kiti_service::deploy(kit, &kc, false, Some(ctx.cancel.clone()))
+        let r = kiti_service::deploy(kit, false, Some(ctx.cancel.clone()))
             .await
             .map_err(|e| PluginError::fatal("deploying services").with_source(e))?;
+        out(&r)
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoveInput {
+    /// Service name.
+    name: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct Remove;
+
+#[async_trait]
+impl TypedPlugin for Remove {
+    type Input = RemoveInput;
+    type Output = Value;
+    const NAME: &'static str = "service.remove";
+    const DESCRIPTION: &'static str =
+        "Uninstall one service (its executor `remove` spec first, then its objects).";
+    const REUSABLE: bool = false;
+
+    async fn run(&self, ctx: &PluginContext, i: RemoveInput) -> Result<Value, PluginError> {
+        let kit = ctx.require_kit()?;
+        let n = kiti_service::remove(kit, &i.name)
+            .await
+            .map_err(|e| PluginError::fatal("removing the service").with_source(e))?;
+        Ok(serde_json::json!({"service": i.name, "deleted": n}))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct List;
+
+#[async_trait]
+impl TypedPlugin for List {
+    type Input = NoInput;
+    type Output = Value;
+    const NAME: &'static str = "service.list";
+    const DESCRIPTION: &'static str =
+        "Catalog services, what the kit selects, and what the cluster has installed.";
+    const REUSABLE: bool = false;
+
+    async fn run(&self, ctx: &PluginContext, _: NoInput) -> Result<Value, PluginError> {
+        let kit = ctx.require_kit()?;
+        let r = kiti_service::list(kit)
+            .await
+            .map_err(|e| PluginError::retryable("listing services").with_source(e))?;
         out(&r)
     }
 }

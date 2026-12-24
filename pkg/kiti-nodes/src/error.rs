@@ -26,6 +26,15 @@ pub enum NodesError {
         source: std::io::Error,
     },
 
+    #[error("[{node}] cannot set up time synchronisation: {reason}")]
+    #[diagnostic(
+        code(kiti::nodes::ntp),
+        help(
+            "install chrony or systemd-timesyncd in the node image; nodes without a package repository cannot install it"
+        )
+    )]
+    NoTimeSync { node: String, reason: String },
+
     #[error("kubeconfig: {0}")]
     #[diagnostic(code(kiti::nodes::kubeconfig))]
     Kubeconfig(String),

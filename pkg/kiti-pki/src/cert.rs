@@ -36,9 +36,38 @@ pub(crate) fn new_ca(opts: &CaOptions, now: OffsetDateTime) -> Result<Generated>
     params.distinguished_name = subject(&opts.common_name, opts.organization.as_deref());
     params.serial_number = Some(random_serial()?);
     (params.not_before, params.not_after) = window(now, opts.validity, None)?;
-    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    // One level of intermediates: per-cluster issuers (cert-manager) sign
+    // with an intermediate so that this key never leaves the Day-0 host.
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let cert = params.self_signed(&key)?;
+    Ok(Generated {
+        cert_pem: cert.pem(),
+        key_pem: key.serialize_pem(),
+    })
+}
+
+/// Generate an intermediate CA (no further intermediates below it) signed
+/// by `issuer`, expiring no later than `ca_not_after`.
+pub(crate) fn new_intermediate(
+    issuer: &Issuer<'_, KeyPair>,
+    ca_not_after: OffsetDateTime,
+    opts: &CaOptions,
+    now: OffsetDateTime,
+) -> Result<Generated> {
+    let key = generate_key(opts.algorithm)?;
+    let mut params = CertificateParams::default();
+    params.distinguished_name = subject(&opts.common_name, opts.organization.as_deref());
+    params.serial_number = Some(random_serial()?);
+    (params.not_before, params.not_after) = window(now, opts.validity, Some(ca_not_after))?;
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    params.use_authority_key_identifier_extension = true;
+    let cert = params.signed_by(&key, issuer)?;
     Ok(Generated {
         cert_pem: cert.pem(),
         key_pem: key.serialize_pem(),

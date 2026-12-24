@@ -170,6 +170,35 @@
             "src",
             "dst"
           ]
+        },
+        {
+          "description": "Push an image archive from the target into the Day-0 registry.",
+          "type": "object",
+          "properties": {
+            "archive": {
+              "description": "Archive path on the target (templated). It must hold one image.",
+              "type": "string"
+            },
+            "image": {
+              "description": "Repository and tag in the Day-0 registry (templated), e.g.\n`apps/sensor:1.4.0`.",
+              "type": "string"
+            },
+            "sudo": {
+              "description": "Read the archive as root.",
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "pushImage"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "archive",
+            "image"
+          ]
         }
       ]
     },

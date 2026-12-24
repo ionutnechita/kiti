@@ -27,6 +27,10 @@ pub struct SshConfig {
     /// Send a keepalive after this much silence; the connection is dropped
     /// after three unanswered probes. `None` disables keepalives.
     pub keepalive: Option<Duration>,
+    /// Bastion to tunnel through (`direct-tcpip`, like OpenSSH's
+    /// `ProxyJump`). Its own host key policy is enforced on its own
+    /// connection; its `jump` must be `None` (one hop).
+    pub jump: Option<Box<SshConfig>>,
 }
 
 impl SshConfig {
@@ -47,7 +51,15 @@ impl SshConfig {
             host_key_policy,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             keepalive: Some(DEFAULT_KEEPALIVE),
+            jump: None,
         }
+    }
+
+    /// Reach the target through `bastion`.
+    #[must_use]
+    pub fn jump(mut self, bastion: SshConfig) -> Self {
+        self.jump = Some(Box::new(bastion));
+        self
     }
 
     #[must_use]

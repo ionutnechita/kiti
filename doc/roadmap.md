@@ -10,6 +10,7 @@
 | **5 — Real clusters** ✅ (systemd test nodes; VMs next) | RKE2 and kubeadm providers, `cluster join/remove` | multi-node clusters on VMs |
 | **6 — Bare metal** ✅ (QEMU lab with Redfish BMCs) | Cluster API + Metal3 (RKE2 bootstrap), PXE OS provider, SR-IOV/GPU extensions | bare-metal install from empty machines |
 | **7 — Extensibility** ✅ | external plugin protocol, `doctor`, `status`, docs site | third-party plugin example |
+| **8 — Completion** ✅ | gaps found by a feature audit: service TLS and a cluster CA issuer, storage and monitoring, existing clusters, kubeconfig export, proxy and upstream credentials, offline image intake, bring-your-own CA, SSH jump hosts, NTP, PXE OS customisation, release pipeline | every shipped kit validates strictly and deploys; end-to-end in CI |
 
 ## Decisions
 
@@ -21,3 +22,5 @@
 | Helm | native Rust implementation, no `helm` binary |
 | Default registry | zot; Harbor and external registries optional |
 | Bare-metal bootstrap | Cluster API with the RKE2 bootstrap/control-plane provider |
+| Container runtime on nodes | containerd only (CRI-O and dockerd are not supported) |
+| Nodes in Cluster API clusters | bare-metal hosts provisioned by Metal3 only; SSH-installed nodes cannot join a `capi` cluster |

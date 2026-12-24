@@ -35,6 +35,10 @@ pub enum ArtifactError {
     )]
     InvalidCaBundle { reason: String },
 
+    #[error("invalid proxy configuration: {reason}")]
+    #[diagnostic(code(kiti::artifact::proxy))]
+    Proxy { reason: String },
+
     #[error("failed to build HTTP client")]
     #[diagnostic(code(kiti::artifact::client))]
     Client(#[source] reqwest::Error),

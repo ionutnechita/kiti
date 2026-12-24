@@ -19,11 +19,16 @@
 //!   [`copy`] for how platform subsets are handled).
 //! - [`Client::pull_artifact_layer`]: one verified layer to a file, e.g.
 //!   a Helm chart `.tgz`.
+//! - [`ImageArchive`] and [`Client::push_archive_image`]: images from
+//!   `docker save` tarballs and OCI layouts, verified and pushed.
+//! - [`load_auth_file`]: static logins from the user's container auth file.
 //!
 //! Credentials and tokens are never logged; URLs in logs and errors are
 //! redacted with [`kiti_artifact::redact_url`].
 
+mod archive;
 mod auth;
+mod auth_file;
 mod client;
 pub mod copy;
 mod error;
@@ -31,13 +36,14 @@ pub mod manifest;
 mod pull;
 mod reference;
 
+pub use archive::{ArchiveImage, ImageArchive, ImportReport};
 pub use auth::{Challenge, Credentials};
-pub use client::{
-    BlobStream, Client, ClientOptions, ManifestHead, ProxyConfig, PushOutcome, UploadMode,
-};
+pub use auth_file::{auth_file_path, load_auth_file, parse_auth_file};
+pub use client::{BlobStream, Client, ClientOptions, ManifestHead, PushOutcome, UploadMode};
 pub use copy::{CopyOptions, CopyReport, Platforms};
 pub use error::OciError;
 pub use kiti_artifact::Digest;
+pub use kiti_artifact::{ExplicitProxy, ProxyConfig};
 pub use manifest::{Descriptor, Manifest, ManifestKind, Platform};
 pub use reference::{DEFAULT_TAG, DOCKER_HUB, DOCKER_HUB_API_HOST, Mirror, Reference};
 

@@ -60,6 +60,7 @@ pub async fn run(kit: Option<&Path>, host_dir: &Path) -> DoctorReport {
             async move { vec![disk_check(&dir).await] },
         ),
         Box::pin(async move { memory_check(local_cluster) }),
+        Box::pin(async move { vec![cpu_check()] }),
     ];
     let mut head = Vec::new();
     let mut groups = Vec::new();
@@ -166,6 +167,86 @@ async fn disk_check(dir: &Path) -> Check {
         ),
         Err(e) => Check::warn(ids::HOST_DISK, one_line(&e), "install `df` (coreutils)"),
     }
+}
+
+fn cpu_check() -> Check {
+    let n = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    check::cpu(n, std::env::consts::ARCH)
+}
+
+/// Read a `/proc/net` table; empty when unavailable (not Linux).
+fn proc_net(names: &[&str], udp: bool) -> std::collections::BTreeSet<u16> {
+    names
+        .iter()
+        .filter_map(|n| std::fs::read_to_string(format!("/proc/net/{n}")).ok())
+        .flat_map(|t| check::bound_ports(&t, udp))
+        .collect()
+}
+
+/// Ports Ironic (bare metal) and KIND (`portMappings`) bind on the host,
+/// unless kiti's own containers already hold them.
+async fn port_checks(l: &LoadedKit) -> Vec<Check> {
+    let ws = Workspace::new(&l.base_dir);
+    let runtime = Runtime::connect(runtime_pref(l.kit.spec.host.container_runtime))
+        .await
+        .ok();
+    let running = |name: String| {
+        let rt = runtime.as_ref();
+        async move {
+            match rt {
+                Some(r) => r
+                    .inspect_state(&name)
+                    .await
+                    .is_ok_and(|s| s.status == ContainerStatus::Running),
+                None => false,
+            }
+        }
+    };
+    let tcp = proc_net(&["tcp", "tcp6"], false);
+    let udp = proc_net(&["udp", "udp6"], true);
+    let mut out = Vec::new();
+    if network_of(l).is_some() {
+        let wanted = [
+            check::WantedPort {
+                port: kiti_ironic::API_PORT,
+                udp: false,
+                what: "Ironic API",
+            },
+            check::WantedPort {
+                port: kiti_ironic::HTTP_PORT,
+                udp: false,
+                what: "Ironic HTTP (iPXE)",
+            },
+            check::WantedPort {
+                port: 67,
+                udp: true,
+                what: "DHCP",
+            },
+            check::WantedPort {
+                port: 69,
+                udp: true,
+                what: "TFTP",
+            },
+        ];
+        let [ironic, _, _] = kiti_ironic::container_names(&ws.id());
+        let ours = running(ironic).await.then_some("kiti's Ironic");
+        out.extend(check::ports(&wanted, &tcp, &udp, ours));
+    }
+    if let Cluster::Kind(k) = &l.kit.spec.cluster {
+        let wanted: Vec<check::WantedPort> = k
+            .port_mappings
+            .iter()
+            .map(|m| check::WantedPort {
+                port: m.host_port,
+                udp: m.protocol == kiti_api::v1alpha1::Protocol::Udp,
+                what: "KIND host port",
+            })
+            .collect();
+        let cp = format!("{}-control-plane", l.kit.metadata.name);
+        let ours = running(cp).await.then_some("the kit's KIND cluster");
+        out.extend(check::ports(&wanted, &tcp, &udp, ours));
+    }
+    out
 }
 
 fn memory_check(local_cluster: bool) -> Vec<Check> {
@@ -338,6 +419,10 @@ fn kit_groups(l: &Arc<LoadedKit>) -> Vec<Group> {
     out.push(timed(ids::REGISTRY_REACHABLE, None, async move {
         registry_reachable(&k).await.into_iter().collect()
     }));
+    let k = l.clone();
+    out.push(timed(ids::HOST_PORTS, None, async move {
+        port_checks(&k).await
+    }));
     if let Some(net) = network_of(l) {
         out.push(timed(
             ids::PROVISIONING_INTERFACE,
@@ -497,8 +582,13 @@ async fn interface_check(net: &ProvisioningNetwork) -> Check {
 async fn bmc_check(l: &LoadedKit, node: &Node) -> Check {
     let bmc = node.bmc.as_ref().expect("checked by the caller");
     let fail = |d: String, h: &str| Check::fail(ids::NODE_BMC, d, h).on(&node.name);
-    if bmc.protocol == BmcProtocol::Ipmi {
-        return Check::ok(ids::NODE_BMC, "IPMI BMC: not probed").on(&node.name);
+    if !bmc.protocol.is_redfish() {
+        let kind = if bmc.protocol == BmcProtocol::Ipmi {
+            "IPMI"
+        } else {
+            "iRMC"
+        };
+        return Check::ok(ids::NODE_BMC, format!("{kind} BMC: not probed")).on(&node.name);
     }
     let password = match bmc.password.resolve(&l.base_dir) {
         Ok(p) => p,
@@ -521,6 +611,25 @@ async fn bmc_check(l: &LoadedKit, node: &Node) -> Check {
     drop(cfg);
     kiti_core::tls::ensure_crypto_provider();
     let mut builder = reqwest::Client::builder().timeout(HTTP_TIMEOUT).no_proxy();
+    if let Some(f) = &bmc.ca_file {
+        let p = l.base_dir.join(f);
+        let pem = match std::fs::read(&p) {
+            Ok(b) => b,
+            Err(e) => return fail(format!("{}: {e}", p.display()), "fix `bmc.caFile`"),
+        };
+        match reqwest::Certificate::from_pem_bundle(&pem) {
+            Ok(certs) if !certs.is_empty() => {
+                // Only the kit's CA vouches for the BMC.
+                builder = builder.tls_certs_only(certs);
+            }
+            _ => {
+                return fail(
+                    format!("{}: no PEM certificate", p.display()),
+                    "fix `bmc.caFile`",
+                );
+            }
+        }
+    }
     if bmc.insecure {
         // The kit opted out of verification for this BMC (labs).
         builder = builder.tls_danger_accept_invalid_certs(true);
@@ -530,7 +639,7 @@ async fn bmc_check(l: &LoadedKit, node: &Node) -> Check {
         Err(e) => return fail(one_line(&e), "report this as a bug"),
     };
     let tls_hint =
-        "trust the BMC's certificate on the Day-0 host, or set `bmc.insecure: true` (labs only)";
+        "set `bmc.caFile` to the CA of the BMC's certificate, or `bmc.insecure: true` (labs only)";
     let root = format!("{base}/redfish/v1/");
     match client.get(&root).send().await {
         Ok(r) if r.status().is_success() || r.status() == reqwest::StatusCode::UNAUTHORIZED => {}
@@ -594,15 +703,42 @@ fn epoch_now() -> f64 {
 async fn node_checks(kit: &LoadedKit, node: &Node) -> Vec<Check> {
     let name = node.name.as_str();
     let ssh = node.ssh.as_ref().expect("checked by the caller");
-    let addr = SocketAddr::new(node.address, ssh.port);
-    match tokio::time::timeout(TCP_TIMEOUT, tokio::net::TcpStream::connect(addr)).await {
+    let cfg = match kiti_nodes::ssh_config(
+        node,
+        &kit.kit.spec.nodes,
+        &kit.base_dir,
+        UnknownHosts::Reject,
+    ) {
+        Ok(c) => c.connect_timeout(SSH_TIMEOUT).keepalive(None),
+        Err(e) => {
+            return vec![
+                Check::fail(ids::NODE_SSH, one_line(&e), "fix `ssh` of the node").on(name),
+            ];
+        }
+    };
+    // Through a jump host only the jump host is reached directly.
+    let (tcp_id, host, port) = match &cfg.jump {
+        Some(j) => (ids::NODE_JUMP, j.host.clone(), j.port),
+        None => (ids::NODE_TCP, node.address.to_string(), ssh.port),
+    };
+    let addr = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    match tokio::time::timeout(
+        TCP_TIMEOUT,
+        tokio::net::TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => {
             return vec![
                 Check::fail(
-                    ids::NODE_TCP,
+                    tcp_id,
                     format!("{addr}: {e}"),
-                    "check the node is up and its SSH port open",
+                    "check the node (or its jump host) is up and its SSH port open",
                 )
                 .on(name),
             ];
@@ -610,7 +746,7 @@ async fn node_checks(kit: &LoadedKit, node: &Node) -> Vec<Check> {
         Err(_) => {
             return vec![
                 Check::fail(
-                    ids::NODE_TCP,
+                    tcp_id,
                     format!("{addr}: no answer within {}s", TCP_TIMEOUT.as_secs()),
                     "check routing and firewalls between the Day-0 host and the node",
                 )
@@ -618,14 +754,12 @@ async fn node_checks(kit: &LoadedKit, node: &Node) -> Vec<Check> {
             ];
         }
     }
-    let mut out = vec![Check::ok(ids::NODE_TCP, format!("{addr} accepts connections")).on(name)];
-    let cfg = match kiti_nodes::ssh_config(node, &kit.base_dir, UnknownHosts::Reject) {
-        Ok(c) => c.connect_timeout(SSH_TIMEOUT).keepalive(None),
-        Err(e) => {
-            out.push(Check::fail(ids::NODE_SSH, one_line(&e), "fix `ssh` of the node").on(name));
-            return out;
-        }
-    };
+    let mut out = vec![Check::ok(tcp_id, format!("{addr} accepts connections")).on(name)];
+    let via = cfg
+        .jump
+        .as_ref()
+        .map(|j| format!(" via {}", j.host))
+        .unwrap_or_default();
     let pinned = matches!(cfg.host_key_policy, kiti_ssh::HostKeyPolicy::Pinned(_));
     let user = cfg.user.clone();
     let session = match SshTransport::connect(cfg).await {
@@ -640,7 +774,7 @@ async fn node_checks(kit: &LoadedKit, node: &Node) -> Vec<Check> {
     out.push(
         Check::ok(
             ids::NODE_SSH,
-            format!("logged in as `{user}`, host key verified ({trust})"),
+            format!("logged in as `{user}`{via}, host key verified ({trust})"),
         )
         .on(name),
     );
@@ -704,14 +838,81 @@ async fn node_checks(kit: &LoadedKit, node: &Node) -> Vec<Check> {
             .on(name),
         },
     );
+    let provider = kit.kit.spec.cluster.provider_name();
+    if matches!(provider, "kubeadm" | "rke2") {
+        out.extend(provider_checks(kit, &session, name, provider).await);
+    }
+    out
+}
+
+/// Swap and the commands and kernel modules the provider needs.
+async fn provider_checks(
+    kit: &LoadedKit,
+    session: &SshTransport,
+    name: &str,
+    provider: &str,
+) -> Vec<Check> {
+    let mut out = Vec::new();
+    let swaps = session
+        .exec(&Cmd::new(["cat", "/proc/swaps"]).timeout(COMMAND_TIMEOUT))
+        .await;
+    if let Ok(o) = swaps.as_ref()
+        && o.success()
+    {
+        let tolerated = match &kit.kit.spec.cluster {
+            Cluster::Kubeadm(k) => {
+                k.disable_swap
+                    || (k
+                        .ignore_preflight_errors
+                        .iter()
+                        .any(|e| e.eq_ignore_ascii_case("swap") || e == "all")
+                        && k.kubelet.get("failSwapOn") == Some(&serde_json::Value::Bool(false)))
+            }
+            _ => false,
+        };
+        out.push(check::swap(name, &o.stdout_str(), provider, tolerated));
+    }
+    let (cmds, mods) = check::prerequisites(provider);
+    let mut argv = vec![
+        "sh".to_owned(),
+        "-c".into(),
+        check::PREREQ_SCRIPT.into(),
+        "sh".into(),
+    ];
+    argv.extend(cmds.iter().map(|g| g.join(",")));
+    argv.push("--".into());
+    argv.extend(mods.iter().map(|m| (*m).to_owned()));
+    let probe = session.exec(&Cmd::new(argv).timeout(COMMAND_TIMEOUT)).await;
+    out.push(match probe {
+        Ok(o) if o.success() => check::prereq(name, &o.stdout_str()),
+        Ok(o) => Check::warn(
+            ids::NODE_PREREQ,
+            format!("probe exited {:?}", o.code),
+            "check `sh` on the node",
+        )
+        .on(name),
+        Err(e) => Check::fail(ids::NODE_PREREQ, one_line(&e), "check the SSH session").on(name),
+    });
     out
 }
 
 /// One line and a hint for a failed SSH login.
 fn ssh_failure(e: &ExecError) -> (String, String) {
-    let Some(s) = kiti_ssh::ssh_error(e) else {
+    let Some(outer) = kiti_ssh::ssh_error(e) else {
         return (one_line(e), "check `ssh` of the node".into());
     };
+    let s = outer.innermost();
+    let (detail, hint) = describe_ssh(s);
+    match outer {
+        SshError::Jump { jump, .. } => (
+            format!("jump host {jump}: {detail}"),
+            format!("{hint} (for the jump host: `ssh.jump`)"),
+        ),
+        _ => (detail, hint),
+    }
+}
+
+fn describe_ssh(s: &SshError) -> (String, String) {
     match s {
         SshError::HostKeyUnknown { fingerprint, .. } => (
             format!("unknown host key {fingerprint}"),

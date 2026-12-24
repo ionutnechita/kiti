@@ -12,6 +12,52 @@ pub enum ServiceError {
         source: std::io::Error,
     },
 
+    #[error("values file {}: {message}", path.display())]
+    #[diagnostic(code(kiti::service::values_file))]
+    ValuesFile { path: PathBuf, message: String },
+
+    #[error("service `{service}`, values at `{path}`: {message}")]
+    #[diagnostic(
+        code(kiti::service::values_secret),
+        help("a secret placeholder is `{{kitiSecret: {{env: NAME}}}}` (or `file:`, `value:`)")
+    )]
+    ValuesSecret {
+        service: String,
+        path: String,
+        message: String,
+    },
+
+    #[error("cannot read the cluster's kubeconfig ({what})")]
+    #[diagnostic(code(kiti::service::kubeconfig))]
+    Kubeconfig {
+        what: String,
+        #[source]
+        source: kiti_core::SecretError,
+    },
+
+    #[error("the kit's cluster is not built yet ({0})")]
+    #[diagnostic(
+        code(kiti::service::no_cluster),
+        help("run `kiti cluster build` first")
+    )]
+    NoCluster(String),
+
+    #[error("invalid cluster record {}: {message}", path.display())]
+    #[diagnostic(code(kiti::service::record), help("run `kiti cluster build` again"))]
+    Record { path: PathBuf, message: String },
+
+    #[error("service `{service}`, executor `{stage}`: {message}")]
+    #[diagnostic(code(kiti::service::executor))]
+    Executor {
+        service: String,
+        stage: &'static str,
+        message: String,
+    },
+
+    #[error("pinning the chart: {0}")]
+    #[diagnostic(code(kiti::service::pin))]
+    Pin(String),
+
     #[error("catalog {origin}: {message}")]
     #[diagnostic(code(kiti::service::catalog))]
     Catalog { origin: String, message: String },
@@ -41,6 +87,37 @@ pub enum ServiceError {
         help("remove `enabled: false` for `{service}` or the extension that needs it")
     )]
     ExtensionNeedsService { service: String },
+
+    #[error("service `{service}` does not run on `{provider}` clusters (only {supported})")]
+    #[diagnostic(code(kiti::service::provider))]
+    Provider {
+        service: String,
+        provider: String,
+        supported: String,
+    },
+
+    #[error("service `{service}` has certificates (`tls`) but cert-manager is disabled")]
+    #[diagnostic(
+        code(kiti::service::tls),
+        help("remove `enabled: false` for `cert-manager` or the service's `tls`")
+    )]
+    TlsNeedsCertManager { service: String },
+
+    #[error("the workspace has no CA for the `kiti-ca` issuer")]
+    #[diagnostic(code(kiti::service::no_ca), help("run `kiti init` first"))]
+    NoCa,
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Pki(#[from] kiti_pki::PkiError),
+
+    #[error("service `{service}`: catalog patch for {target}: {message}")]
+    #[diagnostic(code(kiti::service::patch))]
+    Patch {
+        service: String,
+        target: String,
+        message: String,
+    },
 
     #[error("dependency cycle among services: {0}")]
     #[diagnostic(code(kiti::service::cycle))]

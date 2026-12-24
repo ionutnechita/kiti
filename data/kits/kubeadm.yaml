@@ -7,6 +7,8 @@ imports:
 metadata:
   name: edge-kubeadm
 spec:
+  host:
+    ntp: [pool.ntp.org]
   nodes:
     - name: cp-1
       address: 192.168.20.11

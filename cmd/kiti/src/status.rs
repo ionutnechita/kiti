@@ -12,7 +12,7 @@ use crate::cli::{KitArg, Output};
 pub(crate) async fn run(arg: &KitArg, output: Output) -> miette::Result<ExitCode> {
     // Status must describe a kit that no longer validates too: load only.
     let loaded = Loader::new().load(&arg.file)?;
-    let report = kiti_doctor::status(&loaded).await;
+    let report = Box::pin(kiti_doctor::status(&loaded)).await;
     match output {
         Output::Json => println!(
             "{}",

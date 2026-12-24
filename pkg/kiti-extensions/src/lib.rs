@@ -12,7 +12,10 @@
 
 use std::collections::BTreeMap;
 
-use kiti_api::v1alpha1::{Extensions, IntelGpu, Sriov, SriovDeviceType};
+use kiti_api::v1alpha1::{
+    Extensions, IntelGpu, IpamRoute, Sriov, SriovCapability, SriovDeviceType, SriovIpam,
+    SriovLinkState, SriovNetwork,
+};
 use serde_json::{Map, Value, json};
 
 /// Catalog service names extensions select.
@@ -30,10 +33,15 @@ pub const INTEL_GPU_PLUGIN_IMAGE: &str = "docker.io/intel/intel-gpu-plugin:0.37.
 pub const SRIOV_CAPABLE_LABEL: &str = "feature.node.kubernetes.io/network-sriov.capable";
 /// Label the rendered `NodeFeatureRule` puts on nodes with an Intel GPU.
 pub const INTEL_GPU_LABEL: &str = "intel.feature.node.kubernetes.io/gpu";
+/// Label namespace of the Intel GPU plugin's own node labels (memory,
+/// millicores, tiles), published by Node Feature Discovery.
+pub const INTEL_GPU_LABEL_NS: &str = "gpu.intel.com";
+/// Label on nodes running a real-time (`PREEMPT_RT`) kernel.
+pub const RT_KERNEL_LABEL: &str = "kiti.dev/rt-kernel";
 
 /// Every object set an extension can render, so that sets of removed
 /// extensions can be pruned.
-pub const SET_NAMES: &[&str] = &["sriov", "gpu"];
+pub const SET_NAMES: &[&str] = &["sriov", "gpu", "nfd"];
 
 /// Custom resources of one extension.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,8 +70,43 @@ pub fn services(ext: &Extensions) -> Vec<&'static str> {
     out
 }
 
+/// Values the extensions need for their services, merged under the kit's
+/// own values for the same service (and applied only when it is deployed).
+pub fn service_values(ext: &Extensions) -> Vec<(&'static str, Value)> {
+    let mut nfd = Map::new();
+    if ext.gpu.as_ref().is_some_and(|g| g.intel.is_some()) {
+        nfd.insert(
+            "master".into(),
+            json!({"extraLabelNs": [INTEL_GPU_LABEL_NS]}),
+        );
+    }
+    if rt_kernel(ext) {
+        // The worker reads only these kernel options; the first four are
+        // its defaults.
+        nfd.insert(
+            "worker".into(),
+            json!({"config": {"sources": {"kernel": {"configOpts": [
+                "NO_HZ", "NO_HZ_IDLE", "NO_HZ_FULL", "PREEMPT", "PREEMPT_RT", "PREEMPT_RT_FULL",
+            ]}}}}),
+        );
+    }
+    if nfd.is_empty() {
+        Vec::new()
+    } else {
+        vec![(NODE_FEATURE_DISCOVERY, Value::Object(nfd))]
+    }
+}
+
+/// Whether Node Feature Discovery, when deployed, gets the real-time kernel
+/// rule (on by default).
+fn rt_kernel(ext: &Extensions) -> bool {
+    ext.node_feature_discovery
+        .as_ref()
+        .is_none_or(|n| n.rt_kernel)
+}
+
 /// The extensions' custom resources. `namespace_of` maps a service name to
-/// the namespace it is deployed in.
+/// the namespace it is deployed in, empty when it is not deployed.
 pub fn object_sets(ext: &Extensions, namespace_of: impl Fn(&str) -> String) -> Vec<ObjectSet> {
     let mut out = Vec::new();
     if let Some(s) = &ext.sriov {
@@ -78,6 +121,13 @@ pub fn object_sets(ext: &Extensions, namespace_of: impl Fn(&str) -> String) -> V
             name: "gpu",
             after: vec![INTEL_DEVICE_PLUGINS_OPERATOR, NODE_FEATURE_DISCOVERY],
             objects: intel_gpu_objects(intel),
+        });
+    }
+    if rt_kernel(ext) && !namespace_of(NODE_FEATURE_DISCOVERY).is_empty() {
+        out.push(ObjectSet {
+            name: "nfd",
+            after: vec![NODE_FEATURE_DISCOVERY],
+            objects: vec![rt_kernel_rule()],
         });
     }
     out
@@ -134,13 +184,133 @@ pub fn sriov_objects(s: &Sriov, namespace: &str) -> Vec<Value> {
             "apiVersion": "sriovnetwork.openshift.io/v1",
             "kind": "SriovNetwork",
             "metadata": {"name": n.name, "namespace": namespace},
-            "spec": {
-                "resourceName": n.resource_name,
-                "networkNamespace": n.namespace,
-            },
+            "spec": sriov_network_spec(n),
         }));
     }
     out
+}
+
+/// The `SriovNetwork` spec. `ipam` and `capabilities` are JSON strings, as
+/// the operator copies them into the CNI configuration.
+fn sriov_network_spec(n: &SriovNetwork) -> Value {
+    let mut spec = json!({
+        "resourceName": n.resource_name,
+        "networkNamespace": n.namespace,
+    });
+    if let Some(ipam) = &n.ipam {
+        spec["ipam"] = json!(ipam_config(ipam).to_string());
+    }
+    if let Some(v) = n.vlan {
+        spec["vlan"] = json!(v);
+    }
+    if let Some(q) = n.vlan_qos {
+        spec["vlanQoS"] = json!(q);
+    }
+    let on_off = |b: bool| if b { "on" } else { "off" };
+    if let Some(b) = n.spoof_chk {
+        spec["spoofChk"] = json!(on_off(b));
+    }
+    if let Some(b) = n.trust {
+        spec["trust"] = json!(on_off(b));
+    }
+    if let Some(l) = n.link_state {
+        spec["linkState"] = json!(match l {
+            SriovLinkState::Auto => "auto",
+            SriovLinkState::Enable => "enable",
+            SriovLinkState::Disable => "disable",
+        });
+    }
+    if !n.capabilities.is_empty() {
+        let caps: Map<String, Value> = n
+            .capabilities
+            .iter()
+            .map(|c| {
+                let name = match c {
+                    SriovCapability::Mac => "mac",
+                    SriovCapability::Ips => "ips",
+                };
+                (name.to_owned(), json!(true))
+            })
+            .collect();
+        spec["capabilities"] = json!(Value::Object(caps).to_string());
+    }
+    spec
+}
+
+/// The CNI `ipam` object of a network.
+pub fn ipam_config(ipam: &SriovIpam) -> Value {
+    fn routes(r: &[IpamRoute]) -> Value {
+        r.iter()
+            .map(|r| {
+                let mut o = json!({"dst": r.dst});
+                if let Some(gw) = r.gw {
+                    o["gw"] = json!(gw);
+                }
+                o
+            })
+            .collect()
+    }
+    let mut out = match ipam {
+        SriovIpam::Raw(r) => return Value::Object(r.config.clone()),
+        SriovIpam::HostLocal(h) => {
+            let mut o = json!({"type": "host-local", "subnet": h.subnet});
+            if let Some(a) = h.range_start {
+                o["rangeStart"] = json!(a);
+            }
+            if let Some(a) = h.range_end {
+                o["rangeEnd"] = json!(a);
+            }
+            if let Some(g) = h.gateway {
+                o["gateway"] = json!(g);
+            }
+            if !h.routes.is_empty() {
+                o["routes"] = routes(&h.routes);
+            }
+            o
+        }
+        SriovIpam::Whereabouts(w) => {
+            let mut o = json!({"type": "whereabouts", "range": w.range});
+            if !w.exclude.is_empty() {
+                o["exclude"] = json!(w.exclude);
+            }
+            if let Some(g) = w.gateway {
+                o["gateway"] = json!(g);
+            }
+            if !w.routes.is_empty() {
+                o["routes"] = routes(&w.routes);
+            }
+            o
+        }
+    };
+    if let Value::Object(m) = &mut out {
+        m.sort_keys();
+    }
+    out
+}
+
+/// A `NodeFeatureRule` labelling nodes whose kernel is real-time: built
+/// with `CONFIG_PREEMPT_RT`, or with `-rt` in its release (`6.8.0-rt8`).
+pub fn rt_kernel_rule() -> Value {
+    json!({
+        "apiVersion": "nfd.k8s-sigs.io/v1alpha1",
+        "kind": "NodeFeatureRule",
+        "metadata": {"name": "kiti-rt-kernel"},
+        "spec": {"rules": [{
+            "name": "kiti.rt-kernel",
+            "labels": {RT_KERNEL_LABEL: "true"},
+            "matchAny": [
+                {"matchFeatures": [{"feature": "kernel.config", "matchExpressions": {
+                    "PREEMPT_RT": {"op": "In", "value": ["true", "y"]},
+                }}]},
+                {"matchFeatures": [{"feature": "kernel.config", "matchExpressions": {
+                    "PREEMPT_RT_FULL": {"op": "In", "value": ["true", "y"]},
+                }}]},
+                {"matchFeatures": [{"feature": "kernel.version", "matchExpressions": {
+                    "full": {"op": "InRegexp", "value": ["-rt"]},
+                }}]},
+            ],
+        }]},
+    })
 }
 
 /// A `NodeFeatureRule` labelling nodes with an Intel display-class GPU
@@ -181,6 +351,7 @@ pub fn intel_gpu_objects(g: &IntelGpu) -> Vec<Value> {
                 "image": INTEL_GPU_PLUGIN_IMAGE,
                 "sharedDevNum": g.shared_dev_num,
                 "enableMonitoring": g.enable_monitoring,
+                "resourceManager": g.resource_manager,
                 "nodeSelector": node_selector,
             },
         }),
@@ -233,7 +404,7 @@ sriov:
         let sets = object_sets(&ext(ALL), |svc| format!("ns-{svc}"));
         assert_eq!(
             sets.iter().map(|s| s.name).collect::<Vec<_>>(),
-            ["sriov", "gpu"]
+            ["sriov", "gpu", "nfd"]
         );
         let sriov = &sets[0];
         assert_eq!(sriov.after, [SRIOV_NETWORK_OPERATOR, MULTUS]);
@@ -308,6 +479,7 @@ sriov:
                     "image": INTEL_GPU_PLUGIN_IMAGE,
                     "sharedDevNum": 4,
                     "enableMonitoring": true,
+                    "resourceManager": false,
                     "nodeSelector": {INTEL_GPU_LABEL: "true"},
                 },
             })
@@ -321,6 +493,93 @@ sriov:
         );
         assert_eq!(custom[1]["spec"]["nodeSelector"], json!({"gpu": "yes"}));
         assert_eq!(custom[1]["spec"]["sharedDevNum"], 1);
+    }
+
+    #[test]
+    fn sriov_network_options() {
+        let sriov = ext("
+sriov:
+  policies: [{name: p, resourceName: vf, numVfs: 1, nicSelector: {pfNames: [e0]}}]
+  networks:
+    - name: a
+      namespace: apps
+      resourceName: vf
+      vlan: 100
+      vlanQos: 3
+      spoofChk: false
+      trust: true
+      linkState: enable
+      capabilities: [mac, ips]
+      ipam:
+        type: host-local
+        subnet: 10.56.217.0/24
+        rangeStart: 10.56.217.171
+        rangeEnd: 10.56.217.181
+        gateway: 10.56.217.1
+        routes: [{dst: 0.0.0.0/0}]
+    - {name: b, namespace: apps, resourceName: vf, ipam: {type: whereabouts, range: 10.1.0.0/24, exclude: [10.1.0.0/28]}}
+    - {name: c, namespace: apps, resourceName: vf, ipam: {type: raw, config: {type: static, addresses: [{address: 10.2.0.5/24}]}}}
+")
+        .sriov
+        .unwrap();
+        let objs = sriov_objects(&sriov, "op");
+        let first = &objs[2]["spec"];
+        assert_eq!(first["vlan"], 100);
+        assert_eq!(first["vlanQoS"], 3);
+        assert_eq!(first["spoofChk"], "off");
+        assert_eq!(first["trust"], "on");
+        assert_eq!(first["linkState"], "enable");
+        assert_eq!(first["capabilities"], r#"{"ips":true,"mac":true}"#);
+        let ipam: Value = serde_json::from_str(first["ipam"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            ipam,
+            json!({"type": "host-local", "subnet": "10.56.217.0/24",
+                   "rangeStart": "10.56.217.171", "rangeEnd": "10.56.217.181",
+                   "gateway": "10.56.217.1", "routes": [{"dst": "0.0.0.0/0"}]})
+        );
+        let wb: Value = serde_json::from_str(objs[3]["spec"]["ipam"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            wb,
+            json!({"type": "whereabouts", "range": "10.1.0.0/24", "exclude": ["10.1.0.0/28"]})
+        );
+        let raw: Value = serde_json::from_str(objs[4]["spec"]["ipam"].as_str().unwrap()).unwrap();
+        assert_eq!(raw["type"], "static");
+        // Unset options stay unset (the operator's defaults).
+        assert!(objs[3]["spec"].get("vlan").is_none() && objs[3]["spec"].get("trust").is_none());
+    }
+
+    #[test]
+    fn rt_kernel_rule_when_nfd_is_deployed() {
+        let deployed = |_: &str| "ns".to_owned();
+        let absent = |_: &str| String::new();
+        let names = |e: &Extensions, f: &dyn Fn(&str) -> String| {
+            object_sets(e, f).iter().map(|s| s.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&Extensions::default(), &deployed), ["nfd"]);
+        assert!(names(&Extensions::default(), &absent).is_empty());
+        assert!(names(&ext("nodeFeatureDiscovery: {rtKernel: false}"), &deployed).is_empty());
+        let rule = rt_kernel_rule();
+        assert_eq!(rule["spec"]["rules"][0]["labels"][RT_KERNEL_LABEL], "true");
+        assert_eq!(
+            rule["spec"]["rules"][0]["matchAny"][2]["matchFeatures"][0]["feature"],
+            "kernel.version"
+        );
+        // The worker must read PREEMPT_RT for the rule to match.
+        let v = service_values(&Extensions::default());
+        assert_eq!(v[0].0, NODE_FEATURE_DISCOVERY);
+        assert!(
+            v[0].1["worker"]["config"]["sources"]["kernel"]["configOpts"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("PREEMPT_RT"))
+        );
+        assert!(v[0].1.get("master").is_none());
+        let gpu = service_values(&ext("gpu: {intel: {resourceManager: true}}"));
+        assert_eq!(
+            gpu[0].1["master"]["extraLabelNs"],
+            json!([INTEL_GPU_LABEL_NS])
+        );
+        assert!(service_values(&ext("nodeFeatureDiscovery: {rtKernel: false}")).is_empty());
     }
 
     #[test]

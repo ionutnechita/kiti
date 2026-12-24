@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use kiti_config::{Loader, Severity, validate};
 use miette::IntoDiagnostic;
 
-use crate::cli::{KitArg, Output};
+use crate::cli::{ImageCommand, KitArg, Output};
 
 /// Load a kit and refuse to act on one with validation errors.
 pub(crate) fn load_valid(arg: &KitArg) -> miette::Result<kiti_config::LoadedKit> {
@@ -68,10 +68,16 @@ pub(crate) async fn init(arg: &KitArg, output: Output) -> miette::Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) async fn deinit(arg: &KitArg, purge: bool, output: Output) -> miette::Result<ExitCode> {
+pub(crate) async fn deinit(
+    arg: &KitArg,
+    purge: bool,
+    force: bool,
+    output: Output,
+) -> miette::Result<ExitCode> {
     // Deinit must work on a kit that no longer validates, so load only.
     let loaded = Loader::new().load(&arg.file)?;
-    let report = kiti_day0::deinit(&loaded, purge).await?;
+    let report =
+        kiti_day0::deinit_with(&loaded, &kiti_day0::DeinitOptions { purge, force }).await?;
     match output {
         Output::Json => println!(
             "{}",
@@ -87,6 +93,27 @@ pub(crate) async fn deinit(arg: &KitArg, purge: bool, output: Output) -> miette:
             if report.removed_containers.is_empty() && report.purged.is_none() {
                 println!("nothing to do");
             }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn image(cmd: &ImageCommand, output: Output) -> miette::Result<ExitCode> {
+    let ImageCommand::Import { kit, files, name } = cmd;
+    let loaded = load_valid(kit)?;
+    let access = kiti_day0::registry_access(&loaded)?;
+    let opts = kiti_day0::ImportOptions { name: name.clone() };
+    let images = kiti_day0::import_archives(&loaded, &access, files, &opts).await?;
+    match output {
+        Output::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&images).into_diagnostic()?
+        ),
+        Output::Text => {
+            for i in &images {
+                println!("{} -> {} ({})", i.source, i.target, i.digest);
+            }
+            println!("imported {} image(s)", images.len());
         }
     }
     Ok(ExitCode::SUCCESS)

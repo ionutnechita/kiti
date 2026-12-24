@@ -5,12 +5,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kiti_api::v1alpha1::{Cluster, ContainerRuntime, KindCluster};
+use kiti_artifact::DownloaderOptions;
 use kiti_config::LoadedKit;
+use kiti_container::PullPolicy;
 use kiti_container::{Runtime, RuntimeKind, RuntimePreference};
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
-use kiti_day0::RegistryAccess;
+use kiti_day0::{MirroredImage, RegistryAccess};
 use kiti_exec::{Cmd, Local, Transport};
+use secrecy::ExposeSecret as _;
 use serde::Serialize;
 
 use crate::KindError;
@@ -146,7 +149,7 @@ impl Kind {
             return Err(KindError::LoopbackRegistry(access.host.clone()));
         }
         let image = node_image(self.spec.version.as_deref())?;
-        let bin = ensure_kind(&self.ws).await?;
+        let bin = ensure_kind(&self.ws, &access.downloader_options()).await?;
         let dir = self.dir();
         ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
         let certs_d = self.write_hosts(access)?;
@@ -180,7 +183,7 @@ impl Kind {
         } else {
             write_atomic(&config_path, config.as_bytes(), MODE_SECRET).map_err(io(&config_path))?;
             let cp = config_path.to_string_lossy().into_owned();
-            let cmd = self
+            let mut cmd = self
                 .kind_cmd(
                     &bin,
                     &[
@@ -198,6 +201,12 @@ impl Kind {
                 )
                 .await?
                 .timeout(CREATE_TIMEOUT);
+            // `kind` hands the proxy on to the node containers.
+            if let Some(p) = &access.upstream.proxy {
+                for (k, v) in kiti_day0::proxy_env(p) {
+                    cmd = cmd.env(k, v.expose_secret());
+                }
+            }
             tracing::info!(cluster = %self.name, %image, "creating KIND cluster");
             if let Err(e) = Local::default().run(&cmd).await {
                 // `kind` removes the half-built cluster; forget its config.
@@ -221,10 +230,31 @@ impl Kind {
         })
     }
 
+    /// Download only: the `kind` binary into the workspace, and the node
+    /// image into the Day-0 registry and the host's image store (where
+    /// `kind` takes it from), so a later [`Kind::build`] needs no internet.
+    pub async fn fetch(&self, access: &RegistryAccess) -> Result<Vec<MirroredImage>, KindError> {
+        let image = node_image(self.spec.version.as_deref())?;
+        ensure_kind(&self.ws, &access.downloader_options()).await?;
+        let client = kiti_day0::oci_client(access)?;
+        let images = std::collections::BTreeSet::from([image.to_owned()]);
+        let mirrored = kiti_day0::mirror_images(&client, access, &images).await?;
+        let pref = match self.runtime {
+            ContainerRuntime::Auto => RuntimePreference::Auto,
+            ContainerRuntime::Docker => RuntimePreference::Docker,
+            ContainerRuntime::Podman => RuntimePreference::Podman,
+        };
+        Runtime::connect(pref)
+            .await?
+            .ensure_image(image, PullPolicy::IfNotPresent, None)
+            .await?;
+        Ok(mirrored)
+    }
+
     /// Delete the cluster and its files. Returns whether a cluster existed.
     /// Refuses a cluster of the same name that this workspace did not create.
     pub async fn remove(&self) -> Result<bool, KindError> {
-        let bin = ensure_kind(&self.ws).await?;
+        let bin = ensure_kind(&self.ws, &DownloaderOptions::default()).await?;
         let existed = self.exists(&bin).await?;
         if existed {
             if !self.config_path().exists() {

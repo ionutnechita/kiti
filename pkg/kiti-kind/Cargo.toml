@@ -16,6 +16,7 @@ kiti-container.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
 kiti-exec.workspace = true
+secrecy.workspace = true
 miette.workspace = true
 serde.workspace = true
 serde_json.workspace = true

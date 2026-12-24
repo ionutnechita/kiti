@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kiti_cluster::Options;
 use kiti_nodes::{ClusterReport, UnknownHosts};
 use miette::IntoDiagnostic;
 
-use crate::cli::{ClusterArgs, ClusterCommand, Output};
+use crate::cli::{ClusterArgs, ClusterCommand, KubeconfigArgs, Output};
 
 fn options(args: &ClusterArgs) -> Options {
     Options {
@@ -35,7 +36,28 @@ fn print(report: &ClusterReport, output: Output) -> miette::Result<()> {
 
 pub(crate) async fn run(cmd: &ClusterCommand, output: Output) -> miette::Result<ExitCode> {
     match cmd {
-        ClusterCommand::Build(args) => {
+        ClusterCommand::Build {
+            args,
+            download_only: true,
+        } => {
+            let loaded = crate::day0::load_valid(&args.kit)?;
+            let r = kiti_cluster::fetch(&loaded).await?;
+            match output {
+                Output::Json => println!("{}", serde_json::to_string_pretty(&r).into_diagnostic()?),
+                Output::Text => {
+                    for i in &r.images {
+                        let note = if i.up_to_date { " (up to date)" } else { "" };
+                        println!("{} -> {}{note}", i.source, i.target);
+                    }
+                    println!(
+                        "{}: artifacts cached, {} image(s) mirrored",
+                        r.provider,
+                        r.images.len()
+                    );
+                }
+            }
+        }
+        ClusterCommand::Build { args, .. } => {
             let loaded = crate::day0::load_valid(&args.kit)?;
             print(&kiti_cluster::build(&loaded, options(args)).await?, output)?;
         }
@@ -53,10 +75,55 @@ pub(crate) async fn run(cmd: &ClusterCommand, output: Output) -> miette::Result<
                 output,
             )?;
         }
-        ClusterCommand::Kubeconfig(kit) => {
-            let loaded = crate::day0::load_valid(kit)?;
-            println!("{}", kiti_cluster::kubeconfig_path(&loaded).display());
-        }
+        ClusterCommand::Kubeconfig(args) => kubeconfig(args, output)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The file `--merge` writes: the first entry of `$KUBECONFIG`, else
+/// `~/.kube/config`.
+fn merge_target() -> miette::Result<PathBuf> {
+    if let Some(first) = std::env::var_os("KUBECONFIG")
+        .as_ref()
+        .and_then(|v| std::env::split_paths(v).find(|p| !p.as_os_str().is_empty()))
+    {
+        return Ok(first);
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| miette::miette!("neither KUBECONFIG nor HOME is set"))?;
+    Ok(PathBuf::from(home).join(".kube").join("config"))
+}
+
+fn kubeconfig(args: &KubeconfigArgs, output: Output) -> miette::Result<()> {
+    let loaded = crate::day0::load_valid(&args.kit)?;
+    let context = kiti_cluster::kubeconfig::entry_name(&loaded.kit.metadata.name);
+    let (path, action) = if let Some(p) = &args.export {
+        let doc = kiti_cluster::kubeconfig_for_export(&loaded)?;
+        kiti_cluster::kubeconfig::export(p, &doc)?;
+        (p.clone(), "exported")
+    } else if args.merge {
+        let doc = kiti_cluster::kubeconfig_for_export(&loaded)?;
+        let p = merge_target()?;
+        kiti_cluster::kubeconfig::merge_into(&p, &doc)?;
+        (p, "merged")
+    } else {
+        let access = kiti_service::ClusterAccess::for_kit(&loaded);
+        match output {
+            Output::Json => println!(
+                "{}",
+                serde_json::json!({"kubeconfig": access.describe(), "context": access.context()})
+            ),
+            Output::Text => println!("{}", access.describe()),
+        }
+        return Ok(());
+    };
+    match output {
+        Output::Json => println!(
+            "{}",
+            serde_json::json!({"kubeconfig": path, "context": context, "action": action})
+        ),
+        Output::Text => println!("{action} context {context} into {}", path.display()),
+    }
+    Ok(())
 }

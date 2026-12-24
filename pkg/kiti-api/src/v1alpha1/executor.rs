@@ -3,8 +3,10 @@
 //!
 //! String fields marked *templated* are rendered per target with minijinja;
 //! the context holds `node` (`name`, `address`, `roles`, `labels`; absent
-//! on the Day-0 host), `target` (the target name) and `vars` (caller
-//! supplied).
+//! on the Day-0 host), `target` (the target name), `vars` (caller
+//! supplied) and, when run for a kit, `kit` (the merged kit, secrets as
+//! references), `host.address`, `registry` (`host`, `port`, `caFile`) and
+//! `workspace` (the kit's directory).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -108,6 +110,8 @@ pub enum Command {
     Put(PutCommand),
     /// Copy a file from the target to the Day-0 host.
     Fetch(FetchCommand),
+    /// Push an image archive from the target into the Day-0 registry.
+    PushImage(PushImageCommand),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -177,6 +181,23 @@ pub struct FetchCommand {
     /// Local destination (templated, e.g. `out/{{ target }}.log`), relative
     /// to the spec file.
     pub dst: String,
+    #[serde(default)]
+    pub sudo: bool,
+}
+
+/// Push an image archive (`docker save` / `podman save` output, or an OCI
+/// layout tarball) from the target into the Day-0 registry. The archive is
+/// copied to the Day-0 host and pushed from there: the target needs no
+/// registry credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PushImageCommand {
+    /// Archive path on the target (templated). It must hold one image.
+    pub archive: String,
+    /// Repository and tag in the Day-0 registry (templated), e.g.
+    /// `apps/sensor:1.4.0`.
+    pub image: String,
+    /// Read the archive as root.
     #[serde(default)]
     pub sudo: bool,
 }

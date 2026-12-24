@@ -213,6 +213,55 @@ impl KubeClient {
             .map_err(|e| KubeError::api("get", r, e))
     }
 
+    /// Lists objects of a kind, in `namespace` or across all namespaces
+    /// (`None`); `Ok(None)` when the kind does not exist.
+    pub async fn list(
+        &self,
+        api_version: &str,
+        kind: &str,
+        namespace: Option<&str>,
+    ) -> Result<Option<Vec<DynamicObject>>, KubeError> {
+        let r = ObjectRef::new(api_version, kind, namespace, "");
+        let Some(k) = self.resolve_opt(&r.gvk()).await? else {
+            return Ok(None);
+        };
+        let api = self.api_for(&k, namespace);
+        let list = api
+            .list(&kube::api::ListParams::default())
+            .await
+            .map_err(|e| KubeError::api("list", format!("{api_version} {kind}"), e))?;
+        Ok(Some(list.items))
+    }
+
+    /// Every served group/version and group/version/Kind (`v1`,
+    /// `apps/v1`, `apps/v1/Deployment`), as Helm's
+    /// `.Capabilities.APIVersions` lists them.
+    pub async fn api_versions(&self) -> Result<Vec<String>, KubeError> {
+        if self.discovery.read().await.is_none() {
+            self.refresh_discovery().await?;
+        }
+        let guard = self.discovery.read().await;
+        let mut out = Vec::new();
+        if let Some(d) = guard.as_ref() {
+            for g in d.groups() {
+                for v in g.versions() {
+                    let gv = if g.name().is_empty() {
+                        v.to_owned()
+                    } else {
+                        format!("{}/{v}", g.name())
+                    };
+                    for (res, _) in g.versioned_resources(v) {
+                        out.push(format!("{gv}/{}", res.kind));
+                    }
+                    out.push(gv);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
     /// Reads one key of a Secret's `data`. The value is never logged.
     pub async fn secret_data(
         &self,

@@ -17,17 +17,31 @@ use crate::deploy::{DeployOptions, DeployReport, apply_inventory, remove_invento
 const APPLY_RETRY: Duration = Duration::from_mins(3);
 
 /// The kit's selection plus the services its extensions need (appended,
-/// unless the kit selects them itself, e.g. with values).
+/// unless the kit selects them itself, e.g. with values) and cert-manager
+/// when a service has certificates. Values the extensions need are merged
+/// under the selection's `values`.
 pub(crate) fn selection(
     selected: &[ServiceSelection],
     ext: &Extensions,
 ) -> Result<Vec<ServiceSelection>, ServiceError> {
     let mut out = selected.to_vec();
-    for name in kiti_extensions::services(ext) {
+    let tls = selected.iter().find(|s| s.enabled && !s.tls.is_empty());
+    let mut needed: Vec<&str> = kiti_extensions::services(ext);
+    if tls.is_some() && !needed.contains(&kiti_extensions::CERT_MANAGER) {
+        needed.push(kiti_extensions::CERT_MANAGER);
+    }
+    for name in needed {
         match selected.iter().find(|s| s.name == name) {
             Some(s) if !s.enabled => {
-                return Err(ServiceError::ExtensionNeedsService {
-                    service: name.to_owned(),
+                return Err(match tls {
+                    Some(t) if !kiti_extensions::services(ext).contains(&name) => {
+                        ServiceError::TlsNeedsCertManager {
+                            service: t.name.clone(),
+                        }
+                    }
+                    _ => ServiceError::ExtensionNeedsService {
+                        service: name.to_owned(),
+                    },
                 });
             }
             Some(_) => {}
@@ -36,9 +50,20 @@ pub(crate) fn selection(
                 enabled: true,
                 version: None,
                 namespace: None,
+                values_files: Vec::new(),
                 values: None,
                 timeout: None,
+                tls: Vec::new(),
             }),
+        }
+    }
+    for (name, values) in kiti_extensions::service_values(ext) {
+        if let Some(s) = out.iter_mut().find(|s| s.name == name) {
+            let mut merged = values;
+            if let Some(v) = &s.values {
+                crate::resolve::merge_values(&mut merged, v);
+            }
+            s.values = Some(merged);
         }
     }
     Ok(out)
@@ -96,7 +121,10 @@ pub(crate) async fn prune_sets(
     keep: &[&str],
 ) -> Result<Vec<String>, ServiceError> {
     let mut removed = Vec::new();
-    for name in kiti_extensions::SET_NAMES {
+    for name in kiti_extensions::SET_NAMES
+        .iter()
+        .chain([&crate::tls::ISSUER_SET])
+    {
         if !keep.contains(name) {
             let inv = inventory(name)?;
             if remove_inventory(client, &inv).await? > 0 {
@@ -149,6 +177,40 @@ mod tests {
         assert!(matches!(
             selection(&disabled, &ext),
             Err(ServiceError::ExtensionNeedsService { service }) if service == "cert-manager"
+        ));
+    }
+
+    #[test]
+    fn certificates_and_extension_values() {
+        let kit = sel(json!([
+            {"name": "web", "tls": [{"secretName": "t", "dnsNames": ["w"]}]},
+            {"name": "node-feature-discovery", "values": {"worker": {"x": 1}}},
+        ]));
+        let ext: Extensions = serde_json::from_value(json!({"gpu": {"intel": {}}})).unwrap();
+        let out = selection(&kit, &ext).unwrap();
+        let names: Vec<_> = out.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "web",
+                "node-feature-discovery",
+                "cert-manager",
+                "intel-device-plugins-operator"
+            ]
+        );
+        // Extension values under the kit's.
+        let nfd = out[1].values.as_ref().unwrap();
+        assert_eq!(nfd["worker"]["x"], 1);
+        assert_eq!(nfd["master"]["extraLabelNs"], json!(["gpu.intel.com"]));
+        assert!(nfd["worker"]["config"]["sources"]["kernel"]["configOpts"].is_array());
+
+        let off = sel(json!([
+            {"name": "cert-manager", "enabled": false},
+            {"name": "web", "tls": [{"secretName": "t", "dnsNames": ["w"]}]},
+        ]));
+        assert!(matches!(
+            selection(&off, &Extensions::default()),
+            Err(ServiceError::TlsNeedsCertManager { service }) if service == "web"
         ));
     }
 }

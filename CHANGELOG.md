@@ -7,6 +7,51 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `cluster.provider: existing`: services, status and the executor on a cluster kiti did not
+  build (kubeconfig as a secret reference, read on use; `cluster remove` only forgets it).
+- `kiti cluster kubeconfig --export PATH | --merge` (context `kiti-<kit>`, mode 0600).
+- `kiti cluster build --download-only` (kind, rke2, kubeadm) and `kiti image import` for
+  `docker save` tarballs and OCI layouts, for installs with the Day-0 host offline.
+- `spec.registry.upstream` logins, and static logins read from the user's container auth
+  file when mirroring.
+- `spec.host.proxy` is applied: every Day-0 download and image copy, KIND nodes, and
+  systemd drop-ins on RKE2, kubeadm and Cluster API nodes; proxy logins are secret
+  references.
+- `spec.host.ntp` applied on RKE2, kubeadm and PXE nodes.
+- Bring-your-own CA and registry certificate (`spec.host.pki`); `kiti pki list` and
+  `kiti pki rotate [--ca | --finish]`, with a period during which both CAs are trusted.
+- SSH jump hosts (`ssh.jump`): one hop, both host keys verified.
+- Service TLS: a `kiti-ca` ClusterIssuer backed by an intermediate of the workspace CA, and
+  per-service `tls:` certificates.
+- Catalog: kube-prometheus-stack, local-path-provisioner (default StorageClass), Rook-Ceph,
+  Portainer CE, KubeVirt, Akri. Catalog entries take `providerValues`, `providers`,
+  `patches` and `executor: {build, deploy, remove}` specs.
+- `valuesFiles` and `{kitiSecret: …}` placeholders in service values, resolved only at deploy.
+- Helm `lookup` and live `.Capabilities` at deploy time; `kiti catalog pin` for charts from
+  Helm repositories.
+- ingress-nginx: TLS 1.3 only, default IngressClass, hostPorts per provider; KIND labels the
+  first control plane `ingress-ready=true`; RKE2's own ingress is disabled automatically
+  when the catalog's is selected.
+- SR-IOV networks: `ipam` (host-local, whereabouts, raw), `vlan`, `vlanQos`, `spoofChk`,
+  `trust`, `linkState`, `capabilities`.
+- CPU manager: `kubeReserved`, `systemReserved`, `policyOptions`, `topologyManagerPolicy`;
+  KIND `kubelet` settings.
+- NFD labels real-time kernels `kiti.dev/rt-kernel=true`; Intel GPU labels and the
+  `resourceManager` option.
+- PXE: `bootMode`, `rootDevice`, `packages`, `kernelArgs`, `userData`.
+- Cluster API nodes get the kit's node labels.
+- BMC drivers `idrac-redfish`, `idrac-virtualmedia`, `ilo5-redfish`, `irmc`; `bmc.caFile`.
+- kubeadm `disableSwap`.
+- Executor: command `pushImage`; templates see `kit`, `host`, `registry` and `workspace`.
+- Plugins `day0.deinit`, `cluster.join`, `cluster.remove`, `os.deprovision`,
+  `service.remove`, `service.list`; workflows `rke2`, `kubeadm`, `pxe`.
+- Doctor checks `host.cpu`, `host.ports`, `node.jump`, `node.swap`, `node.prereq`.
+- `--log-file` / `KITI_LOG_FILE`.
+- `kit validate` checks service selections against the catalogs (unknown service, version,
+  provider, dependency, cycle).
+- Release workflow: binaries for x86-64 and arm64, SHA256SUMS, SBOM and provenance
+  attestations. CI validates every shipped kit strictly and runs an end-to-end test on KIND.
+- Documentation: requirements, glossary.
 - External plugins: executables declared in a workflow's `spec.plugins` with a pinned
   SHA-256 (verified before every start), speaking JSON-RPC 2.0 over stdio (protocol v1:
   `describe`, `validate`, `run`, `log`/`progress`, `cancel`); cleared environment, private
@@ -55,10 +100,22 @@ All notable changes to this project are documented here. The format follows
 - `cargo xtask nodes up|down`: systemd containers reachable over SSH for multi-node tests.
 
 ### Changed
+- A login inside a proxy URL is rejected (`host.proxy.url`).
+- Workspace CAs can sign one level of intermediates (pathLen 1); older CAs need
+  `kiti pki rotate --ca` for service TLS.
+- cert-manager and metrics-server images are pinned by digest.
 - A step that times out or is cancelled tells its plugin to stop and waits up to 10 s
   for it.
 
 ### Fixed
+- The example kits rke2, kubeadm, pxe and capi-metal3 selected a service missing from the
+  catalog.
+- Harbor projects are created before images are mirrored into Harbor.
+- `kiti deinit --purge` refuses while clusters or provisioned nodes are recorded (`--force`
+  overrides).
+- YAML 1.1 octal file modes in rendered charts (`defaultMode: 0555`) are applied as numbers.
+- Custom resources are deleted before their operators, so pruning does not wait on
+  finalizers.
 - Helm values files with long comment runs parse again.
 - The local zot registry accepts Docker schema 2 manifests (`compat: docker2s2`) and is
   restarted when its configuration or htpasswd changes.

@@ -71,6 +71,14 @@ pub fn readiness(obj: &Value) -> Readiness {
         "Namespace" => phase_is(obj, "Active"),
         "PersistentVolumeClaim" => phase_is(obj, "Bound"),
         "APIService" => condition_is(obj, "Available", "True"),
+        // cert-manager: issued certificates and usable issuers.
+        "Certificate" | "ClusterIssuer" | "Issuer"
+            if obj["apiVersion"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("cert-manager.io/")) =>
+        {
+            condition_is(obj, "Ready", "True")
+        }
         _ => Readiness::Ready,
     }
 }

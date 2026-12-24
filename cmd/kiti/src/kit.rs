@@ -36,7 +36,10 @@ struct ValidateReport<'a> {
 
 fn validate_cmd(args: &KitFile, output: Output) -> miette::Result<ExitCode> {
     let loaded = load(args)?;
-    let findings = validate(&loaded.kit);
+    let mut findings = validate(&loaded.kit);
+    // Service selections against the kit's catalogs (local files only).
+    findings.extend(kiti_service::check_services(&loaded));
+    findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     let failing = |f: &&Finding| f.severity == Severity::Error || args.strict;
     let valid = !findings.iter().any(|f| failing(&f));
 

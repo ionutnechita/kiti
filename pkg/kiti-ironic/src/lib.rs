@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use kiti_api::v1alpha1::ProvisioningNetwork;
-use kiti_artifact::{Algorithm, Cache, Digest, Downloader, DownloaderOptions, Hasher};
+use kiti_artifact::{Algorithm, Cache, Digest, Downloader, Hasher};
 use kiti_container::{
     BindMount, ContainerSpec, ContainerStatus, EnsureOutcome, PullPolicy, Relabel, RestartPolicy,
     Runtime, RuntimePreference,
@@ -40,7 +40,7 @@ use kiti_pki::{LeafOptions, LeafStatus, Pki, Usage};
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
-pub use bmc::{DriverConfig, driver_config};
+pub use bmc::{BMC_CA_DIR, DriverConfig, driver_config};
 pub use client::{IronicClient, Node};
 pub use release::{
     IPA_BUILD, IPA_INITRAMFS_SHA256, IPA_KERNEL_SHA256, IRONIC_IMAGE, IRONIC_VERSION,
@@ -165,6 +165,7 @@ pub struct Ironic {
     ws: Workspace,
     network: ProvisioningNetwork,
     macs: Vec<String>,
+    bmc_cas: Vec<(String, Vec<u8>)>,
 }
 
 impl Ironic {
@@ -173,6 +174,7 @@ impl Ironic {
             ws: ws.clone(),
             network: network.clone(),
             macs: Vec::new(),
+            bmc_cas: Vec::new(),
         }
     }
 
@@ -191,6 +193,19 @@ impl Ironic {
         self.macs.sort();
         self.macs.dedup();
         self
+    }
+
+    /// CA bundles (PEM) of the nodes' BMCs, by node name: written to
+    /// `<node>.crt` in [`BMC_CA_DIR`] for [`DriverConfig::set_ca_file`].
+    #[must_use]
+    pub fn with_bmc_cas(mut self, cas: Vec<(String, Vec<u8>)>) -> Self {
+        self.bmc_cas = cas;
+        self
+    }
+
+    /// Path of `node`'s BMC CA bundle inside the Ironic container.
+    pub fn bmc_ca_path(node: &str) -> String {
+        format!("{BMC_CA_DIR}/{node}.crt")
     }
 
     fn dir(&self) -> PathBuf {
@@ -214,6 +229,7 @@ impl Ironic {
             shared_dir: self.shared(),
             tls_dir: pki.bundle_dir("ironic")?,
             auth_dir: self.dir().join("auth"),
+            bmc_ca_dir: self.dir().join("bmc-ca"),
         })
     }
 
@@ -258,8 +274,14 @@ impl Ironic {
             self.shared(),
             self.shared().join("html"),
             self.images(),
+            layout.bmc_ca_dir.clone(),
         ] {
             ensure_dir(&d, MODE_DIR_PRIVATE).map_err(io(&d))?;
+        }
+        // Read at each request: no restart needed when they change.
+        for (node, pem) in &self.bmc_cas {
+            let p = layout.bmc_ca_dir.join(format!("{node}.crt"));
+            write_atomic(&p, pem, kiti_core::fs::MODE_PUBLIC).map_err(io(&p))?;
         }
 
         let mut leaf_opts =
@@ -283,7 +305,7 @@ impl Ironic {
         // The deploy ramdisk must be in place before Ironic starts: it
         // picks the files up at start.
         let cache = Cache::new(self.ws.cache_dir());
-        let downloader = Downloader::new(DownloaderOptions::default())?;
+        let downloader = Downloader::new(access.downloader_options())?;
         for (url, sha, name) in release::ipa_files() {
             let digest: Digest = format!("sha256:{sha}").parse()?;
             let url: Url = url.parse().expect("static URL");

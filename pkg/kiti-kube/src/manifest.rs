@@ -141,7 +141,9 @@ pub fn parse_manifests(text: &str, source_name: &str) -> Result<Vec<DynamicObjec
     } else {
         let mut docs = Vec::new();
         for (i, de) in serde_norway::Deserializer::from_str(text).enumerate() {
-            let value = serde_json::Value::deserialize(de).map_err(|e| err(i, e.to_string()))?;
+            let mut value =
+                serde_json::Value::deserialize(de).map_err(|e| err(i, e.to_string()))?;
+            octal_modes(&mut value);
             docs.push(value);
         }
         docs
@@ -152,6 +154,33 @@ pub fn parse_manifests(text: &str, source_name: &str) -> Result<Vec<DynamicObjec
         expand(doc, &mut out).map_err(|reason| err(i, reason))?;
     }
     Ok(out)
+}
+
+/// File modes written as YAML 1.1 octal (`defaultMode: 0555`), as charts
+/// rendered for Go's YAML parser do, read back as numbers: YAML 1.2 leaves
+/// them strings, which the API server rejects. Only `defaultMode`, and
+/// `mode` next to `path` (volume items), are touched.
+fn octal_modes(v: &mut serde_json::Value) {
+    fn octal(s: &str) -> Option<u64> {
+        let digits = s.strip_prefix('0').filter(|d| !d.is_empty())?;
+        u64::from_str_radix(digits, 8).ok()
+    }
+    match v {
+        serde_json::Value::Object(map) => {
+            let item = map.contains_key("path");
+            for (k, child) in map.iter_mut() {
+                if (k == "defaultMode" || (k == "mode" && item))
+                    && let Some(n) = child.as_str().and_then(octal)
+                {
+                    *child = n.into();
+                } else {
+                    octal_modes(child);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(octal_modes),
+        _ => {}
+    }
 }
 
 fn expand(doc: serde_json::Value, out: &mut Vec<DynamicObject>) -> Result<(), String> {
@@ -220,6 +249,7 @@ pub fn set_labels(obj: &mut DynamicObject, inventory: Option<&str>) {
 /// 1. `CustomResourceDefinition`
 /// 2. other cluster-scoped kinds (`ClusterRole`, `StorageClass`, …)
 /// 3. namespaced kinds
+/// 4. custom resources (namespaced or not)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
     /// Namespaces.
@@ -230,6 +260,10 @@ pub enum Tier {
     Cluster,
     /// Namespaced kinds.
     Namespaced,
+    /// Custom resources (API groups outside Kubernetes'): applied after the
+    /// operators that act on them, and deleted before them so that the
+    /// operators can still clear their finalizers.
+    Custom,
 }
 
 impl Tier {
@@ -239,12 +273,20 @@ impl Tier {
             Self::Namespace
         } else if r.is_crd() {
             Self::Crd
+        } else if is_custom_group(&r.group) {
+            Self::Custom
         } else if namespaced {
             Self::Namespaced
         } else {
             Self::Cluster
         }
     }
+}
+
+/// Whether `group` is not one of Kubernetes' own API groups (the core
+/// group, dotless groups like `apps`, and `*.k8s.io`).
+fn is_custom_group(group: &str) -> bool {
+    group.contains('.') && !group.ends_with(".k8s.io")
 }
 
 /// Stable sort into apply order (see [`Tier`]); `namespaced` reports each ref's scope.
@@ -452,7 +494,7 @@ items:
         ];
         sort_for_apply(&mut items, |(r, ns)| (r, *ns));
         let names: Vec<_> = items.iter().map(|(r, _)| r.name.as_str()).collect();
-        assert_eq!(names, ["b", "a", "widgets", "cr", "sc", "web", "w", "cfg"]);
+        assert_eq!(names, ["b", "a", "widgets", "cr", "sc", "web", "cfg", "w"]);
     }
 
     #[test]
@@ -462,5 +504,50 @@ items:
         for bad in ["", "Core", "a_b", "-a", "a-", "a.b", &"x".repeat(64)] {
             assert!(validate_inventory_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn yaml_octal_file_modes_become_numbers() {
+        let text = "apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  volumes:\n  \
+                    - name: a\n    configMap:\n      name: c\n      defaultMode: 0555\n      \
+                    items: [{key: k, path: p, mode: 0644}]\n  - name: b\n    secret: {defaultMode: 420}\n  \
+                    containers: [{name: c, image: i, env: [{name: mode, value: '0555'}]}]\n";
+        let o = parse_manifests(text, "t").unwrap();
+        let v = serde_json::to_value(&o[0]).unwrap();
+        let vols = &v["spec"]["volumes"];
+        assert_eq!(vols[0]["configMap"]["defaultMode"], 365);
+        assert_eq!(vols[0]["configMap"]["items"][0]["mode"], 420);
+        assert_eq!(vols[1]["secret"]["defaultMode"], 420);
+        assert_eq!(v["spec"]["containers"][0]["env"][0]["value"], "0555");
+    }
+
+    #[test]
+    fn custom_resources_go_last_and_are_deleted_first() {
+        let r = |group: &str, kind: &str, ns: Option<&str>| {
+            let mut o = ObjectRef::new(&format!("{group}/v1"), kind, ns, "x");
+            if group.is_empty() {
+                o = ObjectRef::new("v1", kind, ns, "x");
+            }
+            o
+        };
+        let tier = |o: &ObjectRef| Tier::of(o, o.namespace.is_some());
+        assert_eq!(
+            tier(&r("monitoring.coreos.com", "Prometheus", Some("m"))),
+            Tier::Custom
+        );
+        assert_eq!(
+            tier(&r("cert-manager.io", "ClusterIssuer", None)),
+            Tier::Custom
+        );
+        assert_eq!(tier(&r("apps", "Deployment", Some("m"))), Tier::Namespaced);
+        assert_eq!(tier(&r("", "ConfigMap", Some("m"))), Tier::Namespaced);
+        assert_eq!(
+            tier(&r("rbac.authorization.k8s.io", "ClusterRole", None)),
+            Tier::Cluster
+        );
+        assert_eq!(
+            tier(&r("apiextensions.k8s.io", "CustomResourceDefinition", None)),
+            Tier::Crd
+        );
     }
 }

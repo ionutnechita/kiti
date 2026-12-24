@@ -86,8 +86,58 @@ redacted by `kiti kit render`.
 | `rke2` | required, SSH | `version` (`v1.34.1+rke2r1`), `cni` (canal/calico/cilium/none), `token`, extra `config` |
 | `kubeadm` | required, SSH | `controlPlaneEndpoint` required with >1 control plane |
 | `capi` | required, BMC + MAC | `controlPlaneEndpoint` (free VIP), `infrastructure.provider: metal3` with verified `image` |
+| `existing` | ignored | `kubeconfig` (secret reference), optional `context`, `version`: a cluster kiti did not build |
 
 All providers accept `version` and `network.{podCidr,serviceCidr}`.
+
+## Host
+
+### Proxy (`spec.host.proxy`)
+
+`http` and `https` are the proxies for `http://` and `https://` targets. A
+login goes in `username` and `password` (a secret reference), never in the
+URL. kiti uses the proxy for every download and image copy from the Day-0
+host, passes it to KIND nodes, and writes it on RKE2, kubeadm and Cluster API
+nodes as systemd drop-ins for containerd, the kubelet and RKE2 (0600; on
+Cluster API through a Secret). On PXE nodes it is used for packages, unless it
+has a login. Besides the kit's own entries, `noProxy` always holds localhost,
+`.svc`, `.cluster.local`, the Day-0 host and registry, every node address, the
+pod and service CIDRs and the control-plane endpoint. Without
+`spec.host.proxy`, kiti honours `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`. The
+Docker daemon's own pulls use the daemon's proxy settings.
+
+### NTP (`spec.host.ntp`)
+
+The servers are applied on every node: chrony (or systemd-timesyncd, or
+chrony installed if neither exists) on RKE2 and kubeadm nodes, and cloud-init
+on PXE and Cluster API nodes.
+
+### Your own CA (`spec.host.pki`)
+
+```yaml
+host:
+  pki:
+    ca: {cert: pki/ca.crt, key: {file: pki/ca.key}}
+    registry: {cert: pki/registry.crt, key: {file: pki/registry.key}}   # optional
+```
+
+`kiti init` imports this CA instead of generating one. It must be a CA that
+can sign certificates, match its key and be valid now; an intermediate is
+fine. The registry certificate must be signed by it and should name the Day-0
+address. A CA with path length 0 cannot sign the cluster issuer's
+intermediate (see [Services](services.md)). Certificates are listed and
+rotated with `kiti pki` (see [Operations](operations.md)).
+
+## Nodes
+
+- `ssh.jump`: `{node: <name>}` or `{address, port, user, key|password,
+  hostKey}`. One hop. The jump host's key must be pinned or already in
+  `known_hosts`, and kiti never trusts it on first use, even with
+  `--accept-new-host-keys`.
+- `bmc.protocol`: `redfish`, `redfish-virtualmedia`, `idrac-redfish`,
+  `idrac-virtualmedia`, `ilo5-redfish`, `irmc`, `ipmi`. `bmc.caFile` is the
+  PEM CA of the BMC: doctor and Ironic trust only it. The Bare Metal Operator
+  has no per-host CA, so for Cluster API it serves doctor only.
 
 ## Registry
 
@@ -127,6 +177,22 @@ admin password only on first start: to change `password` later, change it in Har
 project; `--purge` also deletes Harbor's files, which its containers own as other users
 (postgres 999, Harbor 10000), from a short-lived helper container — no `sudo` needed.
 
+### Source-registry logins (`spec.registry.upstream`)
+
+```yaml
+registry:
+  upstream:
+    - {host: docker.io, username: me, password: {env: DOCKERHUB_TOKEN}}
+```
+
+Mirroring also reads static logins from `$REGISTRY_AUTH_FILE`, else
+`$DOCKER_CONFIG/config.json`, else `~/.docker/config.json` (entries made by
+`docker login` or `podman login`). Kit entries win. Credential helpers
+(`credsStore`, `credHelpers`) are not run: use a static login or the kit.
+
+With `backend: harbor`, kiti creates a private project per source registry
+(`docker.io`, `registry.k8s.io`, …) before pushing.
+
 ## Validation codes
 
 `kiti kit validate` reports every finding at once; `--strict` makes warnings fatal;
@@ -161,3 +227,25 @@ project; `--purge` also deletes Harbor's files, which its containers own as othe
 | `host.ntp` | warning | multi-node cluster without NTP |
 | `secret.inline` | warning | inline secret value |
 | `bmc.insecure` | warning | BMC TLS verification disabled |
+| `rke2.version`, `rke2.roles`, `rke2.config-reserved`, `kubeadm.token`, `kubeadm.etcd`, `kubeadm.reserved`, `kubeadm.preflight` | error | provider settings: pinned version, roles, keys kiti owns, token format, etcd topology, preflight names |
+| `capi.version`, `capi.control-planes`, `capi.roles`, `capi.os` | error | Cluster API: pinned RKE2 version, odd number of control planes, roles, no `spec.os` with `capi` |
+| `metal3.address-range`, `metal3.network`, `metal3.duplicate-mac`, `metal3.root-device` | error | Metal3: node addresses in the network and outside the DHCP range, unique MACs, root device path |
+| `os.ssh`, `os.ssh.key`, `os.ssh.user`, `os.bmc`, `os.bmc.address`, `os.address`, `os.address.range`, `os.network.prefix`, `os.network.range` | error | PXE: SSH access, BMC address per protocol, static address in the network and outside the DHCP range |
+| `os.ssh.host-key` | error | PXE nodes must not pin `ssh.hostKey`: kiti generates and pins it |
+| `os.root-device`, `os.kernel-args`, `os.packages`, `os.user-data` | error | PXE customisation: device path, argument and package syntax, `userData` must not set keys kiti owns |
+| `node.labels` | error | node labels must not override kiti's own labels |
+| `ssh.jump` | error | jump host: one hop, a known node or a complete address |
+| `ssh.jump.host-key` | warning | the jump host's key is not pinned (it must then be in `known_hosts`) |
+| `bmc.ca` | warning | `bmc.caFile` with Cluster API serves `kiti doctor` only |
+| `pki.registry` | warning | the imported registry certificate does not name the Day-0 address |
+| `host.proxy.url`, `host.proxy.login` | error | proxy URLs are http(s) with a host and no login; a password needs a username |
+| `registry.upstream.host`, `registry.upstream.duplicate` | error | source-registry logins: a host name, once each |
+| `service.unknown`, `service.version`, `service.provider`, `service.catalog`, `service.resolve` | error | selections resolve against the catalogs: known service and version, offered on this provider |
+| `service.dependency`, `service.cycle`, `service.extension` | error | dependencies exist and have no cycle; services an extension needs are not disabled |
+| `service.tls-cert-manager`, `service.tls-name`, `service.tls-duplicate`, `service.tls-san`, `service.tls-dns`, `service.tls-duration` | error | `tls:` needs cert-manager, valid unique Secret names, at least one valid SAN, a duration of at least 1h |
+| `service.values-secret` | error | a `kitiSecret` placeholder must be the only key of its map |
+| `cpu-manager.reserved`, `cpu-manager.cpus`, `cpu-manager.reserved-resource`, `cpu-manager.policy-options` | error | static policy needs reserved CPUs; CPU lists, resource quantities and option values are well formed |
+| `cpu-manager.policy-option` | warning | an unknown static-policy option |
+| `gpu.empty` | warning | `gpu` with no vendor set |
+| `gpu.shared-dev-num` | error | at least 1 |
+| `sriov.policies`, `sriov.name`, `sriov.duplicate`, `sriov.resource-name`, `sriov.num-vfs`, `sriov.selector`, `sriov.resource`, `sriov.vlan`, `sriov.ipam` | error | SR-IOV: at least one policy, DNS-1123 names, unique, resource names `[A-Za-z0-9_]`, VFs > 0, a NIC selector, networks name a policy's resource, VLAN 0–4094, a well-formed IPAM |

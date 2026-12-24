@@ -30,9 +30,30 @@ impl TypedPlugin for Provision {
 
     async fn run(&self, ctx: &PluginContext, input: ProvisionInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;
-        let report = kiti_os::provision(kit, &input.nodes)
+        let report = Box::pin(kiti_os::provision(kit, &input.nodes))
             .await
             .map_err(|e| PluginError::fatal("provisioning the nodes").with_source(e))?;
+        serde_json::to_value(report).map_err(|e| PluginError::fatal(format!("output: {e}")))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Deprovision;
+
+#[async_trait]
+impl TypedPlugin for Deprovision {
+    type Input = ProvisionInput;
+    type Output = Value;
+    const NAME: &'static str = "os.deprovision";
+    const DESCRIPTION: &'static str =
+        "Undeploy the kit's bare-metal nodes (no disk wipe) and forget them.";
+    const REUSABLE: bool = false;
+
+    async fn run(&self, ctx: &PluginContext, input: ProvisionInput) -> Result<Value, PluginError> {
+        let kit = ctx.require_kit()?;
+        let report = Box::pin(kiti_os::deprovision(kit, &input.nodes))
+            .await
+            .map_err(|e| PluginError::fatal("deprovisioning the nodes").with_source(e))?;
         serde_json::to_value(report).map_err(|e| PluginError::fatal(format!("output: {e}")))
     }
 }

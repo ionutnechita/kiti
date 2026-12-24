@@ -123,9 +123,10 @@ impl Release {
         &self,
         ws: &Workspace,
         arch: Arch,
+        download: &DownloaderOptions,
     ) -> Result<(PathBuf, Digest), Rke2Error> {
         let digest = self.tarball_digest(arch)?;
-        let downloader = Downloader::new(DownloaderOptions::default())?;
+        let downloader = Downloader::new(download.clone())?;
         let path = Cache::new(ws.cache_dir())
             .get_or_fetch(&downloader, &self.tarball_url(arch), &digest)
             .await?;

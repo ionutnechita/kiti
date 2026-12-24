@@ -478,7 +478,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                vec!["Widget", "Deployment"],
+                vec!["Widget"],
+                vec!["Deployment"],
                 vec!["ClusterRole"],
                 vec!["CustomResourceDefinition"],
                 vec!["Namespace"],

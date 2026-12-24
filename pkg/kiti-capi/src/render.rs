@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::IpAddr;
 
-use kiti_api::v1alpha1::{Bmc, BmcProtocol, BootMode, CapiCluster, Metal3, Node, Rke2Cni, Role};
+use kiti_api::v1alpha1::{Bmc, BootMode, CapiCluster, Metal3, Node, Rke2Cni, Role};
 use kiti_day0::{MIRRORED_UPSTREAMS, RegistryAccess};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
@@ -84,6 +84,43 @@ pub struct Workload<'a> {
     pub workers: usize,
     /// Extra kubelet arguments for every node.
     pub kubelet_args: Vec<String>,
+    /// RKE2 packaged charts a catalog service replaces
+    /// (`Services::rke2_disabled_charts`).
+    pub disabled_charts: Vec<&'static str>,
+    /// Label prefixes CAPM3 copies from each host to its Node
+    /// ([`label_sync_prefixes`]).
+    pub label_sync_prefixes: Vec<String>,
+    /// systemd drop-in with the kit's proxy for the RKE2 units (may hold
+    /// the proxy login: shipped in a Secret).
+    pub proxy_dropin: Option<SecretString>,
+}
+
+fn server_config(w: &Workload<'_>, vip: &str) -> Value {
+    let mut c = json!({"cni": cni(w.spec.cni), "tlsSan": [vip]});
+    if !w.disabled_charts.is_empty() {
+        c["disableComponents"] = json!({"pluginComponents": w.disabled_charts});
+    }
+    c
+}
+
+fn proxy_secret(name: &str) -> String {
+    format!("{name}-proxy")
+}
+
+/// CAPM3 annotation on the `Metal3Cluster` listing the label prefixes it
+/// keeps in sync from each `BareMetalHost` to its workload Node.
+pub const LABEL_SYNC_ANNOTATION: &str = "metal3.io/metal3-label-sync-prefixes";
+
+/// The prefixes (`example.com` of `example.com/zone`) of the kit's node
+/// labels. Labels without a prefix cannot be synced by CAPM3; kiti sets
+/// those (and every other kit label) on the Node once it is Ready.
+pub fn label_sync_prefixes<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Vec<String> {
+    let set: std::collections::BTreeSet<String> = nodes
+        .into_iter()
+        .flat_map(|n| n.labels.keys())
+        .filter_map(|k| k.split_once('/').map(|(p, _)| p.to_owned()))
+        .collect();
+    set.into_iter().collect()
 }
 
 fn meta(name: &str, namespace: &str) -> Value {
@@ -95,11 +132,8 @@ pub fn bmc_address(bmc: &Bmc) -> String {
     if bmc.address.contains("://") {
         return bmc.address.clone();
     }
-    let scheme = match bmc.protocol {
-        BmcProtocol::Redfish => "redfish",
-        BmcProtocol::RedfishVirtualmedia => "redfish-virtualmedia",
-        BmcProtocol::Ipmi => "ipmi",
-    };
+    // The Bare Metal Operator's address schemes match the kit's names.
+    let scheme = bmc.protocol.scheme();
     format!("{scheme}://{}", bmc.address)
 }
 
@@ -211,7 +245,7 @@ pub fn host(
             "apiVersion": "metal3.io/v1alpha1", "kind": "BareMetalHost",
             "metadata": {
                 "name": n, "namespace": namespace,
-                "labels": {CLUSTER_LABEL: cluster, ROLE_LABEL: role_value(role(node))},
+                "labels": host_labels(cluster, node),
                 // The kit describes the host; inspection would cost a deploy
                 // ramdisk boot.
                 "annotations": {"inspect.metal3.io": "disabled"},
@@ -219,6 +253,19 @@ pub fn host(
             "spec": spec,
         }),
     ]
+}
+
+/// The kit's labels of `node` plus the ones kiti selects hosts by (which
+/// validation keeps the kit from setting).
+fn host_labels(cluster: &str, node: &Node) -> Value {
+    let mut labels: serde_json::Map<String, Value> = node
+        .labels
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    labels.insert(CLUSTER_LABEL.into(), json!(cluster));
+    labels.insert(ROLE_LABEL.into(), json!(role_value(role(node))));
+    Value::Object(labels)
 }
 
 /// `sh` single-quoted string.
@@ -333,6 +380,14 @@ fn registry_secrets(w: &Workload<'_>) -> Vec<Value> {
         "type": "Opaque",
         "stringData": {"username": c.username, "password": c.password.expose_secret()},
     })];
+    if let Some(d) = &w.proxy_dropin {
+        out.push(json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": meta(&proxy_secret(w.name), w.namespace),
+            "type": "Opaque",
+            "stringData": {"dropin": d.expose_secret()},
+        }));
+    }
     if let Some(ca) = &w.registry.ca_pem {
         out.push(json!({
             "apiVersion": "v1", "kind": "Secret",
@@ -361,6 +416,14 @@ fn bootstrap(w: &Workload<'_>, server: bool) -> (Value, Value, Value) {
             checksums,
         ),
     ];
+    if w.proxy_dropin.is_some() {
+        let unit = if server { "rke2-server" } else { "rke2-agent" };
+        files.push(json!({
+            "path": format!("/etc/systemd/system/{unit}.service.d/http-proxy.conf"),
+            "owner": "root:root", "permissions": "0600",
+            "contentFrom": {"secret": {"name": proxy_secret(w.name), "key": "dropin"}},
+        }));
+    }
     if server {
         files.push(file(
             KUBE_VIP_MANIFEST,
@@ -437,9 +500,13 @@ pub fn cluster(w: &Workload<'_>) -> Vec<Value> {
             "infrastructureRef": {"apiGroup": INFRA_GROUP, "kind": "Metal3Cluster", "name": name},
         },
     }));
+    let mut m3c_meta = meta(name, ns);
+    if !w.label_sync_prefixes.is_empty() {
+        m3c_meta["annotations"] = json!({LABEL_SYNC_ANNOTATION: w.label_sync_prefixes.join(",")});
+    }
     out.push(json!({
         "apiVersion": INFRA_VERSION, "kind": "Metal3Cluster",
-        "metadata": meta(name, ns),
+        "metadata": m3c_meta,
         "spec": {
             "controlPlaneEndpoint": {"host": vip, "port": 6443},
             "cloudProviderEnabled": false,
@@ -462,7 +529,7 @@ pub fn cluster(w: &Workload<'_>) -> Vec<Value> {
             "machineTemplate": {"spec": {"infrastructureRef": {
                 "apiGroup": INFRA_GROUP, "kind": "Metal3MachineTemplate", "name": cp_template,
             }}},
-            "serverConfig": {"cni": cni(w.spec.cni), "tlsSan": [vip]},
+            "serverConfig": server_config(w, &vip),
             "agentConfig": agent,
             "privateRegistriesConfig": registries(w),
             "files": files,
@@ -544,6 +611,7 @@ mod tests {
             {"name": "cp-1", "address": "192.168.62.11", "mac": "52:54:00:00:00:01", "roles": ["control-plane", "etcd"],
              "bmc": {"address": "redfish+http://192.168.62.1:8000/redfish/v1/Systems/abc", "username": "admin", "password": {"env": "X"}}},
             {"name": "w-1", "address": "192.168.62.21", "mac": "52:54:00:00:00:02", "roles": ["worker"],
+             "labels": {"example.com/zone": "a", "gpu": "true", "node-role.kubernetes.io/edge": ""},
              "bmc": {"address": "10.0.0.5", "protocol": "ipmi", "username": "admin", "password": {"env": "X"}, "insecure": true}},
         ]))
         .unwrap();
@@ -565,6 +633,8 @@ mod tests {
                 username: "kiti".into(),
                 password: "pw".to_owned().into(),
             },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: kiti_day0::Upstream::default(),
         }
     }
 
@@ -605,6 +675,12 @@ mod tests {
         assert_eq!(bmh["spec"]["networkData"]["name"], "cp-1-network");
         let w = host("edge", "edge", &nodes[1], m, &pw);
         assert_eq!(w[2]["metadata"]["labels"][ROLE_LABEL], "worker");
+        assert_eq!(w[2]["metadata"]["labels"]["example.com/zone"], "a");
+        assert_eq!(w[2]["metadata"]["labels"]["gpu"], "true");
+        assert_eq!(
+            label_sync_prefixes(&nodes),
+            ["example.com", "node-role.kubernetes.io"]
+        );
         assert_eq!(w[2]["spec"]["bmc"]["address"], "ipmi://10.0.0.5");
         assert_eq!(w[2]["spec"]["bmc"]["disableCertificateVerification"], true);
         let names: Vec<_> = host_object_names("cp-1").into_iter().map(|n| n.2).collect();
@@ -672,8 +748,38 @@ mod tests {
             control_planes: cps,
             workers,
             kubelet_args: vec!["cpu-manager-policy=static".into()],
+            disabled_charts: vec!["rke2-ingress-nginx"],
+            label_sync_prefixes: vec!["example.com".into(), "a.io".into()],
+            proxy_dropin: Some(
+                "[Service]\nEnvironment=\"HTTPS_PROXY=http://u:p@proxy:3128\"\n"
+                    .to_owned()
+                    .into(),
+            ),
         };
         let objs = cluster(&w);
+        let proxy = objs
+            .iter()
+            .find(|o| o["metadata"]["name"] == "edge-proxy")
+            .unwrap();
+        assert!(
+            proxy["stringData"]["dropin"]
+                .as_str()
+                .unwrap()
+                .contains("HTTPS_PROXY")
+        );
+        let text = serde_json::to_string(&objs).unwrap();
+        assert!(text.contains("/etc/systemd/system/rke2-server.service.d/http-proxy.conf"));
+        assert!(text.contains("/etc/systemd/system/rke2-agent.service.d/http-proxy.conf"));
+        assert_eq!(
+            text.matches("u:p@proxy").count(),
+            1,
+            "login only in the Secret"
+        );
+        assert_eq!(
+            objs.iter().find(|o| o["kind"] == "Metal3Cluster").unwrap()["metadata"]["annotations"]
+                [LABEL_SYNC_ANNOTATION],
+            "example.com,a.io"
+        );
         let by = |kind: &str| {
             objs.iter()
                 .find(|o| o["kind"] == kind)
@@ -700,6 +806,10 @@ mod tests {
         );
         assert_eq!(cp["spec"]["version"], "v1.35.12+rke2r1");
         assert_eq!(cp["spec"]["serverConfig"]["cni"], "canal");
+        assert_eq!(
+            cp["spec"]["serverConfig"]["disableComponents"]["pluginComponents"],
+            json!(["rke2-ingress-nginx"])
+        );
         let agent = &cp["spec"]["agentConfig"];
         assert_eq!(agent["airGapped"], true);
         // Its check uses `[[`, which the nodes' `/bin/sh` may lack; the

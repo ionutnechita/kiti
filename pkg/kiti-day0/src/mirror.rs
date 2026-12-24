@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Copying images into the Day-0 registry.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+
+use kiti_api::v1alpha1::RegistryBackend;
 
 use crate::RegistryAccess;
 use kiti_oci::{Client, ClientOptions, CopyOptions, Credentials, Mirror, Platforms, Reference};
@@ -10,9 +12,10 @@ use serde::Serialize;
 use crate::Day0Error;
 
 /// An OCI client that trusts and logs in to the Day-0 registry (and
-/// reaches it without proxy); other registries are anonymous.
+/// reaches it without proxy); source registries go through the kit's proxy
+/// with the logins of [`RegistryAccess::upstream`] (anonymous otherwise).
 pub fn oci_client(access: &RegistryAccess) -> Result<Client, Day0Error> {
-    let mut credentials = HashMap::new();
+    let mut credentials = access.upstream.credentials.clone();
     credentials.insert(
         access.host.clone(),
         Credentials::new(
@@ -22,6 +25,7 @@ pub fn oci_client(access: &RegistryAccess) -> Result<Client, Day0Error> {
     );
     Ok(Client::new(ClientOptions {
         extra_ca_pem: access.ca_pem.clone(),
+        proxy: crate::proxy::proxy_config(access.upstream.proxy.as_ref()),
         no_proxy: vec![access.host.clone()],
         credentials,
         ..ClientOptions::default()
@@ -48,10 +52,15 @@ pub async fn mirror_images(
     images: &BTreeSet<String>,
 ) -> Result<Vec<MirroredImage>, Day0Error> {
     let mirror = Mirror::new(&access.host)?;
-    let mut out = Vec::with_capacity(images.len());
+    let mut pairs = Vec::with_capacity(images.len());
     for image in images {
         let src = Reference::parse(image)?;
         let dst = mirror.rewrite(&src)?;
+        pairs.push((image, src, dst));
+    }
+    ensure_projects(access, pairs.iter().map(|(_, _, d)| d)).await?;
+    let mut out = Vec::with_capacity(pairs.len());
+    for (image, src, dst) in pairs {
         let opts = CopyOptions {
             platforms: Platforms::All,
             ..CopyOptions::default()
@@ -59,7 +68,7 @@ pub async fn mirror_images(
         tracing::info!(%src, %dst, "mirroring image");
         let r = client.copy(&src, &dst, &opts).await?;
         out.push(MirroredImage {
-            source: image.clone(),
+            source: image.to_owned(),
             target: dst.to_string(),
             digest: r.digest.to_string(),
             bytes_copied: r.bytes_copied,
@@ -67,4 +76,29 @@ pub async fn mirror_images(
         });
     }
     Ok(out)
+}
+
+/// For a Harbor registry, create the project (first path segment) of every
+/// target before pushing; other registries need nothing.
+pub(crate) async fn ensure_projects<'a>(
+    access: &RegistryAccess,
+    targets: impl Iterator<Item = &'a Reference>,
+) -> Result<(), Day0Error> {
+    if access.backend != RegistryBackend::Harbor {
+        return Ok(());
+    }
+    let projects: BTreeSet<&str> = targets
+        .filter_map(|r| r.repository().split('/').next())
+        .collect();
+    if projects.is_empty() {
+        return Ok(());
+    }
+    kiti_registry::ensure_harbor_projects(
+        &format!("https://{}", access.host),
+        access.ca_pem.as_deref(),
+        &access.credentials,
+        projects,
+    )
+    .await?;
+    Ok(())
 }

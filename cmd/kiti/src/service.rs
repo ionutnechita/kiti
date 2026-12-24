@@ -62,7 +62,6 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
         }
         ServiceCommand::Deploy { kit, dry_run } => {
             let loaded = crate::day0::load_valid(kit)?;
-            let kc = kiti_service::kubeconfig_path(&loaded);
             let cancel = kiti_kube::CancellationToken::new();
             let c = cancel.clone();
             tokio::spawn(async move {
@@ -70,7 +69,7 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
                     c.cancel();
                 }
             });
-            let report = kiti_service::deploy(&loaded, &kc, *dry_run, Some(cancel)).await?;
+            let report = kiti_service::deploy(&loaded, *dry_run, Some(cancel)).await?;
             if output == Output::Json {
                 return json(&report).map(|()| ExitCode::SUCCESS);
             }
@@ -99,7 +98,7 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
         }
         ServiceCommand::Remove { kit, name } => {
             let loaded = crate::day0::load_valid(kit)?;
-            let n = kiti_service::remove(&kiti_service::kubeconfig_path(&loaded), name).await?;
+            let n = kiti_service::remove(&loaded, name).await?;
             match output {
                 Output::Json => json(&serde_json::json!({"service": name, "deleted": n}))?,
                 Output::Text if n == 0 => println!("{name}: not installed; nothing to do"),

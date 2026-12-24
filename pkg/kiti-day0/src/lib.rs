@@ -9,18 +9,29 @@
 mod access;
 mod containerd;
 mod error;
+mod import;
 mod init;
 mod mirror;
+mod pki;
+mod proxy;
 mod state;
 
-pub use access::{RegistryAccess, existing_registry_access, registry_access};
+pub use access::{
+    RegistryAccess, Upstream, download_options, existing_registry_access, registry_access,
+    upstream_credentials,
+};
 pub use containerd::{CERTS_D, MIRRORED_UPSTREAMS, containerd_hosts};
 pub use error::Day0Error;
+pub use import::{ImportOptions, ImportedImage, import_archives};
 pub use init::{
-    DeinitReport, InitOptions, InitReport, RegistryReport, deinit, harbor_for, init,
-    registry_container_name, registry_data_dir,
+    DeinitOptions, DeinitReport, InitOptions, InitReport, RegistryReport, deinit, deinit_with,
+    harbor_for, init, registry_container_name, registry_data_dir, remaining_state,
 };
 pub use mirror::{MirroredImage, mirror_images, oci_client};
+pub use pki::{ca_options, read_pair, workspace_ca};
+pub use proxy::{
+    NodeProxyFiles, no_proxy_list, node_proxy_files, proxy_config, proxy_env, resolve_proxy,
+};
 pub use state::{DAY0_STATE_FILE, Day0State};
 
 /// Compile-time check: the lifecycle futures can run on a multi-threaded

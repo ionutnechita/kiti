@@ -56,6 +56,11 @@ pub fn validate_spec(spec: &ExecutorSpec) -> Result<(), ExecutorError> {
                 Command::Run(r) if r.argv.is_empty() => {
                     return bad(format!("step `{n}`: `run` needs a non-empty argv"));
                 }
+                Command::PushImage(p) if p.archive.is_empty() || p.image.is_empty() => {
+                    return bad(format!(
+                        "step `{n}`: `pushImage` needs `archive` and `image`"
+                    ));
+                }
                 Command::Put(p) => {
                     if p.content.is_some() == p.src.is_some() {
                         return bad(format!(

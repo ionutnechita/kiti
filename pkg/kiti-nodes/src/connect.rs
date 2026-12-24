@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use kiti_api::v1alpha1::Node;
+use kiti_api::v1alpha1::{Node, SshJump};
 use kiti_config::LoadedKit;
-use kiti_core::SecretError;
+use kiti_core::{SecretError, SecretRef};
 use kiti_exec::{ExecError, Local, Transport};
 use kiti_executor::{Inventory, Target};
 use kiti_ssh::{Auth, HostKeyPolicy, SshConfig, SshTransport};
@@ -24,6 +24,9 @@ pub enum InventoryError {
         #[diagnostic_source]
         source: SecretError,
     },
+    #[error("node `{node}`: jump host node `{jump}` is not in the kit or has no `ssh` settings")]
+    #[diagnostic(code(kiti::inventory::jump))]
+    Jump { node: String, jump: String },
     #[error("cannot locate ~/.ssh/known_hosts: HOME is not set")]
     #[diagnostic(code(kiti::inventory::known_hosts))]
     NoKnownHosts,
@@ -42,9 +45,12 @@ pub enum UnknownHosts {
     AcceptNew,
 }
 
-/// SSH settings for `node`.
+/// SSH settings for `node`; `nodes` (the kit's) resolve a jump host given
+/// by node name. A jump host is never trusted on first use, whatever
+/// `unknown` says.
 pub fn ssh_config(
     node: &Node,
+    nodes: &[Node],
     base: &Path,
     unknown: UnknownHosts,
 ) -> Result<SshConfig, InventoryError> {
@@ -56,16 +62,84 @@ pub fn ssh_config(
         node: node.name.clone(),
         source,
     };
-    let auth = match (&ssh.key, &ssh.password) {
+    let auth = auth(ssh.key.as_ref(), ssh.password.as_ref(), base).map_err(secret)?;
+    let provisioned = provisioned_host_key(base, &node.name);
+    let policy = policy(ssh.host_key.as_ref().or(provisioned.as_ref()), unknown)?;
+    let mut cfg = SshConfig::new(
+        node.name.clone(),
+        node.address.to_string(),
+        ssh.user.clone(),
+        auth,
+        policy,
+    )
+    .port(ssh.port);
+    if let Some(j) = &ssh.jump {
+        cfg = cfg.jump(jump_config(node, j, nodes, base)?);
+    }
+    Ok(cfg)
+}
+
+fn jump_config(
+    node: &Node,
+    j: &SshJump,
+    nodes: &[Node],
+    base: &Path,
+) -> Result<SshConfig, InventoryError> {
+    if let Some(name) = &j.node {
+        let err = || InventoryError::Jump {
+            node: node.name.clone(),
+            jump: name.clone(),
+        };
+        let other = nodes.iter().find(|n| &n.name == name).ok_or_else(err)?;
+        if other.ssh.as_ref().is_none_or(|s| s.jump.is_some()) {
+            return Err(err());
+        }
+        return ssh_config(other, nodes, base, UnknownHosts::Reject);
+    }
+    let label = format!("{} (jump)", node.name);
+    let host = j.address.clone().ok_or_else(|| InventoryError::Jump {
+        node: node.name.clone(),
+        jump: "<no address>".into(),
+    })?;
+    let auth = auth(j.key.as_ref(), j.password.as_ref(), base).map_err(|source| {
+        InventoryError::Secret {
+            node: label.clone(),
+            source,
+        }
+    })?;
+    let user = j.user.clone().unwrap_or_else(|| {
+        node.ssh
+            .as_ref()
+            .map(|s| s.user.clone())
+            .unwrap_or_default()
+    });
+    Ok(SshConfig::new(
+        label,
+        host,
+        user,
+        auth,
+        policy(j.host_key.as_ref(), UnknownHosts::Reject)?,
+    )
+    .port(j.port))
+}
+
+fn auth(
+    key: Option<&SecretRef>,
+    password: Option<&SecretRef>,
+    base: &Path,
+) -> Result<Auth, SecretError> {
+    Ok(match (key, password) {
         (Some(k), _) => Auth::Key {
-            private_key: k.resolve(base).map_err(secret)?,
+            private_key: k.resolve(base)?,
             passphrase: None,
         },
-        (None, Some(p)) => Auth::Password(p.resolve(base).map_err(secret)?),
+        (None, Some(p)) => Auth::Password(p.resolve(base)?),
         (None, None) => Auth::Agent,
-    };
-    let provisioned = provisioned_host_key(base, &node.name);
-    let policy = match (ssh.host_key.as_ref().or(provisioned.as_ref()), unknown) {
+    })
+}
+
+fn policy(pin: Option<&String>, unknown: UnknownHosts) -> Result<HostKeyPolicy, InventoryError> {
+    Ok(match (pin, unknown) {
         (Some(pin), _) => HostKeyPolicy::Pinned(pin.clone()),
         (None, u) => {
             let path = kiti_ssh::default_known_hosts_path().ok_or(InventoryError::NoKnownHosts)?;
@@ -74,15 +148,7 @@ pub fn ssh_config(
                 UnknownHosts::Reject => HostKeyPolicy::KnownHosts { path },
             }
         }
-    };
-    Ok(SshConfig::new(
-        node.name.clone(),
-        node.address.to_string(),
-        ssh.user.clone(),
-        auth,
-        policy,
-    )
-    .port(ssh.port))
+    })
 }
 
 /// Host public key kiti generated for `node` when it installed its OS
@@ -122,7 +188,7 @@ pub async fn connect(
     }
     let mut set = tokio::task::JoinSet::new();
     for (i, n) in nodes.iter().enumerate() {
-        let cfg = ssh_config(n, &loaded.base_dir, unknown)?;
+        let cfg = ssh_config(n, nodes, &loaded.base_dir, unknown)?;
         set.spawn(async move { (i, SshTransport::connect(cfg).await) });
     }
     let mut connected: Vec<(usize, Arc<dyn Transport>)> = Vec::with_capacity(nodes.len());
@@ -186,11 +252,76 @@ mod tests {
             "ssh-ed25519 AAAAC3Nza bm-1\n",
         )
         .unwrap();
-        let cfg = ssh_config(&node, d.path(), UnknownHosts::AcceptNew).unwrap();
+        let cfg = ssh_config(&node, &[], d.path(), UnknownHosts::AcceptNew).unwrap();
         assert_eq!(
             cfg.host_key_policy,
             HostKeyPolicy::Pinned("ssh-ed25519 AAAAC3Nza".into())
         );
         assert_eq!(provisioned_host_key(d.path(), "other"), None);
+    }
+
+    fn node(v: serde_json::Value) -> Node {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn jump_hosts_are_resolved_and_never_trusted_on_first_use() {
+        let d = tempfile::tempdir().unwrap();
+        let bastion = node(serde_json::json!({
+            "name": "edge-1", "address": "10.0.0.11", "roles": ["control-plane"],
+            "ssh": { "user": "ops", "port": 2222, "hostKey": "ssh-ed25519 AAAAbastion" }
+        }));
+        let inner = node(serde_json::json!({
+            "name": "edge-2", "address": "192.168.5.12", "roles": ["worker"],
+            "ssh": { "user": "kiti", "jump": { "node": "edge-1" } }
+        }));
+        let nodes = [bastion.clone(), inner.clone()];
+        let cfg = ssh_config(&inner, &nodes, d.path(), UnknownHosts::AcceptNew).unwrap();
+        assert!(matches!(
+            cfg.host_key_policy,
+            HostKeyPolicy::AcceptNew { .. }
+        ));
+        let j = cfg.jump.as_deref().unwrap();
+        assert_eq!(
+            (j.host.as_str(), j.port, j.user.as_str()),
+            ("10.0.0.11", 2222, "ops")
+        );
+        assert_eq!(
+            j.host_key_policy,
+            HostKeyPolicy::Pinned("ssh-ed25519 AAAAbastion".into())
+        );
+
+        let explicit = node(serde_json::json!({
+            "name": "edge-3", "address": "192.168.5.13", "roles": ["worker"],
+            "ssh": { "user": "kiti", "jump": { "address": "bastion.example", "user": "jump" } }
+        }));
+        let cfg = ssh_config(&explicit, &nodes, d.path(), UnknownHosts::AcceptNew).unwrap();
+        let j = cfg.jump.as_deref().unwrap();
+        assert_eq!(
+            (j.host.as_str(), j.port, j.user.as_str()),
+            ("bastion.example", 22, "jump")
+        );
+        assert!(matches!(
+            j.host_key_policy,
+            HostKeyPolicy::KnownHosts { .. }
+        ));
+
+        let missing = node(serde_json::json!({
+            "name": "edge-4", "address": "192.168.5.14", "roles": ["worker"],
+            "ssh": { "user": "kiti", "jump": { "node": "nope" } }
+        }));
+        assert!(matches!(
+            ssh_config(&missing, &nodes, d.path(), UnknownHosts::Reject),
+            Err(InventoryError::Jump { .. })
+        ));
+        // A jump host that needs a jump host itself.
+        let chained = node(serde_json::json!({
+            "name": "edge-5", "address": "192.168.5.15", "roles": ["worker"],
+            "ssh": { "user": "kiti", "jump": { "node": "edge-2" } }
+        }));
+        assert!(matches!(
+            ssh_config(&chained, &nodes, d.path(), UnknownHosts::Reject),
+            Err(InventoryError::Jump { .. })
+        ));
     }
 }

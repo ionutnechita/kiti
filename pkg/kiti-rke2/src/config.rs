@@ -85,6 +85,30 @@ pub(crate) fn with_extensions(spec: &Rke2Cluster, ext: &Extensions) -> Rke2Clust
     spec
 }
 
+/// `spec` with `charts` (RKE2's packaged charts that a catalog service
+/// replaces) added to `config.disable`, after the kit's own entries.
+pub(crate) fn with_disabled(spec: Rke2Cluster, charts: &[&str]) -> Rke2Cluster {
+    let mut spec = spec;
+    if charts.is_empty() {
+        return spec;
+    }
+    let slot = spec
+        .config
+        .entry("disable".into())
+        .or_insert_with(|| json!([]));
+    if !slot.is_array() {
+        *slot = Value::Array(vec![slot.clone()]);
+    }
+    if let Value::Array(have) = slot {
+        for c in charts {
+            if !have.iter().any(|v| v.as_str() == Some(c)) {
+                have.push(Value::from(*c));
+            }
+        }
+    }
+    spec
+}
+
 /// `/etc/rancher/rke2/config.yaml` for `node`. `init` is the address of the
 /// first server for joining nodes, `None` on the first server itself.
 /// `spec.config` is merged on top: lists are appended, other values replace
@@ -231,6 +255,19 @@ mod tests {
     }
 
     #[test]
+    fn disabled_charts_are_appended_once() {
+        let mut s = spec();
+        s.config
+            .insert("disable".into(), json!(["rke2-ingress-nginx"]));
+        let s = with_disabled(s, &["rke2-ingress-nginx", "rke2-metrics-server"]);
+        assert_eq!(
+            s.config["disable"],
+            json!(["rke2-ingress-nginx", "rke2-metrics-server"])
+        );
+        assert_eq!(with_disabled(spec(), &[]), spec());
+    }
+
+    #[test]
     fn init_server_config() {
         let mut n = node("cp-1", "10.0.0.11", &[Role::ControlPlane, Role::Etcd]);
         n.labels.insert("zone".into(), "a".into());
@@ -281,6 +318,8 @@ mod tests {
                 username: "admin".into(),
                 password: "pw".to_owned().into(),
             },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: kiti_day0::Upstream::default(),
         };
         let r = parse(&registries(&access));
         let docker = &r["mirrors"]["docker.io"];

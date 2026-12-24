@@ -136,3 +136,63 @@ fn refuses_a_plugin_whose_digest_changed() {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v[0]["code"], "workflow.plugin-digest");
 }
+
+#[test]
+fn log_file_is_private_appended_and_plain() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("logs/kiti.log");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_kiti"))
+            .args([
+                "-vvv",
+                "kit",
+                "validate",
+                kit("kind.yaml").to_str().unwrap(),
+            ])
+            .env("KITI_LOG_FILE", &log)
+            .env_remove("KITI_LOG")
+            .output()
+            .unwrap()
+    };
+    let o = run();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let first = std::fs::read_to_string(&log).unwrap();
+    assert!(!first.is_empty(), "nothing logged");
+    assert!(!first.contains('\u{1b}'), "colours in the log file");
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&log).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+    run();
+    let second = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        second.len() > first.len() && second.starts_with(&first),
+        "appended"
+    );
+}
+
+#[test]
+fn kubeconfig_export_needs_a_built_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("k.yaml");
+    std::fs::write(
+        &p,
+        "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: e}\nspec:\n  cluster:\n    provider: existing\n    kubeconfig: {file: none.yaml}\n",
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    let o = kiti(&[
+        "cluster",
+        "kubeconfig",
+        "-k",
+        p.to_str().unwrap(),
+        "--export",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("not built yet"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!out.exists());
+}

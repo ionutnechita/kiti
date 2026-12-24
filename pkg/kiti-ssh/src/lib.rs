@@ -11,6 +11,9 @@
 //!   signatures) are never negotiated;
 //! - commands are argument vectors quoted with [`kiti_exec::shell_join`];
 //!   environment variables travel as an `env NAME=VALUE` prefix;
+//! - a target can be reached through one jump host
+//!   ([`SshConfig::jump`], a `direct-tcpip` tunnel like OpenSSH's
+//!   `ProxyJump`); each host key is verified on its own connection;
 //! - files are uploaded over SFTP to a fresh `mktemp` path and moved into
 //!   place atomically (as root with `sudo` when asked).
 

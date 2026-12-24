@@ -22,7 +22,7 @@ use russh_sftp::protocol::{
     Attrs, Data, FileAttributes, Handle as SftpHandleReply, OpenFlags, SftpHandle, SftpString,
     Status, StatusCode,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::Mutex;
 
@@ -35,6 +35,8 @@ struct TestServer {
     addr: std::net::SocketAddr,
     host_key: PublicKey,
     sessions: Arc<Mutex<Vec<server::Handle>>>,
+    /// `direct-tcpip` channels opened (jump host use).
+    forwards: Arc<std::sync::atomic::AtomicUsize>,
     _shim: tempfile::TempDir,
 }
 
@@ -68,6 +70,8 @@ impl TestServer {
         let addr = listener.local_addr().unwrap();
         let sessions: Arc<Mutex<Vec<server::Handle>>> = Arc::default();
         let sessions2 = Arc::clone(&sessions);
+        let forwards: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let forwards2 = Arc::clone(&forwards);
         tokio::spawn(async move {
             loop {
                 let Ok((tcp, _)) = listener.accept().await else {
@@ -77,6 +81,7 @@ impl TestServer {
                     client_key: client_key.clone(),
                     channels: HashMap::new(),
                     path: path.clone(),
+                    forwards: Arc::clone(&forwards2),
                 };
                 let cfg = Arc::clone(&cfg);
                 let sessions = Arc::clone(&sessions2);
@@ -92,6 +97,7 @@ impl TestServer {
             addr,
             host_key,
             sessions,
+            forwards,
             _shim: shim,
         }
     }
@@ -113,6 +119,7 @@ struct Handler {
     client_key: PublicKey,
     channels: HashMap<ChannelId, Channel<Msg>>,
     path: String,
+    forwards: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl server::Handler for Handler {
@@ -148,6 +155,33 @@ impl server::Handler for Handler {
     ) -> Result<(), Self::Error> {
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _originator: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Ok(port) = u16::try_from(port) else {
+            return Ok(());
+        };
+        let Ok(mut tcp) = tokio::net::TcpStream::connect((host, port)).await else {
+            // Dropping `reply` rejects the channel.
+            return Ok(());
+        };
+        self.forwards
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+        });
         Ok(())
     }
 
@@ -593,6 +627,67 @@ async fn wrong_pinned_host_key_is_rejected() {
         &f.server.host_key.public_key_bytes()
     )));
     assert_eq!(err.to_string(), "[node] host key verification failed");
+}
+
+#[tokio::test]
+async fn jump_host_tunnels_and_verifies_both_keys() {
+    let f = fixture().await;
+    let bastion = TestServer::start(
+        PrivateKey::from_openssh(f.client_key.expose_secret())
+            .unwrap()
+            .public_key()
+            .clone(),
+    )
+    .await;
+    let jump = f
+        .config(bastion.pin())
+        .port(bastion.addr.port())
+        .connect_timeout(Duration::from_secs(5));
+    let t = SshTransport::connect(f.config(f.server.pin()).jump(jump.clone()))
+        .await
+        .unwrap();
+    let out = t.run(&sh("echo via-jump")).await.unwrap();
+    assert_eq!(out.stdout_str(), "via-jump\n");
+    assert_eq!(
+        bastion.forwards.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    // The jump host's key is checked on its own connection...
+    let wrong = HostKeyPolicy::Pinned(f.server.host_key.to_openssh().unwrap());
+    let bad_jump = SshConfig {
+        host_key_policy: wrong,
+        ..jump.clone()
+    };
+    let err = SshTransport::connect(f.config(f.server.pin()).jump(bad_jump))
+        .await
+        .unwrap_err();
+    let e = ssh(&err);
+    assert!(matches!(e, SshError::Jump { .. }), "{e}");
+    assert!(matches!(e.innermost(), SshError::HostKeyMismatch { .. }));
+    assert!(e.is_host_key_error());
+
+    // ...and the target's key on the tunnelled one.
+    let err = SshTransport::connect(f.config(bastion.pin()).jump(jump.clone()))
+        .await
+        .unwrap_err();
+    assert!(matches!(ssh(&err), SshError::HostKeyMismatch { .. }));
+
+    // A target the jump host cannot reach.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let err = SshTransport::connect(f.config(f.server.pin()).port(port).jump(jump.clone()))
+        .await
+        .unwrap_err();
+    assert!(matches!(ssh(&err), SshError::Tunnel { .. }), "{err:?}");
+
+    // One hop only.
+    let chained = jump.clone().jump(jump.clone());
+    let err = SshTransport::connect(f.config(f.server.pin()).jump(chained))
+        .await
+        .unwrap_err();
+    assert!(matches!(ssh(&err), SshError::JumpChain { .. }));
 }
 
 #[tokio::test]

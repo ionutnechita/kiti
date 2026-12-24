@@ -88,6 +88,17 @@
             "null"
           ]
         },
+        "executor": {
+          "description": "Executor specs run for the service (paths relative to the catalog):\nwith `chart`/`manifests`, or alone for a service made only of steps\non the Day-0 host and the nodes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceExecutor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "images": {
           "description": "Images used at run time but not named in the manifests (pulled by\noperators, hooks, …); mirrored like the others.",
           "type": "array",
@@ -112,6 +123,25 @@
         "namespace": {
           "description": "Namespace installed into (overridable per kit).",
           "type": "string"
+        },
+        "patches": {
+          "description": "Changes to rendered objects, e.g. to pin the images of plain\nmanifests by digest.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ObjectPatch"
+          }
+        },
+        "providerValues": {
+          "description": "Values per cluster provider (`kind`, `rke2`, `kubeadm`, `capi`),\nmerged over `values` and under the kit's values.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "providers": {
+          "description": "Cluster providers the service works on; empty means every provider.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "timeout": {
           "description": "Default readiness timeout (`5m`).",
@@ -159,6 +189,31 @@
         "name"
       ]
     },
+    "ObjectPatch": {
+      "description": "A patch merged into every rendered object of `kind` and `name`\n(and `namespace`, when set): maps merge deeply, lists of maps that all\nhave a `name` merge by name (`containers`, `env`), other values replace.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "patch": true
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name",
+        "patch"
+      ]
+    },
     "ServiceCatalogKind": {
       "description": "`kind` of a [`ServiceCatalog`] document.",
       "type": "string",
@@ -180,6 +235,34 @@
       "required": [
         "services"
       ]
+    },
+    "ServiceExecutor": {
+      "description": "Executor specs of a catalog service. Templates see the kit context plus\n`vars.service`, `vars.namespace`, `vars.version` and `vars.values` (the\nservice's values; secrets resolved at `deploy`, placeholders at `build`\n— use them in `env:`, which is never logged).",
+      "type": "object",
+      "properties": {
+        "build": {
+          "description": "Run by `kiti service build` before images are mirrored (e.g. build\nan image and `pushImage` it).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deploy": {
+          "description": "Run by `kiti service deploy` once the service's objects are ready.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remove": {
+          "description": "Run when the service is removed, before its objects are deleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

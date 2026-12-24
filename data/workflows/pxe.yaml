@@ -1,0 +1,42 @@
+apiVersion: kiti.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: pxe
+  description: >-
+    Day-0 host, the OS on bare-metal nodes (network boot), a cluster on them
+    (the kit's `rke2` or `kubeadm` provider) and the kit's services.
+spec:
+  inputs:
+    accept_new_host_keys:
+      description: >-
+        "true" to trust and record SSH host keys of freshly installed nodes
+        (a changed key is still rejected).
+      default: "false"
+  steps:
+    # PKI and the local registry.
+    - id: host
+      uses: day0.init
+
+    # Charts fetched and every image mirrored into the local registry.
+    - id: mirror
+      uses: service.build
+      needs: [host]
+      retries: 2
+
+    # Ironic network-boots the nodes and writes `spec.os.image`;
+    # provisioned nodes are left alone.
+    - id: os
+      uses: os.provision
+      needs: [host]
+      timeout: 2h
+
+    - id: cluster
+      uses: cluster.build
+      needs: [os]
+      timeout: 1h
+      with:
+        acceptNewHostKeys: "{{ vars.accept_new_host_keys | string == 'true' }}"
+
+    - id: services
+      uses: service.deploy
+      needs: [cluster, mirror]

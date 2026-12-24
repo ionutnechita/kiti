@@ -11,6 +11,7 @@ spec:
   services:
     selected:
       - name: cert-manager
+      - name: local-path-provisioner   # the default StorageClass
       - name: metrics-server
       - name: kube-prometheus-stack
         timeout: 10m

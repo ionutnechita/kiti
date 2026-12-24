@@ -2084,12 +2084,14 @@ dependencies = [
  "kiti-kube",
  "kiti-nodes",
  "kiti-os",
+ "kiti-pki",
  "kiti-plugin",
  "kiti-plugins",
  "kiti-service",
  "kiti-template",
  "kiti-workflow",
  "miette",
+ "secrecy",
  "serde",
  "serde_json",
  "serde_norway",
@@ -2122,6 +2124,7 @@ dependencies = [
  "kiti-core",
  "miette",
  "reqwest",
+ "secrecy",
  "sha2 0.10.9",
  "tar",
  "tempfile",
@@ -2169,10 +2172,16 @@ dependencies = [
  "kiti-core",
  "kiti-day0",
  "kiti-kind",
+ "kiti-kube",
  "kiti-kubeadm",
  "kiti-nodes",
  "kiti-rke2",
+ "kiti-service",
  "miette",
+ "secrecy",
+ "serde",
+ "serde_norway",
+ "tempfile",
  "thiserror",
 ]
 
@@ -2185,6 +2194,7 @@ dependencies = [
  "miette",
  "rstest",
  "serde",
+ "serde_json",
  "serde_norway",
  "serde_path_to_error",
  "tempfile",
@@ -2232,6 +2242,7 @@ dependencies = [
  "base64 0.22.1",
  "bcrypt",
  "kiti-api",
+ "kiti-artifact",
  "kiti-config",
  "kiti-container",
  "kiti-core",
@@ -2246,6 +2257,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -2397,6 +2409,7 @@ dependencies = [
  "kiti-day0",
  "kiti-exec",
  "miette",
+ "secrecy",
  "serde",
  "serde_json",
  "serde_norway",
@@ -2462,6 +2475,7 @@ dependencies = [
 name = "kiti-nodes"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "kiti-api",
  "kiti-artifact",
  "kiti-config",
@@ -2470,12 +2484,14 @@ dependencies = [
  "kiti-executor",
  "kiti-ssh",
  "miette",
+ "secrecy",
  "serde",
  "serde_json",
  "serde_norway",
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2494,6 +2510,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2512,6 +2529,7 @@ dependencies = [
  "kiti-config",
  "kiti-core",
  "kiti-day0",
+ "kiti-exec",
  "kiti-ironic",
  "kiti-nodes",
  "kiti-ssh",
@@ -2653,16 +2671,23 @@ dependencies = [
 name = "kiti-service"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "kiti-api",
  "kiti-artifact",
  "kiti-config",
  "kiti-core",
  "kiti-day0",
+ "kiti-executor",
  "kiti-extensions",
  "kiti-helm",
  "kiti-kube",
+ "kiti-nodes",
  "kiti-oci",
+ "kiti-pki",
+ "kiti-template",
  "miette",
+ "reqwest",
+ "secrecy",
  "serde",
  "serde_json",
  "serde_norway",
@@ -2672,6 +2697,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

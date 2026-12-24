@@ -40,6 +40,13 @@
           "description": "BMC endpoint, e.g. `redfish://10.0.0.10/redfish/v1/Systems/1`.",
           "type": "string"
         },
+        "caFile": {
+          "description": "CA bundle (PEM) the BMC's HTTPS certificate chains to, relative to\nthe kit file. Used by `kiti doctor` and handed to Ironic.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "insecure": {
           "description": "Skip TLS verification of the BMC. Only for lab hardware.",
           "type": "boolean",
@@ -64,11 +71,35 @@
       ]
     },
     "BmcProtocol": {
-      "type": "string",
-      "enum": [
-        "redfish",
-        "redfish-virtualmedia",
-        "ipmi"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "redfish",
+            "redfish-virtualmedia",
+            "ipmi"
+          ]
+        },
+        {
+          "description": "Dell iDRAC over Redfish (network boot).",
+          "type": "string",
+          "const": "idrac-redfish"
+        },
+        {
+          "description": "Dell iDRAC over Redfish, booting from virtual media.",
+          "type": "string",
+          "const": "idrac-virtualmedia"
+        },
+        {
+          "description": "HPE iLO 5 or newer over Redfish.",
+          "type": "string",
+          "const": "ilo5-redfish"
+        },
+        {
+          "description": "Fujitsu iRMC.",
+          "type": "string",
+          "const": "irmc"
+        }
       ]
     },
     "BootMode": {
@@ -124,6 +155,35 @@
         }
       ]
     },
+    "CertKeyPair": {
+      "description": "A PEM certificate file and its private key.",
+      "type": "object",
+      "properties": {
+        "cert": {
+          "description": "PEM certificate, relative to the kit file.",
+          "type": "string"
+        },
+        "key": {
+          "description": "PEM private key (PKCS#8, PKCS#1 or SEC1).",
+          "$ref": "#/$defs/SecretRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cert",
+        "key"
+      ]
+    },
+    "CertificateUsage": {
+      "description": "Key usages of a service certificate, spelled as cert-manager does.",
+      "type": "string",
+      "enum": [
+        "digital signature",
+        "key encipherment",
+        "server auth",
+        "client auth"
+      ]
+    },
     "Cluster": {
       "description": "The Kubernetes cluster, selected by `provider`.",
       "oneOf": [
@@ -138,6 +198,11 @@
               "maximum": 255,
               "minimum": 0
             },
+            "kubelet": {
+              "description": "Extra `KubeletConfiguration` fields for every node, merged over the\nextensions' (`cpuManager`).",
+              "type": "object",
+              "additionalProperties": true
+            },
             "network": {
               "$ref": "#/$defs/ClusterNetwork",
               "default": {
@@ -146,7 +211,7 @@
               }
             },
             "portMappings": {
-              "description": "Ports published from the first control-plane container.",
+              "description": "Ports published from the first control-plane container, which is\nlabelled `ingress-ready=true` (where the catalog ingress runs).",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/PortMapping"
@@ -239,6 +304,10 @@
                 "null"
               ],
               "format": "ip"
+            },
+            "disableSwap": {
+              "description": "Turn swap off on every node, persistently: swap entries in\n`/etc/fstab` are commented out and swap units masked.",
+              "type": "boolean"
             },
             "ignorePreflightErrors": {
               "description": "kubeadm preflight checks to ignore (`Swap`, `SystemVerification`,\n…). Meant for test beds, not production nodes.",
@@ -333,6 +402,39 @@
             "controlPlaneEndpoint",
             "infrastructure"
           ]
+        },
+        {
+          "description": "A cluster kiti did not build, reached through a kubeconfig. kiti\ndeploys services on it and never changes or deletes the cluster.",
+          "type": "object",
+          "properties": {
+            "context": {
+              "description": "Context to use; the kubeconfig's `current-context` when omitted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kubeconfig": {
+              "description": "The kubeconfig, read on every use (`{file: ~/.kube/edge.yaml}`,\n`{env: EDGE_KUBECONFIG}`). Certificates must be embedded\n(`*-data`) or referenced by absolute path.",
+              "$ref": "#/$defs/SecretRef"
+            },
+            "provider": {
+              "type": "string",
+              "const": "existing"
+            },
+            "version": {
+              "description": "Expected Kubernetes version (`v1.34.1`); `kiti cluster build` fails\nwhen the server reports another one (a `+suffix` is ignored).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "kubeconfig"
+          ]
         }
       ]
     },
@@ -369,18 +471,50 @@
       ]
     },
     "CpuManager": {
-      "description": "Kubelet CPU manager.",
+      "description": "Kubelet CPU manager, resource reservations and topology manager.",
       "type": "object",
       "properties": {
+        "kubeReserved": {
+          "description": "Resources reserved for Kubernetes daemons (`cpu: 500m`,\n`memory: 1Gi`, `ephemeral-storage`, `pid`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "policy": {
           "$ref": "#/$defs/CpuManagerPolicy",
           "default": "static"
+        },
+        "policyOptions": {
+          "description": "Static policy options (`full-pcpus-only: \"true\"`, …).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "reservedCpus": {
           "description": "CPUs reserved for system daemons, e.g. `0-1`.",
           "type": [
             "string",
             "null"
+          ]
+        },
+        "systemReserved": {
+          "description": "Resources reserved for the OS daemons; same keys.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "topologyManagerPolicy": {
+          "description": "Topology manager policy; the kubelet's default (`none`) when omitted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TopologyManagerPolicy"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -484,16 +618,49 @@
           }
         },
         "ntp": {
-          "description": "NTP servers configured on nodes (chrony). Strongly recommended for\nmulti-node clusters.",
+          "description": "NTP servers configured on nodes (chrony or systemd-timesyncd).\nStrongly recommended for multi-node clusters.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
+        "pki": {
+          "description": "Bring-your-own certificate authority and registry certificate.",
+          "$ref": "#/$defs/HostPki"
+        },
         "proxy": {
           "anyOf": [
             {
               "$ref": "#/$defs/Proxy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "HostPki": {
+      "description": "Certificates the organisation provides instead of kiti generating them.",
+      "type": "object",
+      "properties": {
+        "ca": {
+          "description": "CA imported into the workspace at `kiti init` (it must be a CA,\nmatch its key and be valid); kiti issues every certificate from it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CertKeyPair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "registry": {
+          "description": "Server certificate of the local registry, used instead of one kiti\nissues. It must chain to the CA and name the Day-0 host address.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CertKeyPair"
             },
             {
               "type": "null"
@@ -519,6 +686,11 @@
             "type": "string"
           }
         },
+        "resourceManager": {
+          "description": "Let the plugin's resource manager place shared GPUs by memory and\nmillicores (needs the GPU Aware Scheduling extender). Node Feature\nDiscovery then publishes the `gpu.intel.com/` resource labels.",
+          "type": "boolean",
+          "default": false
+        },
         "sharedDevNum": {
           "description": "Containers that may share one GPU.",
           "type": "integer",
@@ -529,6 +701,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "IpamRoute": {
+      "type": "object",
+      "properties": {
+        "dst": {
+          "description": "Destination CIDR (`0.0.0.0/0`).",
+          "type": "string"
+        },
+        "gw": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dst"
+      ]
     },
     "KitKind": {
       "description": "`kind` of a [`Kit`] document.",
@@ -723,8 +915,15 @@
       ]
     },
     "NodeFeatureDiscovery": {
-      "description": "Node Feature Discovery with its default sources; no settings yet.",
+      "description": "Node Feature Discovery with its default sources.",
       "type": "object",
+      "properties": {
+        "rtKernel": {
+          "description": "Label nodes running a real-time kernel (`PREEMPT_RT`, or `-rt` in\nthe release) `kiti.dev/rt-kernel=true`.",
+          "type": "boolean",
+          "default": true
+        }
+      },
       "additionalProperties": false
     },
     "NodeNetwork": {
@@ -756,16 +955,47 @@
           "description": "Network boot from the Day-0 host; `image` is written to each node's\ndisk, then the cluster provider takes over over SSH.",
           "type": "object",
           "properties": {
+            "bootMode": {
+              "description": "Firmware boot mode of the machines.",
+              "$ref": "#/$defs/BootMode",
+              "default": "uefi"
+            },
             "image": {
               "description": "OS image written to the nodes.",
               "$ref": "#/$defs/OsImage"
             },
+            "kernelArgs": {
+              "description": "Kernel command-line arguments added to the installed OS\n(`isolcpus=2-3`, `hugepagesz=1G`). kiti adds them over SSH after\nthe first boot and reboots the node once.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "network": {
               "$ref": "#/$defs/ProvisioningNetwork"
+            },
+            "packages": {
+              "description": "Packages cloud-init installs at first boot. Needs a package\nrepository the nodes can reach.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "provider": {
               "type": "string",
               "const": "pxe"
+            },
+            "rootDevice": {
+              "description": "Disk the image is written to (`/dev/sda`); Ironic picks the\nsmallest disk of at least 4 GiB when omitted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "userData": {
+              "description": "Extra cloud-config merged into kiti's: lists (`runcmd`,\n`write_files`, `bootcmd`, `packages`, …) are appended, other keys\nadded. Keys kiti owns (users, SSH keys, host name) are refused.",
+              "type": "object",
+              "additionalProperties": true
             }
           },
           "additionalProperties": false,
@@ -886,10 +1116,11 @@
       ]
     },
     "Proxy": {
-      "description": "Proxy settings, propagated to the host, nodes and containers.",
+      "description": "Outbound HTTP(S) proxy. Used by kiti on the Day-0 host for downloads and\nimage mirroring, and written to nodes (environment and the container\nruntime / Kubernetes service units).",
       "type": "object",
       "properties": {
         "http": {
+          "description": "Proxy for `http://` targets (`http://proxy.corp:3128`). No user\ninfo: put the login in `username` / `password`.",
           "type": [
             "string",
             "null"
@@ -897,6 +1128,7 @@
           "format": "uri"
         },
         "https": {
+          "description": "Proxy for `https://` targets.",
           "type": [
             "string",
             "null"
@@ -904,11 +1136,28 @@
           "format": "uri"
         },
         "noProxy": {
-          "description": "Hosts, domains and CIDRs that bypass the proxy. Node addresses,\nthe host address and cluster CIDRs are always added.",
+          "description": "Hosts, domains and CIDRs that bypass the proxy. Localhost, the host\naddress, the registry, node addresses and cluster CIDRs are always\nadded.",
           "type": "array",
           "items": {
             "type": "string"
           }
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "username": {
+          "description": "Proxy login (basic auth), for both proxies.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -946,6 +1195,13 @@
           "default": 9000,
           "maximum": 65535,
           "minimum": 0
+        },
+        "upstream": {
+          "description": "Logins for the registries images are mirrored from (private\nregistries, authenticated Docker Hub). They take precedence over the\nuser's container auth file (`REGISTRY_AUTH_FILE`,\n`$DOCKER_CONFIG/config.json`, `~/.docker/config.json`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UpstreamLogin"
+          }
         },
         "url": {
           "description": "Registry URL; required for `external`, not allowed otherwise.",
@@ -1050,6 +1306,55 @@
         }
       ]
     },
+    "ServiceCertificate": {
+      "description": "A cert-manager `Certificate` for a service: a Secret `secretName` of\ntype `kubernetes.io/tls` (`tls.crt`, `tls.key`, `ca.crt`).",
+      "type": "object",
+      "properties": {
+        "dnsNames": {
+          "description": "DNS subject alternative names; the first is the common name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "duration": {
+          "description": "Lifetime (`2160h`); cert-manager renews at two thirds. cert-manager's\ndefault (90 days) when omitted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ipAddresses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
+        },
+        "issuer": {
+          "description": "`ClusterIssuer` to use. Default: [`KITI_CA_ISSUER`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secretName": {
+          "description": "Secret (and `Certificate`) name, a DNS-1123 subdomain.",
+          "type": "string"
+        },
+        "usages": {
+          "description": "Key usages. Default: `digital signature`, `server auth`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CertificateUsage"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secretName"
+      ]
+    },
     "ServiceSelection": {
       "type": "object",
       "properties": {
@@ -1075,8 +1380,22 @@
             "null"
           ]
         },
+        "tls": {
+          "description": "Certificates issued by cert-manager into the service's namespace\nbefore the service is deployed (cert-manager is selected for you).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServiceCertificate"
+          }
+        },
         "values": {
-          "description": "Values merged over the catalog defaults (Helm values for charts)."
+          "description": "Values merged over the catalog defaults (Helm values for charts).\nA map `{kitiSecret: <secret reference>}` anywhere in them (or in\n`valuesFiles`) is replaced by the secret at deploy time only:\n`adminPassword: {kitiSecret: {env: GRAFANA_PASSWORD}}`."
+        },
+        "valuesFiles": {
+          "description": "YAML files of values, relative to the kit, merged in order over\nthe catalog defaults and under `values`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "version": {
           "description": "Override the catalog version.",
@@ -1134,6 +1453,13 @@
         "policies"
       ]
     },
+    "SriovCapability": {
+      "type": "string",
+      "enum": [
+        "mac",
+        "ips"
+      ]
+    },
     "SriovDeviceType": {
       "type": "string",
       "enum": [
@@ -1141,9 +1467,160 @@
         "vfio-pci"
       ]
     },
+    "SriovIpam": {
+      "description": "IP address management of an SR-IOV network, by `type`: `host-local`\n(per-node range), `whereabouts` (cluster-wide, needs the whereabouts\nCNI) or `raw` (any CNI IPAM object in `config`, passed as is).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "gateway": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "ip"
+            },
+            "rangeEnd": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "ip"
+            },
+            "rangeStart": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "ip"
+            },
+            "routes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/IpamRoute"
+              }
+            },
+            "subnet": {
+              "description": "`10.56.217.0/24`.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "host-local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "subnet"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "exclude": {
+              "description": "CIDRs inside `range` never handed out.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "gateway": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "ip"
+            },
+            "range": {
+              "description": "`10.56.217.0/24`, or a sub-range `10.56.217.100-10.56.217.200/24`.",
+              "type": "string"
+            },
+            "routes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/IpamRoute"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "whereabouts"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "range"
+          ]
+        },
+        {
+          "description": "A CNI IPAM configuration, e.g. `{type: static, addresses: […]}`.",
+          "type": "object",
+          "properties": {
+            "config": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "type": {
+              "type": "string",
+              "const": "raw"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "config"
+          ]
+        }
+      ]
+    },
+    "SriovLinkState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "enable",
+            "disable"
+          ]
+        },
+        {
+          "description": "Follows the physical function.",
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
     "SriovNetwork": {
       "type": "object",
       "properties": {
+        "capabilities": {
+          "description": "CNI runtime capabilities the pods may request (`mac`, `ips`).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SriovCapability"
+          }
+        },
+        "ipam": {
+          "description": "IP address management; none (addresses set by the pods) when omitted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SriovIpam"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "linkState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SriovLinkState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "description": "Network (`NetworkAttachmentDefinition`) name, DNS-1123 label.",
           "type": "string"
@@ -1155,6 +1632,40 @@
         "resourceName": {
           "description": "Must match a policy `resourceName`.",
           "type": "string"
+        },
+        "spoofChk": {
+          "description": "MAC spoof checking on the VFs; the driver's default when omitted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "trust": {
+          "description": "Trusted VFs (may change their MAC, enter promiscuous mode).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "vlan": {
+          "description": "VLAN id of the VFs (1–4094); untagged when omitted.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "vlanQos": {
+          "description": "Priority (0–7) in the VLAN tag.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -1207,6 +1718,17 @@
             "null"
           ]
         },
+        "jump": {
+          "description": "Bastion the connection is tunnelled through (one hop, like\nOpenSSH's `ProxyJump`). Both host keys are verified.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshJump"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "key": {
           "description": "Private key. When neither `key` nor `password` is set, the SSH agent\nis used.",
           "anyOf": [
@@ -1242,6 +1764,99 @@
       "additionalProperties": false,
       "required": [
         "user"
+      ]
+    },
+    "SshJump": {
+      "description": "A jump host: either another node of the kit (`node`), whose address and\n`ssh` settings are used, or an explicit host (`address` and `user`).",
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "Host name or IP address of the jump host.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hostKey": {
+          "description": "Expected host public key of the jump host. When omitted the user's\n`known_hosts` must already contain it (never trusted on first use).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "Private key; with neither `key` nor `password`, the SSH agent.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "node": {
+          "description": "Name of a node in `spec.nodes` that serves as the jump host.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 22,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TopologyManagerPolicy": {
+      "type": "string",
+      "enum": [
+        "none",
+        "best-effort",
+        "restricted",
+        "single-numa-node"
+      ]
+    },
+    "UpstreamLogin": {
+      "description": "A login for one source registry.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "description": "Registry name as in image references (`docker.io`, `quay.io`,\n`registry.corp:5000`).",
+          "type": "string"
+        },
+        "password": {
+          "$ref": "#/$defs/SecretRef"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "username",
+        "password"
       ]
     }
   }

@@ -42,31 +42,61 @@ impl RenderedService {
     }
 }
 
-/// Render `svc` from the chart or manifests at `local`. `upgrade` selects
-/// upgrade hooks instead of install hooks; `kube_version` is the target
-/// cluster's (`v1.34.1`), when known.
+/// What a render may know about the target cluster.
+#[derive(Clone, Default)]
+pub struct RenderOptions {
+    /// Select upgrade hooks instead of install hooks.
+    pub upgrade: bool,
+    /// The cluster's version (`v1.34.1`), when known.
+    pub kube_version: Option<String>,
+    /// The cluster's API versions (`apps/v1`, `apps/v1/Deployment`),
+    /// added to the defaults of `.Capabilities.APIVersions`.
+    pub api_versions: Vec<String>,
+    /// Helm's `lookup`, backed by the cluster; without it `lookup`
+    /// returns an empty map (as `helm template` does).
+    pub lookup: Option<kiti_helm::LookupFn>,
+}
+
+impl std::fmt::Debug for RenderOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenderOptions")
+            .field("upgrade", &self.upgrade)
+            .field("kube_version", &self.kube_version)
+            .field("api_versions", &self.api_versions.len())
+            .field("lookup", &self.lookup.is_some())
+            .finish()
+    }
+}
+
+/// Render `svc` from the chart or manifests at `local` with `values`
+/// (the service's values, secrets resolved or replaced by placeholders).
 pub fn render_service(
     svc: &ResolvedService,
     local: &Path,
-    upgrade: bool,
-    kube_version: Option<String>,
+    values: serde_json::Value,
+    ro: RenderOptions,
 ) -> Result<RenderedService, ServiceError> {
+    let upgrade = ro.upgrade;
     if svc.entry.manifests.is_some() {
         let text = std::fs::read_to_string(local).map_err(|source| ServiceError::Io {
             path: local.to_owned(),
             source,
         })?;
+        let mut objects = parse_manifests(&text, &local.display().to_string())?;
+        crate::patch::apply_patches(svc.name(), &svc.entry.patches, &mut objects)?;
         return Ok(RenderedService {
-            objects: parse_manifests(&text, &local.display().to_string())?,
+            objects,
             ..RenderedService::default()
         });
     }
     let chart = Chart::load(local)?;
     let mut opts = ReleaseOptions::new(svc.name(), &svc.namespace);
-    opts.values = svc.values.clone();
+    opts.values = values;
     opts.include_crds = true;
     opts.is_upgrade = upgrade;
-    opts.kube_version = kube_version;
+    opts.kube_version = ro.kube_version;
+    opts.api_versions = ro.api_versions;
+    opts.lookup = ro.lookup;
     let r = kiti_helm::render(&chart, &opts)?;
     let mut objects = Vec::new();
     for m in r.crds.iter().chain(&r.manifests) {
@@ -108,5 +138,6 @@ pub fn render_service(
     }
     pre.sort_by_key(|h| h.weight);
     post.sort_by_key(|h| h.weight);
+    crate::patch::apply_patches(svc.name(), &svc.entry.patches, &mut objects)?;
     Ok(RenderedService { objects, pre, post })
 }

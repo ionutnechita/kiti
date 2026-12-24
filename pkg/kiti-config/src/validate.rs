@@ -16,6 +16,28 @@ use kiti_api::v1alpha1::{
 };
 use serde::Serialize;
 
+/// cloud-config keys kiti sets for PXE nodes (kept in sync with
+/// `kiti_os::RESERVED_USER_DATA`).
+const RESERVED_USER_DATA: &[&str] = &[
+    "hostname",
+    "fqdn",
+    "preserve_hostname",
+    "prefer_fqdn_over_hostname",
+    "users",
+    "user",
+    "groups",
+    "disable_root",
+    "ssh_pwauth",
+    "ssh_deletekeys",
+    "ssh_keys",
+    "ssh_genkeytypes",
+    "ssh_authorized_keys",
+    "ssh",
+    "chpasswd",
+    "password",
+    "ntp",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -96,6 +118,8 @@ impl Validator {
         self.services(kit);
         self.extensions(kit);
         self.host(kit);
+        self.node_access(kit);
+        self.outbound(kit);
     }
 
     fn registry(&mut self, kit: &Kit) {
@@ -345,6 +369,7 @@ impl Validator {
                 }
             }
             Cluster::Capi(capi) => self.capi(kit, capi),
+            Cluster::Existing(e) => self.secret("spec.cluster.kubeconfig", Some(&e.kubeconfig)),
         }
     }
 
@@ -518,18 +543,20 @@ impl Validator {
                     let scheme = b.address.split_once("://").map_or("", |(s, _)| s);
                     let ok = match b.protocol {
                         kiti_api::v1alpha1::BmcProtocol::Ipmi => scheme == "ipmi",
-                        _ => matches!(
-                            scheme.split_once('+').map_or(scheme, |(f, t)| {
+                        kiti_api::v1alpha1::BmcProtocol::Irmc => scheme == "irmc",
+                        proto => {
+                            let family = scheme.split_once('+').map_or(scheme, |(f, t)| {
                                 if matches!(t, "http" | "https") { f } else { "" }
-                            }),
-                            "redfish" | "redfish-virtualmedia" | "http" | "https"
-                        ),
+                            });
+                            matches!(family, "redfish" | "http" | "https")
+                                || family == proto.scheme()
+                        }
                     };
                     if !ok {
                         self.error(
                             "os.bmc.address",
                             format!("{p}.bmc.address"),
-                            "expected redfish[+http|+https]://host/redfish/v1/Systems/<id> or ipmi://host",
+                            "expected <protocol>[+http|+https]://host/redfish/v1/Systems/<id> (redfish, idrac-redfish, …), irmc://host or ipmi://host",
                         );
                     }
                 }
@@ -594,6 +621,90 @@ impl Validator {
                     format!("`{}` selected twice", s.name),
                 );
             }
+            if let Some(v) = &s.values {
+                self.value_secrets(&format!("spec.services.selected[{i}].values"), v);
+            }
+            self.service_tls(&format!("spec.services.selected[{i}].tls"), &s.tls);
+        }
+    }
+
+    /// Per-service certificates (`tls`).
+    fn service_tls(&mut self, path: &str, certs: &[kiti_api::v1alpha1::ServiceCertificate]) {
+        let mut names = HashSet::new();
+        for (j, c) in certs.iter().enumerate() {
+            let p = format!("{path}[{j}]");
+            if !is_dns_subdomain(&c.secret_name) {
+                self.error(
+                    "service.tls-name",
+                    format!("{p}.secretName"),
+                    "must be a DNS-1123 subdomain (a-z, 0-9, '-', '.')",
+                );
+            }
+            if !names.insert(c.secret_name.as_str()) {
+                self.error(
+                    "service.tls-duplicate",
+                    format!("{p}.secretName"),
+                    format!("`{}` used twice", c.secret_name),
+                );
+            }
+            if c.dns_names.is_empty() && c.ip_addresses.is_empty() {
+                self.error(
+                    "service.tls-san",
+                    p.clone(),
+                    "needs at least one of `dnsNames`, `ipAddresses`",
+                );
+            }
+            for (k, n) in c.dns_names.iter().enumerate() {
+                let host = n.strip_prefix("*.").unwrap_or(n);
+                if !is_dns_subdomain(host) {
+                    self.error(
+                        "service.tls-dns",
+                        format!("{p}.dnsNames[{k}]"),
+                        format!("`{n}` is not a DNS name"),
+                    );
+                }
+            }
+            if c.duration
+                .is_some_and(|d| d < std::time::Duration::from_hours(1))
+            {
+                self.error(
+                    "service.tls-duration",
+                    format!("{p}.duration"),
+                    "cert-manager needs at least one hour",
+                );
+            }
+        }
+    }
+
+    /// `{kitiSecret: <ref>}` placeholders in service values.
+    fn value_secrets(&mut self, path: &str, v: &serde_json::Value) {
+        use kiti_api::v1alpha1::{VALUE_SECRET_KEY, value_secret};
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(r) = value_secret(v) {
+                    match r {
+                        Ok(r) => self.secret(path, Some(&r)),
+                        Err(e) => self.error("service.values-secret", path, e),
+                    }
+                    return;
+                }
+                if m.contains_key(VALUE_SECRET_KEY) {
+                    self.error(
+                        "service.values-secret",
+                        path,
+                        format!("`{VALUE_SECRET_KEY}` must be the only key of its map"),
+                    );
+                }
+                for (k, x) in m {
+                    self.value_secrets(&format!("{path}.{k}"), x);
+                }
+            }
+            serde_json::Value::Array(a) => {
+                for (i, x) in a.iter().enumerate() {
+                    self.value_secrets(&format!("{path}[{i}]"), x);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -615,18 +726,66 @@ impl Validator {
         let ext = &kit.spec.extensions;
         if let Some(cm) = &ext.cpu_manager {
             let path = "spec.extensions.cpuManager.reservedCpus";
+            // The static policy needs CPUs held back: a CPU list, or a CPU
+            // quantity in `kubeReserved`/`systemReserved`.
+            let cpu_reserved =
+                cm.kube_reserved.contains_key("cpu") || cm.system_reserved.contains_key("cpu");
             match &cm.reserved_cpus {
                 Some(c) if !is_cpu_list(c) => self.error(
                     "cpu-manager.cpus",
                     path,
                     format!("`{c}` is not a CPU list like `0-1,4`"),
                 ),
-                None if cm.policy == CpuManagerPolicy::Static => self.error(
+                None if cm.policy == CpuManagerPolicy::Static && !cpu_reserved => self.error(
                     "cpu-manager.reserved",
                     path,
                     "the static policy needs CPUs reserved for system daemons",
                 ),
                 _ => {}
+            }
+            for (field, map) in [
+                ("kubeReserved", &cm.kube_reserved),
+                ("systemReserved", &cm.system_reserved),
+            ] {
+                for (k, v) in map {
+                    if !matches!(k.as_str(), "cpu" | "memory" | "ephemeral-storage" | "pid") {
+                        self.error(
+                            "cpu-manager.reserved-resource",
+                            format!("spec.extensions.cpuManager.{field}.{k}"),
+                            "one of `cpu`, `memory`, `ephemeral-storage`, `pid`",
+                        );
+                    } else if v.trim().is_empty() || v.contains([',', '=']) {
+                        self.error(
+                            "cpu-manager.reserved-resource",
+                            format!("spec.extensions.cpuManager.{field}.{k}"),
+                            format!("`{v}` is not a quantity like `500m` or `1Gi`"),
+                        );
+                    }
+                }
+            }
+            for (k, v) in &cm.policy_options {
+                let p = format!("spec.extensions.cpuManager.policyOptions.{k}");
+                if cm.policy != CpuManagerPolicy::Static {
+                    self.error(
+                        "cpu-manager.policy-options",
+                        p.clone(),
+                        "policy options need the static policy",
+                    );
+                }
+                if v != "true" && v != "false" {
+                    self.error(
+                        "cpu-manager.policy-options",
+                        p.clone(),
+                        "must be \"true\" or \"false\"",
+                    );
+                }
+                if !CPU_POLICY_OPTIONS.contains(&k.as_str()) {
+                    self.warn(
+                        "cpu-manager.policy-option",
+                        p,
+                        format!("not a known option ({})", CPU_POLICY_OPTIONS.join(", ")),
+                    );
+                }
             }
         }
         if let Some(gpu) = &ext.gpu {
@@ -741,6 +900,249 @@ impl Validator {
                     format!("no policy provides `{}`", n.resource_name),
                 );
             }
+            if n.vlan.is_some_and(|v| v > 4094) {
+                self.error("sriov.vlan", format!("{path}.vlan"), "must be 0 to 4094");
+            }
+            if let Some(q) = n.vlan_qos {
+                if q > 7 {
+                    self.error("sriov.vlan", format!("{path}.vlanQos"), "must be 0 to 7");
+                }
+                if n.vlan.is_none_or(|v| v == 0) {
+                    self.error(
+                        "sriov.vlan",
+                        format!("{path}.vlanQos"),
+                        "needs a `vlan` (QoS rides in the VLAN tag)",
+                    );
+                }
+            }
+            if let Some(ipam) = &n.ipam {
+                self.sriov_ipam(&format!("{path}.ipam"), ipam);
+            }
+        }
+    }
+
+    fn sriov_ipam(&mut self, path: &str, ipam: &kiti_api::v1alpha1::SriovIpam) {
+        use kiti_api::v1alpha1::{IpamRoute, SriovIpam};
+        let routes = |v: &mut Self, rs: &[IpamRoute]| {
+            for (i, r) in rs.iter().enumerate() {
+                if !is_cidr(&r.dst) {
+                    v.error(
+                        "sriov.ipam",
+                        format!("{path}.routes[{i}].dst"),
+                        format!("`{}` is not a CIDR", r.dst),
+                    );
+                }
+            }
+        };
+        match ipam {
+            SriovIpam::HostLocal(h) => {
+                if !is_cidr(&h.subnet) {
+                    self.error(
+                        "sriov.ipam",
+                        format!("{path}.subnet"),
+                        format!("`{}` is not a CIDR", h.subnet),
+                    );
+                }
+                if let (Some(a), Some(b)) = (h.range_start, h.range_end) {
+                    self.range(path, a, b);
+                }
+                routes(self, &h.routes);
+            }
+            SriovIpam::Whereabouts(w) => {
+                // `10.0.0.0/24` or `10.0.0.10-10.0.0.20/24`.
+                let ok = match w.range.split_once('-') {
+                    None => is_cidr(&w.range),
+                    Some((start, rest)) => start.parse::<IpAddr>().is_ok() && is_cidr(rest),
+                };
+                if !ok {
+                    self.error(
+                        "sriov.ipam",
+                        format!("{path}.range"),
+                        format!("`{}` is not a CIDR or `start-end/prefix`", w.range),
+                    );
+                }
+                for (i, e) in w.exclude.iter().enumerate() {
+                    if !is_cidr(e) {
+                        self.error(
+                            "sriov.ipam",
+                            format!("{path}.exclude[{i}]"),
+                            format!("`{e}` is not a CIDR"),
+                        );
+                    }
+                }
+                routes(self, &w.routes);
+            }
+            SriovIpam::Raw(r) => {
+                if !r
+                    .config
+                    .get("type")
+                    .is_some_and(serde_json::Value::is_string)
+                {
+                    self.error(
+                        "sriov.ipam",
+                        format!("{path}.config.type"),
+                        "a CNI IPAM configuration needs a `type`",
+                    );
+                }
+            }
+        }
+    }
+
+    /// SSH jump hosts, BMC drivers and CAs, node labels, PXE
+    /// customisation, bring-your-own PKI.
+    fn node_access(&mut self, kit: &Kit) {
+        let nodes = &kit.spec.nodes;
+        for (i, n) in nodes.iter().enumerate() {
+            let p = format!("spec.nodes[{i}]");
+            if let Some(j) = n.ssh.as_ref().and_then(|s| s.jump.as_ref()) {
+                let jp = format!("{p}.ssh.jump");
+                match (&j.node, &j.address) {
+                    (Some(name), None) => {
+                        match nodes.iter().find(|o| &o.name == name) {
+                            None => self.error(
+                                "ssh.jump",
+                                format!("{jp}.node"),
+                                format!("no node `{name}` in spec.nodes"),
+                            ),
+                            Some(o) if o.name == n.name => {
+                                self.error("ssh.jump", format!("{jp}.node"), "a node cannot be its own jump host");
+                            }
+                            Some(o) if o.ssh.is_none() => self.error(
+                                "ssh.jump",
+                                format!("{jp}.node"),
+                                format!("node `{name}` has no `ssh` settings"),
+                            ),
+                            Some(o) if o.ssh.as_ref().is_some_and(|s| s.jump.is_some()) => self.error(
+                                "ssh.jump",
+                                format!("{jp}.node"),
+                                format!("node `{name}` is reached through a jump host itself; only one hop is supported"),
+                            ),
+                            Some(_) => {}
+                        }
+                        if j.user.is_some()
+                            || j.key.is_some()
+                            || j.password.is_some()
+                            || j.host_key.is_some()
+                        {
+                            self.error(
+                                "ssh.jump",
+                                jp.clone(),
+                                "with `node`, the jump host's own `ssh` settings are used: drop user, key, password and hostKey",
+                            );
+                        }
+                    }
+                    (None, Some(a)) => {
+                        if a.trim().is_empty() {
+                            self.error("ssh.jump", format!("{jp}.address"), "must not be empty");
+                        }
+                        if j.port == 0 {
+                            self.error("port", format!("{jp}.port"), "must not be 0");
+                        }
+                        self.secret(&format!("{jp}.key"), j.key.as_ref());
+                        self.secret(&format!("{jp}.password"), j.password.as_ref());
+                        if j.host_key.is_none() {
+                            self.warn(
+                                "ssh.jump.host-key",
+                                format!("{jp}.hostKey"),
+                                "not pinned: the jump host must already be in ~/.ssh/known_hosts (it is never trusted on first use)",
+                            );
+                        }
+                    }
+                    _ => self.error("ssh.jump", jp, "set exactly one of `node` and `address`"),
+                }
+            }
+            if let Some(b) = &n.bmc {
+                if b.ca_file.is_some()
+                    && !b.protocol.is_redfish()
+                    && b.protocol != kiti_api::v1alpha1::BmcProtocol::Irmc
+                {
+                    self.warn(
+                        "bmc.ca",
+                        format!("{p}.bmc.caFile"),
+                        "ignored: IPMI has no TLS",
+                    );
+                }
+                if b.ca_file.is_some() && b.insecure {
+                    self.error(
+                        "bmc.ca",
+                        format!("{p}.bmc.caFile"),
+                        "conflicts with `insecure: true`",
+                    );
+                }
+                if b.ca_file.is_some() && matches!(kit.spec.cluster, Cluster::Capi(_)) {
+                    self.warn(
+                        "bmc.ca",
+                        format!("{p}.bmc.caFile"),
+                        "used by `kiti doctor` only: the Bare Metal Operator has no per-host CA; Ironic verifies the BMC against its system CAs",
+                    );
+                }
+            }
+            for k in n.labels.keys() {
+                if matches!(k.as_str(), "kiti.dev/cluster" | "kiti.dev/role") {
+                    self.error("node.labels", format!("{p}.labels.{k}"), "set by kiti");
+                }
+            }
+        }
+        if let Some(Os::Pxe(pxe)) = &kit.spec.os {
+            if let Some(dev) = &pxe.root_device
+                && dev.strip_prefix("/dev/").is_none_or(str::is_empty)
+            {
+                self.error(
+                    "os.root-device",
+                    "spec.os.rootDevice",
+                    "expected a device path such as `/dev/sda`",
+                );
+            }
+            for (i, a) in pxe.kernel_args.iter().enumerate() {
+                let plain = !a.is_empty()
+                    && a.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.,:=/+-@".contains(&b));
+                if !plain {
+                    self.error(
+                        "os.kernel-args",
+                        format!("spec.os.kernelArgs[{i}]"),
+                        "one argument per entry, from [A-Za-z0-9_.,:=/+-@] (no spaces or quotes)",
+                    );
+                }
+            }
+            for (i, pkg) in pxe.packages.iter().enumerate() {
+                if pkg.trim().is_empty() || pkg.contains(char::is_whitespace) {
+                    self.error(
+                        "os.packages",
+                        format!("spec.os.packages[{i}]"),
+                        "one package name per entry",
+                    );
+                }
+            }
+            for k in pxe.user_data.keys() {
+                if RESERVED_USER_DATA.contains(&k.as_str()) {
+                    self.error(
+                        "os.user-data",
+                        format!("spec.os.userData.{k}"),
+                        "set by kiti (login user, SSH keys, host name, `spec.host.ntp`)",
+                    );
+                }
+            }
+        }
+        let pki = &kit.spec.host.pki;
+        for (field, pair) in [("ca", &pki.ca), ("registry", &pki.registry)] {
+            if let Some(pair) = pair {
+                self.secret(&format!("spec.host.pki.{field}.key"), Some(&pair.key));
+            }
+        }
+        if pki.registry.is_some() && kit.spec.registry.backend == RegistryBackend::External {
+            self.warn(
+                "pki.registry",
+                "spec.host.pki.registry",
+                "ignored: an external registry brings its own certificate",
+            );
+        }
+        if pki.registry.is_some() && pki.ca.is_none() {
+            self.error(
+                "pki.registry",
+                "spec.host.pki.registry",
+                "requires `spec.host.pki.ca`: the certificate must chain to the workspace CA",
+            );
         }
     }
 
@@ -752,6 +1154,57 @@ impl Validator {
                 "spec.host.ntp",
                 "no NTP servers: clock drift between nodes breaks certificates and etcd",
             );
+        }
+    }
+
+    /// `spec.host.proxy` and `spec.registry.upstream`.
+    fn outbound(&mut self, kit: &Kit) {
+        if let Some(p) = &kit.spec.host.proxy {
+            for (field, url) in [("http", &p.http), ("https", &p.https)] {
+                let Some(u) = url else { continue };
+                let path = format!("spec.host.proxy.{field}");
+                if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+                    self.error(
+                        "host.proxy.url",
+                        &path,
+                        "must be an `http://` or `https://` URL with a host",
+                    );
+                }
+                if !u.username().is_empty() || u.password().is_some() {
+                    self.error(
+                        "host.proxy.url",
+                        &path,
+                        "must not contain a login; use `username` and `password` (a secret reference)",
+                    );
+                }
+            }
+            if p.password.is_some() && p.username.is_none() {
+                self.error(
+                    "host.proxy.login",
+                    "spec.host.proxy.username",
+                    "required with `password`",
+                );
+            }
+            self.secret("spec.host.proxy.password", p.password.as_ref());
+        }
+        let mut hosts = HashSet::new();
+        for (i, u) in kit.spec.registry.upstream.iter().enumerate() {
+            let path = format!("spec.registry.upstream[{i}]");
+            if u.host.is_empty() || u.host.contains(['/', ' ']) || u.host.contains("://") {
+                self.error(
+                    "registry.upstream.host",
+                    format!("{path}.host"),
+                    "must be a registry name as in image references (`docker.io`, `host:port`)",
+                );
+            }
+            if !hosts.insert(u.host.to_ascii_lowercase()) {
+                self.error(
+                    "registry.upstream.duplicate",
+                    format!("{path}.host"),
+                    format!("`{}` listed twice", u.host),
+                );
+            }
+            self.secret(&format!("{path}.password"), Some(&u.password));
         }
     }
 
@@ -851,6 +1304,21 @@ fn is_kube_version(s: &str) -> bool {
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// Static CPU manager policy options the kubelet knows.
+const CPU_POLICY_OPTIONS: &[&str] = &[
+    "full-pcpus-only",
+    "distribute-cpus-across-numa",
+    "align-by-socket",
+    "distribute-cpus-across-cores",
+    "strict-cpu-reservation",
+    "prefer-align-cpus-by-uncorecache",
+];
+
+/// DNS-1123 subdomain: dot-separated labels, at most 253 characters.
+fn is_dns_subdomain(s: &str) -> bool {
+    s.len() <= 253 && s.split('.').all(is_dns_label)
 }
 
 fn is_cidr(s: &str) -> bool {

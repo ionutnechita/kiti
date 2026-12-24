@@ -12,6 +12,21 @@ use crate::ServiceError;
 /// The catalog shipped with kiti.
 pub const BUILTIN_CATALOG: &str = include_str!("../../../data/catalog/services.yaml");
 
+/// Files the built-in catalog's `path` sources name, shipped in the
+/// binary (`path` relative to `data/catalog/`).
+const BUILTIN_FILES: &[(&str, &str)] = &[(
+    "manifests/local-path-storage.yaml",
+    include_str!("../../../data/catalog/manifests/local-path-storage.yaml"),
+)];
+
+/// The content of a built-in catalog file.
+pub(crate) fn builtin_file(path: &Path) -> Option<&'static str> {
+    BUILTIN_FILES
+        .iter()
+        .find(|(p, _)| Path::new(p) == path)
+        .map(|(_, text)| *text)
+}
+
 /// A catalog and the directory its relative paths resolve against
 /// (`None` for the built-in catalog).
 #[derive(Clone, Debug)]
@@ -53,7 +68,8 @@ fn check_entry(s: &CatalogService) -> Result<(), String> {
     let source = match (&s.chart, &s.manifests) {
         (Some(c), None) => c,
         (None, Some(m)) => m,
-        _ => return Err("needs exactly one of `chart`, `manifests`".into()),
+        (None, None) if s.executor.is_some() => return Ok(()),
+        _ => return Err("needs exactly one of `chart`, `manifests` (or only `executor`)".into()),
     };
     check_source(source)
 }
@@ -118,6 +134,22 @@ mod tests {
                 .iter()
                 .any(|s| s.name == "ingress-nginx")
         );
+    }
+
+    #[test]
+    fn builtin_path_sources_are_shipped() {
+        let c = parse("built-in", BUILTIN_CATALOG, None).unwrap();
+        for s in &c.catalog.spec.services {
+            let src = s.chart.as_ref().or(s.manifests.as_ref()).unwrap();
+            if let Some(p) = &src.path {
+                assert!(
+                    builtin_file(p).is_some(),
+                    "{} needs {}",
+                    s.name,
+                    p.display()
+                );
+            }
+        }
     }
 
     #[test]

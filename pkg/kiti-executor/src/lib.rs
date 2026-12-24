@@ -18,5 +18,5 @@ mod spec;
 pub use error::ExecutorError;
 pub use inventory::{Inventory, Target};
 pub use report::{Report, Status, StepReport, TargetResult};
-pub use run::{RunOptions, Runner};
+pub use run::{ImagePusher, PushImageFn, RunOptions, Runner};
 pub use spec::{load_spec, validate_spec};

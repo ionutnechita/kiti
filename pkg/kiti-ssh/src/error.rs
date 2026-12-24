@@ -129,6 +129,32 @@ pub enum SshError {
     #[error("invalid environment variable name `{name}`")]
     #[diagnostic(code(kiti::ssh::env_name))]
     EnvName { name: String },
+
+    #[error("via jump host {jump}")]
+    #[diagnostic(code(kiti::ssh::jump))]
+    Jump {
+        jump: String,
+        #[source]
+        source: Box<SshError>,
+    },
+
+    #[error("jump host {jump} could not open a tunnel to {target}")]
+    #[diagnostic(
+        code(kiti::ssh::tunnel),
+        help(
+            "check that the jump host reaches the target and allows TCP forwarding (`AllowTcpForwarding`)"
+        )
+    )]
+    Tunnel {
+        jump: String,
+        target: String,
+        #[source]
+        source: russh::Error,
+    },
+
+    #[error("jump host {jump} has a jump host itself; only one hop is supported")]
+    #[diagnostic(code(kiti::ssh::jump_chain))]
+    JumpChain { jump: String },
 }
 
 impl SshError {
@@ -136,9 +162,11 @@ impl SshError {
     /// full detail stays in the source.
     fn summary(&self) -> &'static str {
         match self {
-            Self::Connect { .. } | Self::ConnectTimeout { .. } | Self::Handshake { .. } => {
-                "SSH connection failed"
-            }
+            Self::Connect { .. }
+            | Self::ConnectTimeout { .. }
+            | Self::Handshake { .. }
+            | Self::Tunnel { .. }
+            | Self::JumpChain { .. } => "SSH connection failed",
             Self::HostKeyUnknown { .. }
             | Self::HostKeyMismatch { .. }
             | Self::HostKeyRevoked { .. }
@@ -151,6 +179,15 @@ impl SshError {
             Self::Session { .. } => "SSH session failed",
             Self::Sftp { .. } => "SFTP transfer failed",
             Self::EnvName { .. } => "invalid command",
+            Self::Jump { source, .. } => source.summary(),
+        }
+    }
+
+    /// The error itself, or the jump host's error it wraps.
+    pub fn innermost(&self) -> &SshError {
+        match self {
+            Self::Jump { source, .. } => source.innermost(),
+            other => other,
         }
     }
 

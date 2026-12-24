@@ -39,6 +39,16 @@ pub enum OciError {
     )]
     InvalidCaBundle { reason: String },
 
+    #[error("cannot read registry auth file `{}`: {reason}", path.display())]
+    #[diagnostic(
+        code(kiti::oci::auth_file),
+        help("fix or remove the file, or point `REGISTRY_AUTH_FILE` / `DOCKER_CONFIG` elsewhere")
+    )]
+    AuthFile {
+        path: std::path::PathBuf,
+        reason: String,
+    },
+
     #[error("invalid proxy configuration: {reason}")]
     #[diagnostic(code(kiti::oci::proxy))]
     Proxy { reason: String },
@@ -134,6 +144,13 @@ pub enum OciError {
         target: String,
         reason: &'static str,
     },
+
+    #[error("invalid image archive `{}`: {reason}", path.display())]
+    #[diagnostic(
+        code(kiti::oci::invalid_archive),
+        help("pass `docker save` output, or an OCI image layout (directory or tarball)")
+    )]
+    InvalidArchive { path: PathBuf, reason: String },
 
     #[error("I/O error on `{}`", path.display())]
     #[diagnostic(code(kiti::oci::io))]

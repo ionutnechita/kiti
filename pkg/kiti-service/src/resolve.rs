@@ -2,10 +2,10 @@
 //! From a kit's selection to an ordered list of services.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kiti_api::v1alpha1::{CatalogService, ServiceSelection};
+use kiti_api::v1alpha1::{CatalogService, ServiceCertificate, ServiceSelection};
 use serde_json::Value;
 
 use crate::{Catalog, ServiceError};
@@ -23,19 +23,39 @@ pub struct ResolvedService {
     /// Catalog defaults with the kit's values merged over them.
     pub values: Value,
     pub timeout: Duration,
+    /// Certificates issued before the service is deployed.
+    pub tls: Vec<ServiceCertificate>,
 }
 
 impl ResolvedService {
     pub fn name(&self) -> &str {
         &self.entry.name
     }
+
+    /// `dependsOn`, plus cert-manager for services with certificates.
+    fn dependencies(&self) -> impl Iterator<Item = &str> {
+        let cm = kiti_extensions::CERT_MANAGER;
+        let tls = (!self.tls.is_empty() && self.name() != cm).then_some(cm);
+        self.entry.depends_on.iter().map(String::as_str).chain(tls)
+    }
 }
 
 /// Resolve the enabled selections against `catalogs`, dependencies first
-/// (otherwise in selection order).
+/// (otherwise in selection order), for no particular cluster provider.
 pub fn resolve(
     selected: &[ServiceSelection],
     catalogs: &[Catalog],
+) -> Result<Vec<ResolvedService>, ServiceError> {
+    resolve_for(selected, catalogs, None)
+}
+
+/// [`resolve`] for the cluster `provider` (`kind`, `rke2`, …): entries
+/// limited to other providers are errors, and the entries'
+/// `providerValues` for it are merged over their `values`.
+pub fn resolve_for(
+    selected: &[ServiceSelection],
+    catalogs: &[Catalog],
+    provider: Option<&str>,
 ) -> Result<Vec<ResolvedService>, ServiceError> {
     // name -> versions (later catalogs override same name+version).
     let mut index: BTreeMap<&str, Vec<(&CatalogService, Option<&PathBuf>)>> = BTreeMap::new();
@@ -69,10 +89,26 @@ pub fn resolve(
                         .join(", "),
                 })?,
         };
+        if let Some(p) = provider
+            && !entry.providers.is_empty()
+            && !entry.providers.iter().any(|x| x == p)
+        {
+            return Err(ServiceError::Provider {
+                service: sel.name.clone(),
+                provider: p.to_owned(),
+                supported: entry.providers.join(", "),
+            });
+        }
         let mut values = entry
             .values
             .clone()
             .unwrap_or_else(|| Value::Object(serde_json::Map::default()));
+        if let Some(v) = provider.and_then(|p| entry.provider_values.get(p)) {
+            merge_values(&mut values, v);
+        }
+        for f in &sel.values_files {
+            merge_values(&mut values, &read_values_file(f)?);
+        }
         if let Some(v) = &sel.values {
             merge_values(&mut values, v);
         }
@@ -85,14 +121,36 @@ pub fn resolve(
                 .unwrap_or_else(|| entry.namespace.clone()),
             values,
             timeout: sel.timeout.or(entry.timeout).unwrap_or(DEFAULT_TIMEOUT),
+            tls: sel.tls.clone(),
         });
     }
     order(out)
 }
 
+/// A YAML values file (`valuesFiles` entries are made absolute by the
+/// caller, against the kit's directory).
+fn read_values_file(path: &Path) -> Result<Value, ServiceError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ServiceError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let v: Value = serde_norway::from_str(&text).map_err(|e| ServiceError::ValuesFile {
+        path: path.to_owned(),
+        message: e.to_string(),
+    })?;
+    match v {
+        Value::Object(_) => Ok(v),
+        Value::Null => Ok(Value::Object(serde_json::Map::default())),
+        _ => Err(ServiceError::ValuesFile {
+            path: path.to_owned(),
+            message: "expected a map of values".into(),
+        }),
+    }
+}
+
 /// Helm value semantics: maps merge deeply, anything else is replaced,
 /// `null` removes the key.
-fn merge_values(base: &mut Value, overlay: &Value) {
+pub(crate) fn merge_values(base: &mut Value, overlay: &Value) {
     match (base, overlay) {
         (Value::Object(b), Value::Object(o)) => {
             for (k, v) in o {
@@ -117,11 +175,11 @@ fn order(services: Vec<ResolvedService>) -> Result<Vec<ResolvedService>, Service
         .map(|(i, s)| (s.name().to_owned(), i))
         .collect();
     for s in &services {
-        for d in &s.entry.depends_on {
+        for d in s.dependencies() {
             if !pos.contains_key(d) {
                 return Err(ServiceError::MissingDependency {
                     service: s.name().to_owned(),
-                    dependency: d.clone(),
+                    dependency: d.to_owned(),
                 });
             }
         }
@@ -130,7 +188,7 @@ fn order(services: Vec<ResolvedService>) -> Result<Vec<ResolvedService>, Service
     let mut order = Vec::with_capacity(services.len());
     while order.len() < services.len() {
         let next = (0..services.len())
-            .find(|&i| !done[i] && services[i].entry.depends_on.iter().all(|d| done[pos[d]]));
+            .find(|&i| !done[i] && services[i].dependencies().all(|d| done[pos[d]]));
         let Some(i) = next else {
             let stuck: Vec<&str> = (0..services.len())
                 .filter(|&i| !done[i])
@@ -195,6 +253,31 @@ spec:
     }
 
     #[test]
+    fn values_files_merge_between_catalog_and_inline_values() {
+        let cats = [parse_for_test(CAT).unwrap()];
+        let d = tempfile::tempdir().unwrap();
+        let f1 = d.path().join("one.yaml");
+        let f2 = d.path().join("two.yaml");
+        std::fs::write(&f1, "a: 10\nnested: {x: 5, z: 1}\n").unwrap();
+        std::fs::write(&f2, "nested: {z: 2}\nb: {kitiSecret: {env: PW}}\n").unwrap();
+        let mut s = sel(json!([{"name": "db"}, {"name": "app", "values": {"nested": {"x": 7}}}]));
+        s[1].values_files = vec![f1, f2];
+        let r = resolve(&s, &cats).unwrap();
+        assert_eq!(
+            r[1].values,
+            json!({"a": 10, "nested": {"x": 7, "y": 2, "z": 2}, "b": {"kitiSecret": {"env": "PW"}}})
+        );
+        s[1].values_files = vec![d.path().join("missing.yaml")];
+        assert!(matches!(resolve(&s, &cats), Err(ServiceError::Io { .. })));
+        std::fs::write(d.path().join("list.yaml"), "[1, 2]\n").unwrap();
+        s[1].values_files = vec![d.path().join("list.yaml")];
+        assert!(matches!(
+            resolve(&s, &cats),
+            Err(ServiceError::ValuesFile { .. })
+        ));
+    }
+
+    #[test]
     fn reports_problems() {
         let cats = [parse_for_test(CAT).unwrap()];
         let err = |v| resolve(&sel(v), &cats).unwrap_err();
@@ -213,6 +296,67 @@ spec:
         assert!(matches!(
             err(json!([{"name": "loop1"}, {"name": "loop2"}])),
             ServiceError::Cycle(_)
+        ));
+    }
+
+    #[test]
+    fn provider_values_limits_and_tls_order() {
+        const PCAT: &str = r"
+apiVersion: kiti.dev/v1alpha1
+kind: ServiceCatalog
+metadata: {name: t}
+spec:
+  services:
+    - name: web
+      version: '1'
+      namespace: web
+      chart: {path: w}
+      values: {a: 1, b: {x: 1}}
+      providerValues: {kind: {b: {y: 2}}}
+    - {name: disk, version: '1', namespace: d, chart: {path: d}, providers: [rke2]}
+    - {name: cert-manager, version: '1', namespace: cm, chart: {path: c}}
+";
+        let cats = [parse_for_test(PCAT).unwrap()];
+        let web = |p| {
+            resolve_for(
+                &sel(json!([{"name": "web", "values": {"b": {"x": 3}}}])),
+                &cats,
+                p,
+            )
+        };
+        assert_eq!(
+            web(Some("kind")).unwrap()[0].values,
+            json!({"a": 1, "b": {"x": 3, "y": 2}})
+        );
+        assert_eq!(
+            web(Some("rke2")).unwrap()[0].values,
+            json!({"a": 1, "b": {"x": 3}})
+        );
+        assert_eq!(web(None).unwrap()[0].values, json!({"a": 1, "b": {"x": 3}}));
+
+        let disk = |p| resolve_for(&sel(json!([{"name": "disk"}])), &cats, p);
+        assert!(disk(Some("rke2")).is_ok() && disk(None).is_ok());
+        assert!(matches!(
+            disk(Some("kind")),
+            Err(ServiceError::Provider { .. })
+        ));
+
+        // A service with certificates goes after cert-manager.
+        let tls = json!([
+            {"name": "web", "tls": [{"secretName": "t", "dnsNames": ["w"]}]},
+            {"name": "cert-manager"},
+        ]);
+        let r = resolve(&sel(tls), &cats).unwrap();
+        assert_eq!(
+            r.iter().map(ResolvedService::name).collect::<Vec<_>>(),
+            ["cert-manager", "web"]
+        );
+        assert!(matches!(
+            resolve(
+                &sel(json!([{"name": "web", "tls": [{"secretName": "t", "dnsNames": ["w"]}]}])),
+                &cats
+            ),
+            Err(ServiceError::MissingDependency { .. })
         ));
     }
 }

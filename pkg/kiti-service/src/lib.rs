@@ -6,29 +6,41 @@
 //! catalog entry, namespace and merged values per service, dependencies
 //! first.
 
+mod access;
 mod catalog;
+mod check;
 mod deploy;
 mod error;
+mod executor;
 mod extensions;
 mod fetch;
 mod images;
 mod mirror;
+mod patch;
+mod pin;
 mod pipeline;
 mod render;
 mod resolve;
+mod tls;
+mod values;
 
+pub use access::{ClusterAccess, ExistingRecord};
 pub use catalog::{BUILTIN_CATALOG, Catalog, load_catalogs};
+pub use check::check_services;
 pub use deploy::{
     DeployOptions, DeployReport, deploy_service, inventory_for, is_installed, remove_service,
 };
 pub use error::ServiceError;
+pub use executor::{executor_context, image_pusher};
 pub use fetch::{fetch_local, source};
 pub use images::images_in;
 pub use kiti_day0::{MirroredImage, mirror_images, oci_client};
 pub use mirror::pull_chart;
+pub use pin::{PinnedChart, pin_chart};
 pub use pipeline::{
-    DeployAllReport, ServiceBuild, ServiceListing, build, deploy, kubeconfig_path, list, remove,
-    selected,
+    DeployAllReport, ServiceBuild, ServiceListing, build, deploy, list, remove, selected,
 };
-pub use render::{HookStep, RenderedService, render_service};
-pub use resolve::{ResolvedService, resolve};
+pub use render::{HookStep, RenderOptions, RenderedService, render_service};
+pub use resolve::{ResolvedService, resolve, resolve_for};
+pub use tls::{ISSUER_BUNDLE, ISSUER_SET, certificate_objects, issuer_objects};
+pub use values::{BUILD_PLACEHOLDER, has_secrets, with_placeholders, with_secrets};

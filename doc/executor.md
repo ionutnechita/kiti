@@ -56,6 +56,7 @@ leaves machines half-configured.
 | `script` | `script`, `sudo`, `env`, `timeout` | runs `sh -euc <script>` (errors and unset variables abort) |
 | `put` | `dst`, `content` \| `src`, `mode`, `sudo` | atomic write; `src` is relative to the spec file |
 | `fetch` | `src`, `dst`, `sudo` | copies to the Day-0 host; `dst` relative to the spec file |
+| `pushImage` | `archive`, `image`, `sudo` | copies an image archive (`docker save`, `podman save` or an OCI layout tarball, one image) from the target and pushes it into the Day-0 registry as `image`; the target needs no registry credentials |
 
 `sudo` uses `sudo -n` (never prompts). Over SSH, arguments are quoted so that values reach
 the program unchanged; nothing is concatenated into a shell line.
@@ -70,6 +71,10 @@ templates rendered per target, with strict undefined variables. Context:
 | `target` | target name (`day0` for the Day-0 host) |
 | `node.name`, `node.address`, `node.roles`, `node.labels` | the node (absent on Day-0) |
 | `vars.<name>` | values passed with `--var name=value` |
+| `kit` | the merged kit, secrets as references |
+| `host.address` | the Day-0 host address |
+| `registry.host`, `registry.port`, `registry.caFile` | the Day-0 registry |
+| `workspace` | the workspace directory (null before `kiti init`) |
 
 `when` is a minijinja expression with the same context.
 

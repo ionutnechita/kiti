@@ -44,6 +44,9 @@ pub(crate) struct Layout {
     pub tls_dir: PathBuf,
     /// Holds `htpasswd`.
     pub auth_dir: PathBuf,
+    /// CA bundles of the BMCs (`<node>.crt`), mounted at
+    /// [`crate::BMC_CA_DIR`] in the ironic container.
+    pub bmc_ca_dir: PathBuf,
 }
 
 /// What the containers are configured with.
@@ -117,6 +120,7 @@ fn with_tls(spec: ContainerSpec, l: &Layout) -> ContainerSpec {
 pub(crate) fn ironic_container(l: &Layout, s: &Settings<'_>) -> ContainerSpec {
     let [name, _, _] = container_names(s.workspace_id);
     with_tls(base(&name, "/bin/runironic", s), l)
+        .bind(BindMount::new(&l.bmc_ca_dir, crate::BMC_CA_DIR).relabel(Relabel::Shared))
         .user(s.user)
         .env("IRONIC_AUTOMATED_CLEAN", "false")
         .env("IRONIC_IPA_INSECURE", "0")
@@ -176,6 +180,7 @@ mod tests {
         Layout {
             shared_dir: "/w/.kiti/ironic/shared".into(),
             tls_dir: "/w/.kiti/pki/ironic".into(),
+            bmc_ca_dir: "/w/.kiti/ironic/bmc-ca".into(),
             auth_dir: "/w/.kiti/ironic/auth".into(),
         }
     }

@@ -223,7 +223,7 @@ pub async fn status(l: &LoadedKit) -> StatusReport {
             _ => None,
         }
     };
-    let (day0, (cluster, services), capi) = tokio::join!(day0(l, &ws), cluster(l, &ws), capi);
+    let (day0, (cluster, services), capi) = tokio::join!(day0(l, &ws), cluster(l), capi);
     StatusReport {
         kit: l.kit.metadata.name.clone(),
         day0,
@@ -396,20 +396,20 @@ fn os_status(l: &LoadedKit) -> Option<OsStatus> {
     })
 }
 
-async fn cluster(l: &LoadedKit, ws: &Workspace) -> (ClusterStatus, Option<ServicesStatus>) {
-    let kc = kiti_nodes::kubeconfig::path(ws);
+async fn cluster(l: &LoadedKit) -> (ClusterStatus, Option<ServicesStatus>) {
+    // Built clusters: the workspace kubeconfig; `existing`: the kit's
+    // reference, once `cluster build` recorded it.
+    let access = kiti_service::ClusterAccess::for_kit(l);
     let mut out = ClusterStatus {
         provider: l.kit.spec.cluster.provider_name().into(),
         ..ClusterStatus::default()
     };
-    if !kc.exists() {
+    if !access.is_available() {
         return (out, None);
     }
-    out.kubeconfig = Some(kc.clone());
+    out.kubeconfig = Some(PathBuf::from(access.describe()));
     let probed = within(CLUSTER_TIMEOUT, async {
-        let client = KubeClient::from_kubeconfig_file(&kc, None)
-            .await
-            .map_err(|e| err_line(&e))?;
+        let client = access.client().await.map_err(|e| err_line(&e))?;
         let version = client
             .server_version()
             .await
@@ -502,6 +502,10 @@ async fn services(l: &LoadedKit, client: &KubeClient) -> Result<ServicesStatus, 
                 .map(|s| (format!("svc-{}", s.name()), Some(s.entry.version.clone()))),
         ),
         Err(e) => out.error = Some(err_line(&e)),
+    }
+    // kiti's cluster issuer comes with cert-manager.
+    if expected.iter().any(|(n, _)| n == "svc-cert-manager") {
+        expected.push((format!("ext-{}", kiti_service::ISSUER_SET), None));
     }
     expected.extend(
         kiti_extensions::object_sets(&l.kit.spec.extensions, |_| String::new())
@@ -783,7 +787,7 @@ mod tests {
         )
         .unwrap();
         let l = kiti_config::Loader::new().load(&p).unwrap();
-        let r = status(&l).await;
+        let r = Box::pin(status(&l)).await;
         assert!(!r.day0.initialized);
         assert!(r.day0.registry.is_none());
         assert_eq!(r.cluster.provider, "kind");

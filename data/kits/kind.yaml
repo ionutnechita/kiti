@@ -24,6 +24,8 @@ spec:
             - --kubelet-insecure-tls
       - name: kube-prometheus-stack
         enabled: false   # too heavy for a laptop
+      - name: local-path-provisioner
+        enabled: false   # KIND ships its own default StorageClass
   extensions:
     cpuManager:
       policy: static

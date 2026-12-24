@@ -57,6 +57,13 @@ pub enum RegistryError {
         pending: String,
     },
 
+    #[error("Harbor API: cannot {what}: {reason}")]
+    #[diagnostic(
+        code(kiti::registry::harbor_api),
+        help("check that Harbor is up (`kiti init`) and that the admin password matches")
+    )]
+    HarborApi { what: String, reason: String },
+
     #[error("path `{}` {reason}", path.display())]
     #[diagnostic(code(kiti::registry::path), help("move the workspace to a plain path"))]
     Path { path: PathBuf, reason: &'static str },

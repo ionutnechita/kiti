@@ -177,6 +177,47 @@ impl Pki {
         let status = LeafStatus::Issued(reason);
         Leaf::new(name, generated.cert_pem, generated.key_pem, paths, status)
     }
+
+    /// Return the intermediate CA bundle `name` signed by `ca`, for an
+    /// issuer that must not hold the workspace CA key (cert-manager in a
+    /// cluster). Same layout and reuse rules as [`Pki::ensure_leaf`]: reused
+    /// while its key matches, it was signed by `ca`, its subject and key
+    /// algorithm match `opts` and more than the renewal threshold remains.
+    /// `ca` must allow intermediates (path length 1 or more).
+    pub fn ensure_intermediate(&self, ca: &Ca, name: &str, opts: &CaOptions) -> Result<Leaf> {
+        let dir = self.bundle_dir(name)?;
+        opts.validate()?;
+        if ca.path_len == Some(0) {
+            return Err(PkiError::CaPathLen {
+                path: ca.cert_path.clone(),
+            });
+        }
+        let now = OffsetDateTime::now_utc();
+        let paths = BundlePaths::new(&dir);
+        let reason = match read_bundle(&paths)? {
+            None => IssueReason::Missing,
+            Some((cert_pem, key_pem)) => {
+                match check_intermediate(ca, opts, &cert_pem, &key_pem, now) {
+                    Ok(()) => {
+                        if read_optional(&paths.ca)?.as_deref() != Some(ca.cert_pem()) {
+                            write(&paths.ca, ca.cert_pem(), MODE_PUBLIC)?;
+                        }
+                        return Leaf::new(name, cert_pem, key_pem, paths, LeafStatus::Reused);
+                    }
+                    Err(reason) => reason,
+                }
+            }
+        };
+        tracing::info!(bundle = name, %reason, "issuing intermediate CA");
+        let generated = cert::new_intermediate(&ca.issuer, ca.not_after, opts, now)?;
+        make_private_dir(&self.root)?;
+        make_private_dir(&dir)?;
+        write(&paths.key, &generated.key_pem, MODE_SECRET)?;
+        write(&paths.cert, &generated.cert_pem, MODE_PUBLIC)?;
+        write(&paths.ca, ca.cert_pem(), MODE_PUBLIC)?;
+        let status = LeafStatus::Issued(reason);
+        Leaf::new(name, generated.cert_pem, generated.key_pem, paths, status)
+    }
 }
 
 /// The workspace certificate authority.
@@ -187,6 +228,8 @@ pub struct Ca {
     cert_path: PathBuf,
     key_path: PathBuf,
     not_after: OffsetDateTime,
+    /// `pathLenConstraint`; `None` when unconstrained.
+    path_len: Option<u32>,
     issuer: Issuer<'static, KeyPair>,
 }
 
@@ -217,9 +260,12 @@ impl Ca {
                 key: key_path,
             });
         }
-        x509.verify_signature(None)
-            .map_err(|e| format!("self-signature does not verify: {e}"))
-            .map_err(corrupt(&cert_path))?;
+        // An imported CA may be an intermediate of the organisation's root.
+        if x509.issuer().as_raw() == x509.subject().as_raw() {
+            x509.verify_signature(None)
+                .map_err(|e| format!("self-signature does not verify: {e}"))
+                .map_err(corrupt(&cert_path))?;
+        }
         let not_after = cert::to_datetime(x509.validity().not_after);
         if not_after <= now {
             return Err(PkiError::CaExpired {
@@ -227,6 +273,10 @@ impl Ca {
                 not_after,
             });
         }
+        let path_len = match x509.basic_constraints() {
+            Ok(Some(bc)) => bc.value.path_len_constraint,
+            _ => None,
+        };
         let lifetime = not_after - cert::to_datetime(x509.validity().not_before);
         if not_after - now < lifetime / 10 {
             tracing::warn!(%not_after, "workspace CA expires soon; plan a rotation");
@@ -242,6 +292,7 @@ impl Ca {
             cert_path,
             key_path,
             not_after,
+            path_len,
             issuer,
         })
     }
@@ -417,6 +468,8 @@ pub enum IssueReason {
     NotYetValid,
     /// Expired or within the renewal threshold.
     Expiring { not_after: OffsetDateTime },
+    /// Replaced by a certificate the organisation provided.
+    Imported,
 }
 
 impl fmt::Display for IssueReason {
@@ -432,6 +485,7 @@ impl fmt::Display for IssueReason {
             Self::UsageChanged => f.write_str("key usage changed"),
             Self::NotYetValid => f.write_str("certificate not valid yet"),
             Self::Expiring { not_after } => write!(f, "expires at {not_after}"),
+            Self::Imported => f.write_str("certificate provided by the kit"),
         }
     }
 }
@@ -510,6 +564,51 @@ fn check_leaf(
     }
     let threshold = renew_threshold(opts.renew_before, not_after - not_before);
     if not_after - now <= threshold {
+        return Err(IssueReason::Expiring { not_after });
+    }
+    Ok(())
+}
+
+fn check_intermediate(
+    ca: &Ca,
+    opts: &CaOptions,
+    cert_pem: &str,
+    key_pem: &str,
+    now: OffsetDateTime,
+) -> Result<(), IssueReason> {
+    let der = cert::pem_to_der(cert_pem).map_err(IssueReason::Unreadable)?;
+    let x509 = cert::parse_der(&der).map_err(IssueReason::Unreadable)?;
+    let key = KeyPair::from_pem(key_pem).map_err(|e| IssueReason::Unreadable(e.to_string()))?;
+    if !cert::key_matches(&key, &x509) {
+        return Err(IssueReason::KeyMismatch);
+    }
+    if KeyAlgorithm::of_key(&key) != Some(opts.algorithm) {
+        return Err(IssueReason::AlgorithmChanged);
+    }
+    let ca_x509 = cert::parse_der(&ca.cert_der).map_err(IssueReason::Unreadable)?;
+    let same_issuer = x509.issuer().as_raw() == ca_x509.subject().as_raw();
+    if !same_issuer || x509.verify_signature(Some(ca_x509.public_key())).is_err() {
+        return Err(IssueReason::NotSignedByCa);
+    }
+    let wanted_org: BTreeSet<String> = opts
+        .organization
+        .iter()
+        .map(|o| o.trim().to_owned())
+        .collect();
+    if cert::common_name(&x509) != Some(opts.common_name.trim())
+        || cert::organizations(&x509) != wanted_org
+    {
+        return Err(IssueReason::SubjectChanged);
+    }
+    if !x509.is_ca() {
+        return Err(IssueReason::UsageChanged);
+    }
+    let not_before = cert::to_datetime(x509.validity().not_before);
+    let not_after = cert::to_datetime(x509.validity().not_after);
+    if now < not_before {
+        return Err(IssueReason::NotYetValid);
+    }
+    if not_after - now <= renew_threshold(None, not_after - not_before) {
         return Err(IssueReason::Expiring { not_after });
     }
     Ok(())
@@ -622,3 +721,8 @@ mod tests {
         assert_eq!(renew_threshold(Some(hour), year), time::Duration::hours(1));
     }
 }
+
+// Bring-your-own CA, rotation and listing (needs this module's internals).
+#[path = "import.rs"]
+mod import;
+pub use import::{PREVIOUS_CA, StoredCert};

@@ -28,6 +28,11 @@ pub mod ids {
     pub const NODE_BMC: &str = "node.bmc";
     pub const PROVISIONING_INTERFACE: &str = "provisioning.interface";
     pub const PROVISIONING_RANGE: &str = "provisioning.range";
+    pub const HOST_CPU: &str = "host.cpu";
+    pub const HOST_PORTS: &str = "host.ports";
+    pub const NODE_JUMP: &str = "node.jump";
+    pub const NODE_SWAP: &str = "node.swap";
+    pub const NODE_PREREQ: &str = "node.prereq";
 }
 
 /// Outcome of one check, ordered by severity.
@@ -376,6 +381,175 @@ pub(crate) fn interface(net: &ProvisioningNetwork, found: Option<&Interface>) ->
     check.on(name)
 }
 
+/// Host CPUs: Kubernetes components want two or more.
+pub(crate) fn cpu(count: usize, arch: &str) -> Check {
+    let supported = matches!(arch, "x86_64" | "aarch64");
+    let detail = format!("{count} CPU(s), {arch}");
+    if !supported {
+        Check::fail(
+            ids::HOST_CPU,
+            detail,
+            "kiti runs on x86_64 and aarch64 hosts",
+        )
+    } else if count < 2 {
+        Check::warn(
+            ids::HOST_CPU,
+            detail,
+            "give the Day-0 host at least 2 CPUs (local clusters and Ironic are slow below)",
+        )
+    } else {
+        Check::ok(ids::HOST_CPU, detail)
+    }
+}
+
+/// Local ports in state LISTEN (TCP) or bound (UDP), from the text of
+/// `/proc/net/{tcp,tcp6}` (`udp = false`) or `/proc/net/{udp,udp6}`.
+pub(crate) fn bound_ports(proc_net: &str, udp: bool) -> std::collections::BTreeSet<u16> {
+    proc_net
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let local = f.nth(1)?;
+            let state = f.nth(1)?;
+            // 0A: TCP_LISTEN; 07: TCP_CLOSE, which an unconnected UDP socket reports.
+            if state != if udp { "07" } else { "0A" } {
+                return None;
+            }
+            u16::from_str_radix(local.rsplit_once(':')?.1, 16).ok()
+        })
+        .collect()
+}
+
+/// A port kiti needs on the Day-0 host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WantedPort {
+    pub port: u16,
+    pub udp: bool,
+    /// `Ironic API`, `DHCP`, `KIND host port`, …
+    pub what: &'static str,
+}
+
+/// One check per port: free, held by kiti's own service (`ours`), or in
+/// use by something else.
+pub(crate) fn ports(
+    wanted: &[WantedPort],
+    tcp: &std::collections::BTreeSet<u16>,
+    udp: &std::collections::BTreeSet<u16>,
+    ours: Option<&str>,
+) -> Vec<Check> {
+    wanted
+        .iter()
+        .map(|w| {
+            let proto = if w.udp { "udp" } else { "tcp" };
+            let target = format!("{}/{proto}", w.port);
+            let taken = if w.udp { udp } else { tcp }.contains(&w.port);
+            let c = match (taken, ours) {
+                (false, _) => Check::ok(ids::HOST_PORTS, format!("{}: free", w.what)),
+                (true, Some(o)) => Check::ok(ids::HOST_PORTS, format!("{}: held by {o}", w.what)),
+                (true, None) => Check::fail(
+                    ids::HOST_PORTS,
+                    format!("{}: in use by another process", w.what),
+                    "stop that process (`ss -lntup` names it) or change the kit",
+                ),
+            };
+            c.on(target)
+        })
+        .collect()
+}
+
+/// Active swap (`/proc/swaps`) on a node of a provider whose kubelet
+/// refuses or mishandles it. `tolerated` when the kit turns it off or
+/// lets the kubelet run with it.
+pub(crate) fn swap(node: &str, proc_swaps: &str, provider: &str, tolerated: bool) -> Check {
+    let devices: Vec<&str> = proc_swaps
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let c = if devices.is_empty() {
+        Check::ok(ids::NODE_SWAP, "no swap")
+    } else if tolerated {
+        Check::ok(
+            ids::NODE_SWAP,
+            format!("swap on {} (the kit handles it)", devices.join(", ")),
+        )
+    } else {
+        let hint = if provider == "kubeadm" {
+            "set `spec.cluster.disableSwap: true`, or `kubelet: {failSwapOn: false}` with `ignorePreflightErrors: [Swap]`"
+        } else {
+            "turn swap off on the node: the kubelet's memory accounting assumes none"
+        };
+        Check::warn(
+            ids::NODE_SWAP,
+            format!("swap on {}", devices.join(", ")),
+            hint,
+        )
+    };
+    c.on(node)
+}
+
+/// Commands (`any of` groups) and kernel modules a provider needs on its
+/// nodes.
+pub(crate) fn prerequisites(
+    provider: &str,
+) -> (&'static [&'static [&'static str]], &'static [&'static str]) {
+    match provider {
+        "kubeadm" => (
+            &[
+                &["iptables", "nft"],
+                &["conntrack"],
+                &["socat"],
+                &["ip"],
+                &["mount"],
+            ],
+            &["overlay", "br_netfilter"],
+        ),
+        // RKE2 ships its own iptables, conntrack and socat.
+        _ => (&[&["mount"]], &["overlay", "br_netfilter"]),
+    }
+}
+
+/// Grade the output of the prerequisite probe: one `missing-cmd:<name>`
+/// or `missing-mod:<name>` line per missing item.
+pub(crate) fn prereq(node: &str, probe_out: &str) -> Check {
+    let missing: Vec<String> = probe_out
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("missing-cmd:")
+                .map(|c| format!("command `{}`", c.replace(' ', "` or `")))
+                .or_else(|| {
+                    l.strip_prefix("missing-mod:")
+                        .map(|m| format!("kernel module `{m}`"))
+                })
+        })
+        .collect();
+    let c = if missing.is_empty() {
+        Check::ok(ids::NODE_PREREQ, "commands and kernel modules present")
+    } else {
+        Check::fail(
+            ids::NODE_PREREQ,
+            format!("missing {}", missing.join(", ")),
+            "install them in the node image (packages iptables/nftables, conntrack, socat; kernel modules)",
+        )
+    };
+    c.on(node)
+}
+
+/// Shell probe printing what [`prereq`] grades. Constant text: the
+/// groups and modules come as positional arguments (`--` separates).
+pub(crate) const PREREQ_SCRIPT: &str = r#"mods=0
+for a in "$@"; do
+  if [ "$a" = -- ]; then mods=1; continue; fi
+  if [ $mods = 1 ]; then
+    [ -d "/sys/module/$a" ] || modprobe -n -q -- "$a" 2>/dev/null || echo "missing-mod:$a"
+  else
+    found=0
+    for c in $(echo "$a" | tr , ' '); do command -v "$c" >/dev/null 2>&1 && found=1; done
+    [ $found = 1 ] || echo "missing-cmd:$(echo "$a" | tr , ' ')"
+  fi
+done"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,6 +692,88 @@ mod tests {
                 ],
                 "summary": {"ok": 1, "warn": 0, "fail": 1},
             })
+        );
+    }
+
+    #[test]
+    fn cpu_counts() {
+        assert_eq!(cpu(4, "x86_64").status, CheckStatus::Ok);
+        assert_eq!(cpu(1, "aarch64").status, CheckStatus::Warn);
+        assert_eq!(cpu(8, "riscv64").status, CheckStatus::Fail);
+    }
+
+    #[test]
+    fn proc_net_ports() {
+        let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   \
+                   0: 00000000:18F1 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1\n   \
+                   1: 0100007F:1824 0100007F:D2C4 01 00000000:00000000 00:00000000 00000000     0        0 2\n";
+        assert_eq!(
+            bound_ports(tcp, false).into_iter().collect::<Vec<_>>(),
+            [6385]
+        );
+        let udp = "  sl  local_address rem_address   st\n  1: 00000000:0043 00000000:0000 07 0\n";
+        assert_eq!(bound_ports(udp, true).into_iter().collect::<Vec<_>>(), [67]);
+        let want = [
+            WantedPort {
+                port: 6385,
+                udp: false,
+                what: "Ironic API",
+            },
+            WantedPort {
+                port: 69,
+                udp: true,
+                what: "TFTP",
+            },
+        ];
+        let (t, u) = (bound_ports(tcp, false), bound_ports(udp, true));
+        let c = ports(&want, &t, &u, None);
+        assert_eq!(c[0].status, CheckStatus::Fail);
+        assert_eq!(c[0].target.as_deref(), Some("6385/tcp"));
+        assert_eq!(c[1].status, CheckStatus::Ok);
+        let c = ports(&want, &t, &u, Some("kiti's Ironic"));
+        assert_eq!(c[0].status, CheckStatus::Ok);
+        assert!(c[0].detail.contains("kiti's Ironic"));
+    }
+
+    #[test]
+    fn swap_and_prerequisites() {
+        let header = "Filename Type Size Used Priority\n";
+        assert_eq!(swap("n", header, "kubeadm", false).status, CheckStatus::Ok);
+        let on = format!("{header}/swap.img file 1 0 -2\n");
+        let c = swap("n", &on, "kubeadm", false);
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.hint.unwrap().contains("disableSwap"));
+        assert_eq!(swap("n", &on, "kubeadm", true).status, CheckStatus::Ok);
+        assert_eq!(swap("n", &on, "rke2", false).status, CheckStatus::Warn);
+
+        assert_eq!(prereq("n", "").status, CheckStatus::Ok);
+        let c = prereq("n", "missing-cmd:iptables nft\nmissing-mod:br_netfilter\n");
+        assert_eq!(c.status, CheckStatus::Fail);
+        assert!(c.detail.contains("`iptables` or `nft`"), "{}", c.detail);
+        assert!(c.detail.contains("kernel module `br_netfilter`"));
+        let (cmds, mods) = prerequisites("kubeadm");
+        assert!(cmds.iter().any(|g| g.contains(&"conntrack")));
+        assert!(mods.contains(&"br_netfilter"));
+    }
+
+    #[test]
+    fn prereq_script_runs() {
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                PREREQ_SCRIPT,
+                "sh",
+                "sh",
+                "no-such-cmd-kiti,also-not",
+                "--",
+                "no_such_module_kiti",
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(
+            text,
+            "missing-cmd:no-such-cmd-kiti also-not\nmissing-mod:no_such_module_kiti\n"
         );
     }
 }

@@ -45,6 +45,29 @@ pub enum PkiError {
     #[diagnostic(code(kiti::pki::not_ca), help("{}", ROTATE_HELP))]
     NotCa { path: PathBuf },
 
+    #[error("CA certificate `{}` cannot sign intermediate CAs (path length 0)", path.display())]
+    #[diagnostic(
+        code(kiti::pki::ca_path_len),
+        help(
+            "CAs created by kiti before this version allow no intermediates; {}",
+            ROTATE_HELP
+        )
+    )]
+    CaPathLen { path: PathBuf },
+
+    #[error("the workspace already has a different CA (`{}`)", path.display())]
+    #[diagnostic(
+        code(kiti::pki::ca_differs),
+        help(
+            "`kiti pki rotate --ca` replaces it with the kit's CA (nodes must then trust the new one)"
+        )
+    )]
+    CaDiffers { path: PathBuf },
+
+    #[error("cannot use the certificate for `{name}`: {reason}")]
+    #[diagnostic(code(kiti::pki::leaf_import))]
+    LeafImport { name: String, reason: String },
+
     #[error("invalid certificate bundle name {name:?}: {reason}")]
     #[diagnostic(
         code(kiti::pki::invalid_name),

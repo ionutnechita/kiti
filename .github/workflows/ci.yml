@@ -44,7 +44,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-targets
       - run: cargo xtask schema --check
-      - run: cargo run -q -p kiti -- kit validate --strict data/kits/kind.yaml
+      - name: Every shipped kit validates strictly (services resolved against the catalogs)
+        env: { KITI_REGISTRY_PASSWORD: x, KITI_BMC_PASSWORD: x }
+        run: for k in data/kits/*.yaml; do cargo run -q -p kiti -- kit validate --strict "$k"; done
+
+  e2e-kind:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -q -p kiti
+      - run: tests/e2e/kind.sh target/debug/kiti
 
   deny:
     runs-on: ubuntu-latest

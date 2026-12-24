@@ -75,9 +75,19 @@ spec:
         key: { file: ~/.ssh/id_ed25519 }
 ```
 
-BMC addresses: `redfish://`, `redfish+https://` (TLS verified unless
-`bmc.insecure`), `redfish+http://`, protocol `redfish-virtualmedia` for
-virtual-media boot, and `ipmi://host[:port]`. Nodes without a BMC are rejected
+BMC addresses: `redfish://`, `redfish+https://` (TLS verified against
+`bmc.caFile` or the system roots, unless `bmc.insecure`), `redfish+http://`,
+`ipmi://host[:port]` and `irmc://host[:port]`. Protocols:
+
+| `bmc.protocol` | Ironic driver | boot |
+|---|---|---|
+| `redfish` | `redfish` | iPXE |
+| `redfish-virtualmedia` | `redfish` | virtual media |
+| `idrac-redfish` | `idrac` | iPXE |
+| `idrac-virtualmedia` | `idrac` | virtual media |
+| `ilo5-redfish` | `redfish` | iPXE |
+| `irmc` | `irmc` | iPXE |
+| `ipmi` | `ipmi` | iPXE | Nodes without a BMC are rejected
 (`os.bmc`).
 
 Findings: `os.bmc`, `os.bmc.address`, `os.ssh`, `os.ssh.key`, `os.ssh.user`,
@@ -86,6 +96,28 @@ Findings: `os.bmc`, `os.bmc.address`, `os.ssh`, `os.ssh.key`, `os.ssh.user`,
 
 In workflows, the plugin `os.provision` takes the input `nodes: [..]` (all
 nodes by default).
+
+## Customising the OS
+
+```yaml
+os:
+  provider: pxe
+  bootMode: uefi            # uefi | uefi-secure-boot | legacy
+  rootDevice: /dev/nvme0n1
+  packages: [chrony, jq]    # needs a reachable package repository
+  kernelArgs: [isolcpus=2-7, nohz_full=2-7]
+  userData:                 # merged into kiti's cloud-config
+    write_files: [{path: /etc/motd, content: "edge site\n"}]
+```
+
+`userData` is merged into kiti's cloud-config: lists are appended and objects
+merged one level deep. Keys kiti owns (its user, SSH keys, host keys) are
+refused (`os.user-data`). `spec.host.ntp` is set through cloud-init.
+
+Ironic and cloud-init cannot add kernel parameters to a whole-disk image, so
+kiti applies `kernelArgs` over SSH after the first boot (with `grubby`, or a
+`/etc/default/grub.d` drop-in plus `update-grub`), reboots once and checks
+`/proc/cmdline`. For real-time kernels, use an RT image plus `kernelArgs`.
 
 ## Bare-metal lab
 

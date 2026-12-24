@@ -4,7 +4,23 @@
 kiti cluster build -k kit.yaml        # create, or verify the existing cluster matches the kit
 kiti cluster remove -k kit.yaml
 kiti cluster kubeconfig -k kit.yaml   # path of the admin kubeconfig (.kiti/run/kubeconfig, 0600)
+kiti cluster kubeconfig -k kit.yaml --export admin.yaml   # this cluster's context alone
+kiti cluster kubeconfig -k kit.yaml --merge               # into $KUBECONFIG / ~/.kube/config
+kiti cluster build -k kit.yaml --download-only            # cache artifacts and mirror images, touch no node
 ```
+
+`--export PATH` writes the cluster's context alone (mode 0600, replaced
+atomically). `--merge` merges it into the first file of `$KUBECONFIG` (else
+`~/.kube/config`) and makes it current. The cluster, user and context are
+named `kiti-<kit>`, and merging replaces only entries of that name.
+
+`--download-only` (kind, rke2, kubeadm) caches the provider's artifacts and
+mirrors its images, so a later `kiti cluster build` works with the Day-0 host
+offline. For KIND it also puts the node image in the host's image store, where
+`kind` takes it from.
+
+Every provider applies `spec.host.ntp` and `spec.host.proxy` on its nodes (see
+[Kit configuration](configuration.md)).
 
 `kiti init` must have run first: every provider makes the nodes pull
 images through the Day-0 registry.
@@ -172,6 +188,10 @@ kiti cluster remove -k kit.yaml                # every node, workers first
 - Node prerequisites (not installed by kiti): systemd, `iptables`,
   `conntrack`, `socat`, `ethtool`, `ip`, `modprobe`, `sudo` without
   password, swap off (or `kubelet: {failSwapOn: false, resolvConf: /etc/kiti-test/resolv.conf}`).
+  `disableSwap: true` makes kiti turn swap off for good (it comments out swap
+  lines in `/etc/fstab`, masks `.swap` units and runs `swapoff -a`); off by
+  default. `kiti doctor` checks these prerequisites (`node.prereq`,
+  `node.swap`).
 
 Test-bed knobs (all optional): `kubelet` and `kubeProxy` merge extra fields
 into `KubeletConfiguration` / `KubeProxyConfiguration`;
@@ -207,7 +227,9 @@ cluster:
 ```
 
 Every node needs `mac`, `bmc` and a static `address` inside the provisioning
-network. The number of control-plane nodes (`control-plane` + `etcd`) must be
+network. The kit's node labels go on the BareMetalHost and reach the workload
+node: CAPM3 keeps prefixed labels in sync, and kiti also sets every label on
+the Node once it is Ready. The number of control-plane nodes (`control-plane` + `etcd`) must be
 odd.
 
 `kiti cluster build`:
@@ -244,6 +266,32 @@ The management cluster must reach the provisioning network (Ironic and the
 VIP). With the bare-metal lab (`cargo xtask bmc`, see [os.md](os.md)) the
 KIND node container is attached to the lab network by hand:
 `docker network connect <prefix>-net <kit>-mgmt-control-plane`.
+
+## Existing clusters (`provider: existing`)
+
+Deploys services on a cluster kiti did not build:
+
+```yaml
+cluster:
+  provider: existing
+  kubeconfig: {file: /home/me/.kube/edge.yaml}   # or {env: EDGE_KUBECONFIG}
+  context: edge-admin        # optional; default: current-context
+  version: v1.34.1           # optional; `cluster build` fails on another version
+```
+
+The kubeconfig is read on every use and never copied into the workspace.
+Certificates in it must be embedded (`*-data`) or referenced by absolute
+path. `kiti cluster build` checks that the cluster answers and records it in
+`.kiti/run/existing-cluster.json` (server, context, version; no credentials).
+`kiti service *` and `kiti status` work only once it is recorded.
+
+`kiti cluster remove` only forgets the cluster: it is never changed or
+deleted, and `join`/`remove --node` are refused. kiti does not configure its
+nodes: `kiti service build` mirrors images into the Day-0 registry, but the
+cluster pulls from wherever its container runtime is configured to. Point it
+at the Day-0 registry yourself for offline operation. There is deliberately no
+global `--kubeconfig` flag: the provider is the one way to name a foreign
+cluster.
 
 ## End to end
 

@@ -17,6 +17,7 @@ _kiti() {
     _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -40,6 +41,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -56,7 +58,9 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--purge[Also delete the workspace state (PKI, registry data, secrets)]' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--purge[Also delete the workspace state (PKI, registry data, secrets). Refused while a cluster, a management cluster or provisioned nodes are recorded]' \
+'--force[Purge even then (their kubeconfigs, tokens and keys are lost)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -67,10 +71,81 @@ _arguments "${_arguments_options[@]}" : \
 '--version[Print version]' \
 && ret=0
 ;;
+(image)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__image_commands" \
+"*::: :->image" \
+&& ret=0
+
+    case $state in
+    (image)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-image-command-$line[1]:"
+        case $line[1] in
+            (import)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'--name=[Image name (\`nginx\:1.27\`) for an archive holding one image whose archive does not name it fully]:IMAGE:_default' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+'*::files -- Archives to import:_files' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__image__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-image-help-command-$line[1]:"
+        case $line[1] in
+            (import)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (exec)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -96,6 +171,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--var=[Template variable, \`name=value\` (repeatable). Available as \`vars.name\`]:NAME=VALUE:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--dry-run[Render and show the commands without running anything or connecting]' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -141,6 +217,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -166,6 +243,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to act on (repeatable), as named in \`spec.nodes\`; default\: all]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -183,6 +261,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to act on (repeatable), as named in \`spec.nodes\`; default\: all]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -229,6 +308,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -253,7 +333,9 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
+'--download-only[Only download and cache the provider'\''s artifacts and mirror its images (the KIND node image too); touch no node. A later build then works with the Day-0 host offline]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -271,6 +353,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to join (repeatable), as named in \`spec.nodes\`]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -289,6 +372,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to remove (repeatable); it must still be listed in \`spec.nodes\`]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -304,14 +388,17 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-k+[Path to the kit file]:FILE:_files' \
 '--kit=[Path to the kit file]:FILE:_files' \
+'(--merge)--export=[Write the kubeconfig to PATH (replaced, mode 0600)]:PATH:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--merge[Merge it into the first file of \`\$KUBECONFIG\`, else \`~/.kube/config\`, and make it the current context; other contexts are kept]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
 '--version[Print version]' \
 && ret=0
@@ -360,6 +447,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -384,6 +472,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -400,6 +489,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -416,6 +506,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--dry-run[Validate against the cluster (server-side dry run); change nothing]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -433,6 +524,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -484,10 +576,80 @@ esac
     ;;
 esac
 ;;
+(catalog)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__catalog_commands" \
+"*::: :->catalog" \
+&& ret=0
+
+    case $state in
+    (catalog)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-catalog-command-$line[1]:"
+        case $line[1] in
+            (pin)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':repo -- Helm repository URL (the directory holding `index.yaml`):_default' \
+':chart -- Chart name:_default' \
+':chart_version -- Chart version:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__catalog__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-catalog-help-command-$line[1]:"
+        case $line[1] in
+            (pin)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (workflow)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -513,6 +675,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--var=[Workflow input, \`name=value\` (repeatable). Available as \`vars.name\`]:NAME=VALUE:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--dry-run[Show the plan (order, parallel groups, reusable steps) and stop]' \
 '--fresh[Ignore results of earlier runs and run every step]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -530,6 +693,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -577,6 +741,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -601,6 +766,7 @@ _arguments "${_arguments_options[@]}" : \
 '--workflow=[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -617,6 +783,7 @@ _arguments "${_arguments_options[@]}" : \
 '--workflow=[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -664,6 +831,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -686,6 +854,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--strict[Treat warnings as errors]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -702,6 +871,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '--strict[Treat warnings as errors]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
@@ -718,6 +888,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -770,6 +941,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Kit to check as well; without it only the host is checked]:KIT:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -786,6 +958,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -796,10 +969,102 @@ _arguments "${_arguments_options[@]}" : \
 '--version[Print version]' \
 && ret=0
 ;;
+(pki)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__pki_commands" \
+"*::: :->pki" \
+&& ret=0
+
+    case $state in
+    (pki)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-pki-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(rotate)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'(--finish)--ca[Replace the CA\: with the kit'\''s \`spec.host.pki.ca\` when set, else a newly generated one]' \
+'--finish[End a CA rotation\: stop trusting the previous CA]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__pki__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-pki-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rotate)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (version)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -814,6 +1079,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -844,6 +1110,26 @@ _arguments "${_arguments_options[@]}" : \
 (deinit)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
+;;
+(image)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__image_commands" \
+"*::: :->image" \
+&& ret=0
+
+    case $state in
+    (image)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-image-command-$line[1]:"
+        case $line[1] in
+            (import)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
 ;;
 (exec)
 _arguments "${_arguments_options[@]}" : \
@@ -953,6 +1239,26 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(catalog)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__catalog_commands" \
+"*::: :->catalog" \
+&& ret=0
+
+    case $state in
+    (catalog)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-catalog-command-$line[1]:"
+        case $line[1] in
+            (pin)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (workflow)
 _arguments "${_arguments_options[@]}" : \
 ":: :_kiti__subcmd__help__subcmd__workflow_commands" \
@@ -1037,6 +1343,30 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(pki)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__pki_commands" \
+"*::: :->pki" \
+&& ret=0
+
+    case $state in
+    (pki)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-pki-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rotate)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (version)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1063,20 +1393,54 @@ _kiti_commands() {
     local commands; commands=(
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
+'image:Put images into the Day-0 registry' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
 'os:Install and remove the operating system of bare-metal nodes' \
 'cluster:Build and remove the kit'\''s Kubernetes cluster' \
 'service:Install and remove services on the cluster' \
+'catalog:Work with service catalogs' \
 'workflow:Run and inspect workflows' \
 'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
 'doctor:Check that the Day-0 host and the kit are ready; changes nothing' \
 'status:Show what exists now\: Day-0 host, OS, cluster, services, workflows' \
+'pki:Inspect and rotate the workspace certificates' \
 'version:Print version information' \
 'completion:Generate shell completions' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__catalog_commands] )) ||
+_kiti__subcmd__catalog_commands() {
+    local commands; commands=(
+'pin:Pin a chart of a Helm repository\: download it, check it and print a catalog entry with its URL and sha256 digest' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti catalog commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__catalog__subcmd__help_commands] )) ||
+_kiti__subcmd__catalog__subcmd__help_commands() {
+    local commands; commands=(
+'pin:Pin a chart of a Helm repository\: download it, check it and print a catalog entry with its URL and sha256 digest' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti catalog help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__catalog__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__catalog__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti catalog help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__catalog__subcmd__help__subcmd__pin_commands] )) ||
+_kiti__subcmd__catalog__subcmd__help__subcmd__pin_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti catalog help pin commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__catalog__subcmd__pin_commands] )) ||
+_kiti__subcmd__catalog__subcmd__pin_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti catalog pin commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__cluster_commands] )) ||
 _kiti__subcmd__cluster_commands() {
@@ -1084,7 +1448,7 @@ _kiti__subcmd__cluster_commands() {
 'build:Create the cluster, or bring it to the kit (install and join missing nodes)' \
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
-'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
+'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti cluster commands' commands "$@"
@@ -1100,7 +1464,7 @@ _kiti__subcmd__cluster__subcmd__help_commands() {
 'build:Create the cluster, or bring it to the kit (install and join missing nodes)' \
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
-'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
+'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti cluster help commands' commands "$@"
@@ -1196,20 +1560,35 @@ _kiti__subcmd__help_commands() {
     local commands; commands=(
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
+'image:Put images into the Day-0 registry' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
 'os:Install and remove the operating system of bare-metal nodes' \
 'cluster:Build and remove the kit'\''s Kubernetes cluster' \
 'service:Install and remove services on the cluster' \
+'catalog:Work with service catalogs' \
 'workflow:Run and inspect workflows' \
 'plugin:Inspect the available workflow plugins' \
 'kit:Work with kit files' \
 'doctor:Check that the Day-0 host and the kit are ready; changes nothing' \
 'status:Show what exists now\: Day-0 host, OS, cluster, services, workflows' \
+'pki:Inspect and rotate the workspace certificates' \
 'version:Print version information' \
 'completion:Generate shell completions' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__catalog_commands] )) ||
+_kiti__subcmd__help__subcmd__catalog_commands() {
+    local commands; commands=(
+'pin:Pin a chart of a Helm repository\: download it, check it and print a catalog entry with its URL and sha256 digest' \
+    )
+    _describe -t commands 'kiti help catalog commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__catalog__subcmd__pin_commands] )) ||
+_kiti__subcmd__help__subcmd__catalog__subcmd__pin_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help catalog pin commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__cluster_commands] )) ||
 _kiti__subcmd__help__subcmd__cluster_commands() {
@@ -1217,7 +1596,7 @@ _kiti__subcmd__help__subcmd__cluster_commands() {
 'build:Create the cluster, or bring it to the kit (install and join missing nodes)' \
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
-'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
+'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
     )
     _describe -t commands 'kiti help cluster commands' commands "$@"
 }
@@ -1273,6 +1652,18 @@ _kiti__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help help commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__help__subcmd__image_commands] )) ||
+_kiti__subcmd__help__subcmd__image_commands() {
+    local commands; commands=(
+'import:Import \`docker save\` tarballs and OCI layouts (directories or tarballs) into the Day-0 registry, where nodes pull them from' \
+    )
+    _describe -t commands 'kiti help image commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__image__subcmd__import_commands] )) ||
+_kiti__subcmd__help__subcmd__image__subcmd__import_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help image import commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__help__subcmd__init_commands] )) ||
 _kiti__subcmd__help__subcmd__init_commands() {
     local commands; commands=()
@@ -1319,6 +1710,24 @@ _kiti__subcmd__help__subcmd__os__subcmd__deprovision_commands() {
 _kiti__subcmd__help__subcmd__os__subcmd__provision_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help os provision commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__pki_commands] )) ||
+_kiti__subcmd__help__subcmd__pki_commands() {
+    local commands; commands=(
+'list:List the CA, the previous CA during a rotation, and every certificate bundle with its expiry' \
+'rotate:Reissue every certificate (with \`--ca\`\: replace the CA first), then restart the local registry with its new certificate' \
+    )
+    _describe -t commands 'kiti help pki commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__pki__subcmd__list_commands] )) ||
+_kiti__subcmd__help__subcmd__pki__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help pki list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__pki__subcmd__rotate_commands] )) ||
+_kiti__subcmd__help__subcmd__pki__subcmd__rotate_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help pki rotate commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__plugin_commands] )) ||
 _kiti__subcmd__help__subcmd__plugin_commands() {
@@ -1395,6 +1804,37 @@ _kiti__subcmd__help__subcmd__workflow__subcmd__run_commands() {
 _kiti__subcmd__help__subcmd__workflow__subcmd__validate_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help workflow validate commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__image_commands] )) ||
+_kiti__subcmd__image_commands() {
+    local commands; commands=(
+'import:Import \`docker save\` tarballs and OCI layouts (directories or tarballs) into the Day-0 registry, where nodes pull them from' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti image commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__image__subcmd__help_commands] )) ||
+_kiti__subcmd__image__subcmd__help_commands() {
+    local commands; commands=(
+'import:Import \`docker save\` tarballs and OCI layouts (directories or tarballs) into the Day-0 registry, where nodes pull them from' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti image help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__image__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__image__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti image help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__image__subcmd__help__subcmd__import_commands] )) ||
+_kiti__subcmd__image__subcmd__help__subcmd__import_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti image help import commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__image__subcmd__import_commands] )) ||
+_kiti__subcmd__image__subcmd__import_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti image import commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__init_commands] )) ||
 _kiti__subcmd__init_commands() {
@@ -1498,6 +1938,49 @@ _kiti__subcmd__os__subcmd__help__subcmd__provision_commands() {
 _kiti__subcmd__os__subcmd__provision_commands() {
     local commands; commands=()
     _describe -t commands 'kiti os provision commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__pki_commands] )) ||
+_kiti__subcmd__pki_commands() {
+    local commands; commands=(
+'list:List the CA, the previous CA during a rotation, and every certificate bundle with its expiry' \
+'rotate:Reissue every certificate (with \`--ca\`\: replace the CA first), then restart the local registry with its new certificate' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti pki commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__pki__subcmd__help_commands] )) ||
+_kiti__subcmd__pki__subcmd__help_commands() {
+    local commands; commands=(
+'list:List the CA, the previous CA during a rotation, and every certificate bundle with its expiry' \
+'rotate:Reissue every certificate (with \`--ca\`\: replace the CA first), then restart the local registry with its new certificate' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti pki help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__pki__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__pki__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti pki help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__pki__subcmd__help__subcmd__list_commands] )) ||
+_kiti__subcmd__pki__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti pki help list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__pki__subcmd__help__subcmd__rotate_commands] )) ||
+_kiti__subcmd__pki__subcmd__help__subcmd__rotate_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti pki help rotate commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__pki__subcmd__list_commands] )) ||
+_kiti__subcmd__pki__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti pki list commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__pki__subcmd__rotate_commands] )) ||
+_kiti__subcmd__pki__subcmd__rotate_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti pki rotate commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__plugin_commands] )) ||
 _kiti__subcmd__plugin_commands() {

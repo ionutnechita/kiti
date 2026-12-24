@@ -10,9 +10,15 @@ use kiti_day0::CERTS_D;
 
 use crate::KindError;
 
+/// Label of the node the catalog's ingress controller runs on.
+pub const INGRESS_READY_LABEL: &str = "ingress-ready";
+
 /// The KIND `Cluster` document for `spec`. `certs_d` is the host
 /// directory holding [`kiti_day0::containerd_hosts`]; `kubelet` holds
-/// extra `KubeletConfiguration` fields for every node (may be empty).
+/// the extensions' `KubeletConfiguration` fields for every node (may be
+/// empty), under the kit's own `spec.kubelet`. The first control-plane
+/// node is labelled [`INGRESS_READY_LABEL`]`=true` and publishes the
+/// kit's port mappings.
 pub fn kind_config(
     name: &str,
     spec: &KindCluster,
@@ -29,6 +35,9 @@ pub fn kind_config(
     let mut nodes = Vec::new();
     for i in 0..spec.control_planes.max(1) {
         let mut n = json!({"role": "control-plane", "image": node_image, "extraMounts": mount});
+        if i == 0 {
+            n["labels"] = json!({INGRESS_READY_LABEL: "true"});
+        }
         if i == 0 && !spec.port_mappings.is_empty() {
             n["extraPortMappings"] = spec
                 .port_mappings
@@ -65,8 +74,10 @@ pub fn kind_config(
         )],
         "nodes": nodes,
     });
+    let mut kubelet = kubelet.clone();
+    kubelet.extend(spec.kubelet.iter().map(|(k, v)| (k.clone(), v.clone())));
     if !kubelet.is_empty() {
-        let mut patch = kubelet.clone();
+        let mut patch = kubelet;
         patch.insert("apiVersion".into(), json!("kubelet.config.k8s.io/v1beta1"));
         patch.insert("kind".into(), json!("KubeletConfiguration"));
         let patch = serde_norway::to_string(&patch).map_err(KindError::Config)?;
@@ -105,6 +116,7 @@ mod tests {
         let nodes = doc["nodes"].as_array().unwrap();
         assert_eq!(nodes.len(), 3);
         assert_eq!(nodes[0]["role"], "control-plane");
+        assert_eq!(nodes[0]["labels"], json!({"ingress-ready": "true"}));
         assert_eq!(
             nodes[0]["extraPortMappings"][0]["listenAddress"],
             "127.0.0.1"
@@ -126,9 +138,13 @@ mod tests {
     #[test]
     fn kubelet_fields_become_a_patch() {
         let kubelet = json!({"cpuManagerPolicy": "static", "reservedSystemCPUs": "0"});
+        let mut spec = spec();
+        spec.kubelet.insert("maxPods".into(), json!(50));
+        spec.kubelet
+            .insert("reservedSystemCPUs".into(), json!("0-1"));
         let text = kind_config(
             "dev",
-            &spec(),
+            &spec,
             kubelet.as_object().unwrap(),
             "kindest/node:x@sha256:1",
             Path::new("/ws/certs.d"),
@@ -143,7 +159,8 @@ mod tests {
                 "apiVersion": "kubelet.config.k8s.io/v1beta1",
                 "kind": "KubeletConfiguration",
                 "cpuManagerPolicy": "static",
-                "reservedSystemCPUs": "0",
+                "reservedSystemCPUs": "0-1",
+                "maxPods": 50,
             })
         );
     }

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use kiti_api::v1alpha1::{Executor, Node};
 use kiti_exec::Local;
-use kiti_executor::{ExecutorError, Inventory, RunOptions, Runner, Status, Target};
+use kiti_executor::{ExecutorError, ImagePusher, Inventory, RunOptions, Runner, Status, Target};
 use serde_json::json;
 
 fn node(name: &str, ip: &str, roles: &str, labels: &str) -> Node {
@@ -47,7 +47,7 @@ fn opts(dir: &Path) -> RunOptions {
     RunOptions {
         vars: BTreeMap::from([("dir".to_owned(), json!(dir.display().to_string()))]),
         base_dir: dir.to_owned(),
-        dry_run: false,
+        ..RunOptions::default()
     }
 }
 
@@ -268,4 +268,87 @@ async fn structural_validation() {
             .unwrap_err();
         assert!(matches!(err, ExecutorError::Invalid(_)), "{bad}: {err}");
     }
+}
+
+#[tokio::test]
+async fn globals_are_visible_but_cannot_replace_builtins() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: ctx
+      targets: { day0: true }
+      commands:
+        - type: run
+          argv: [touch, "{{ vars.dir }}/{{ registry.host }}-{{ registry.port }}-{{ kit.metadata.name }}-{{ target }}"]
+"#,
+    );
+    let mut o = opts(d.path());
+    o.globals = serde_json::from_value(json!({
+        "registry": {"host": "10.0.0.9", "port": 9601},
+        "kit": {"metadata": {"name": "edge"}},
+        "target": "spoofed",
+    }))
+    .unwrap();
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    let day0 = rep.steps[0].results[0].target.clone();
+    assert!(exists(d.path(), &format!("10.0.0.9-9601-edge-{day0}")));
+}
+
+#[tokio::test]
+async fn push_image_fetches_the_archive_and_hands_it_to_the_pusher() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("img.tar"), b"archive-bytes").unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: push
+      targets: { day0: true }
+      commands:
+        - { type: pushImage, archive: "{{ vars.dir }}/img.tar", image: "apps/x:{{ target | length }}.0" }
+"#,
+    );
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let mut o = opts(d.path());
+    o.pusher = Some(ImagePusher(Arc::new(move |data, image| {
+        log.lock().unwrap().push((data, image.clone()));
+        Box::pin(async move { Ok(format!("reg/{image}")) })
+    })));
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(
+            b"archive-bytes".to_vec(),
+            format!("apps/x:{}.0", rep.steps[0].results[0].target.len())
+        )]
+    );
+
+    // Without a registry the command fails, it is not skipped.
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(!rep.success());
+
+    let dry = RunOptions {
+        dry_run: true,
+        ..opts(d.path())
+    };
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &dry)
+        .await
+        .unwrap();
+    let Status::Planned(cmds) = &rep.steps[0].results[0].status else {
+        panic!("{rep}");
+    };
+    assert!(cmds[0].starts_with("push image"), "{cmds:?}");
 }

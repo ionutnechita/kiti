@@ -165,3 +165,82 @@ async fn plugins_reject_bad_input_before_running() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn node_workflows_pass_host_key_trust_as_a_bool() {
+    for (file, steps) in [
+        (
+            "workflows/rke2.yaml",
+            &[
+                "day0.init",
+                "service.build",
+                "cluster.build",
+                "service.deploy",
+            ][..],
+        ),
+        (
+            "workflows/kubeadm.yaml",
+            &[
+                "day0.init",
+                "service.build",
+                "cluster.build",
+                "service.deploy",
+            ],
+        ),
+        (
+            "workflows/pxe.yaml",
+            &[
+                "day0.init",
+                "service.build",
+                "os.provision",
+                "cluster.build",
+                "service.deploy",
+            ],
+        ),
+    ] {
+        for (var, want) in [(None, false), (Some("true"), true)] {
+            let ws = tempfile::tempdir().unwrap();
+            let mut registry = kiti_plugins::builtin();
+            let mocks: Vec<Mock> = steps
+                .iter()
+                .map(|s| Mock::new(*s).output(json!({})))
+                .collect();
+            for m in &mocks {
+                registry.replace(Arc::new(m.clone()));
+            }
+            let lw = kiti_workflow::load(&data(file), &registry).unwrap();
+            let mut opts = RunOptions::new(Workspace::new(ws.path()));
+            opts.kit = Some(kit(ws.path()));
+            if let Some(v) = var {
+                opts.vars = BTreeMap::from([("accept_new_host_keys".into(), v.into())]);
+            }
+            let report = kiti_workflow::run(&lw, &registry, &opts).await.unwrap();
+            assert!(report.success(), "{file}: {report}");
+            let at = steps.iter().position(|s| *s == "cluster.build").unwrap();
+            let build = &mocks[at];
+            assert_eq!(
+                build.calls(),
+                [json!({"acceptNewHostKeys": want})],
+                "{file}"
+            );
+            for (m, s) in mocks.iter().zip(steps) {
+                assert_eq!(m.calls().len(), 1, "{file}: {s}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lifecycle_plugins_are_registered_with_typed_inputs() {
+    let r = kiti_plugins::builtin();
+    let ok = |name: &str, v: serde_json::Value| r.get(name).unwrap().validate(&v).is_ok();
+    assert!(ok("day0.deinit", json!({"purge": true})));
+    assert!(!ok("day0.deinit", json!({"purg": true})));
+    assert!(ok("cluster.join", json!({"nodes": ["w-1"]})));
+    assert!(!ok("cluster.join", json!({})));
+    assert!(ok("cluster.remove", json!({})));
+    assert!(ok("os.deprovision", json!({"nodes": ["n1"]})));
+    assert!(ok("service.remove", json!({"name": "metrics-server"})));
+    assert!(!ok("service.remove", json!({})));
+    assert!(ok("service.list", json!({})));
+}

@@ -9,6 +9,7 @@
 mod credentials;
 mod error;
 mod harbor;
+mod harbor_api;
 mod probe;
 mod zot;
 
@@ -19,5 +20,6 @@ pub use harbor::{
     HarborContainer, HarborLayout, HarborSettings, harbor_compose_override, harbor_config,
     harbor_hostname,
 };
+pub use harbor_api::{ensure_harbor_projects, is_harbor_project_name};
 pub use probe::{ProbeOptions, probe};
 pub use zot::{ZOT_IMAGE, ZOT_PORT, ZotLayout, zot_config, zot_container};

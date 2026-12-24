@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `kiti service list|build|deploy|remove`.
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_kube::{ApplyOptions, DeleteOptions, KubeClient, ObjectRef, WaitOptions};
 use serde::Serialize;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::access::ClusterAccess;
 use crate::deploy::{DeployOptions, DeployReport, deploy_service, is_installed, remove_service};
+use crate::executor::{Stage, run_service_spec};
 use crate::extensions;
 use crate::mirror::pull_chart;
-use crate::render::{HookStep, RenderedService, render_service};
+use crate::render::{HookStep, RenderOptions, RenderedService, render_service};
+use crate::values::{with_placeholders, with_secrets};
 use crate::{
-    ResolvedService, ServiceError, fetch_local, images_in, load_catalogs, resolve, source,
+    ResolvedService, ServiceError, fetch_local, images_in, load_catalogs, resolve_for, source, tls,
 };
 use kiti_day0::{MirroredImage, mirror_images, oci_client};
-
-/// The admin kubeconfig every provider writes.
-pub fn kubeconfig_path(loaded: &LoadedKit) -> PathBuf {
-    Workspace::new(&loaded.base_dir)
-        .run_dir()
-        .join("kubeconfig")
-}
 
 /// The kit's services and those its extensions need, resolved against
 /// its catalogs.
@@ -37,10 +35,14 @@ fn resolve_selection(
     catalogs: &[crate::Catalog],
 ) -> Result<Vec<ResolvedService>, ServiceError> {
     let spec = &loaded.kit.spec;
-    resolve(
-        &extensions::selection(&spec.services.selected, &spec.extensions)?,
-        catalogs,
-    )
+    let mut selection = extensions::selection(&spec.services.selected, &spec.extensions)?;
+    // `valuesFiles` are relative to the kit.
+    for s in &mut selection {
+        for f in &mut s.values_files {
+            *f = loaded.base_dir.join(&*f);
+        }
+    }
+    resolve_for(&selection, catalogs, Some(spec.cluster.provider_name()))
 }
 
 /// Every service name in the kit's catalogs.
@@ -51,26 +53,49 @@ fn catalog_names(loaded: &LoadedKit) -> Result<BTreeSet<String>, ServiceError> {
         .collect())
 }
 
-/// Local copy of the chart or manifests (OCI charts pulled into the cache).
+/// Local copy of the chart or manifests (OCI charts pulled into the cache);
+/// `None` for a service made only of executor steps.
 async fn materialize(
     loaded: &LoadedKit,
     svc: &ResolvedService,
     oci: Option<&kiti_oci::Client>,
-) -> Result<PathBuf, ServiceError> {
+) -> Result<Option<PathBuf>, ServiceError> {
     let ws = Workspace::new(&loaded.base_dir);
-    if let Some(p) = fetch_local(&ws, svc).await? {
-        return Ok(p);
+    if let Some(p) = fetch_local(loaded, svc).await? {
+        return Ok(Some(p));
     }
-    let reference = source(svc).oci.as_deref().expect("validated: one source");
+    let Some(reference) = source(svc).and_then(|s| s.oci.as_deref()) else {
+        return Ok(None);
+    };
     let anonymous;
     let client = if let Some(c) = oci {
         c
     } else {
-        // Deploy: the chart is normally cached by `build` already.
-        anonymous = kiti_oci::Client::new(kiti_oci::ClientOptions::default())?;
+        // Deploy: the chart is normally cached by `build` already. With
+        // the Day-0 registry set up, its client carries the kit's proxy
+        // and upstream logins.
+        anonymous = match kiti_day0::existing_registry_access(loaded)? {
+            Some(a) => oci_client(&a)?,
+            None => kiti_oci::Client::new(kiti_oci::ClientOptions::default())?,
+        };
         &anonymous
     };
-    pull_chart(client, reference, &ws.cache_dir()).await
+    pull_chart(client, reference, &ws.cache_dir())
+        .await
+        .map(Some)
+}
+
+/// Template variables of a service's executor specs.
+fn spec_vars(svc: &ResolvedService, values: Value) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("service".to_owned(), Value::from(svc.name())),
+        ("namespace".to_owned(), Value::from(svc.namespace.as_str())),
+        (
+            "version".to_owned(),
+            Value::from(svc.entry.version.as_str()),
+        ),
+        ("values".to_owned(), values),
+    ])
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -86,13 +111,13 @@ pub struct ServiceListing {
 }
 
 /// Catalog entries (default versions), what the kit selects, and what the
-/// cluster has installed (when a kubeconfig exists).
+/// cluster has installed (when it was built).
 pub async fn list(loaded: &LoadedKit) -> Result<Vec<ServiceListing>, ServiceError> {
     let catalogs = load_catalogs(loaded)?;
     let chosen = resolve_selection(loaded, &catalogs)?;
-    let kc = kubeconfig_path(loaded);
-    let client = if kc.exists() {
-        KubeClient::from_kubeconfig_file(&kc, None).await.ok()
+    let access = ClusterAccess::for_kit(loaded);
+    let client = if access.is_available() {
+        access.client().await.ok()
     } else {
         None
     };
@@ -132,14 +157,31 @@ pub struct ServiceBuild {
 }
 
 /// Fetch, render and mirror every selected service's images into the
-/// Day-0 registry, so `deploy` needs no internet access.
+/// Day-0 registry, so `deploy` needs no internet access. Secret
+/// placeholders in values render as a fixed string: nothing `build`
+/// produces holds a secret. A service's executor `build` spec runs first.
 pub async fn build(loaded: &LoadedKit) -> Result<Vec<ServiceBuild>, ServiceError> {
     let access = kiti_day0::registry_access(loaded)?;
     let oci = oci_client(&access)?;
     let mut out = Vec::new();
     for svc in selected(loaded)? {
-        let local = materialize(loaded, &svc, Some(&oci)).await?;
-        let rendered = render_service(&svc, &local, false, None)?;
+        let values = with_placeholders(&svc.values);
+        if let Some(spec) = svc.entry.executor.as_ref().and_then(|e| e.build.as_ref()) {
+            let vars = spec_vars(&svc, values.clone());
+            run_service_spec(
+                loaded,
+                svc.name(),
+                Stage::Build,
+                svc.base_dir.as_deref(),
+                spec,
+                vars,
+            )
+            .await?;
+        }
+        let rendered = match materialize(loaded, &svc, Some(&oci)).await? {
+            Some(local) => render_service(&svc, &local, values, RenderOptions::default())?,
+            None => RenderedService::default(),
+        };
         let mut images = images_in(rendered.all_objects().map(|o| &o.data));
         images.extend(svc.entry.images.iter().cloned());
         let mirrored = mirror_images(&oci, &access, &images).await?;
@@ -151,6 +193,68 @@ pub async fn build(loaded: &LoadedKit) -> Result<Vec<ServiceBuild>, ServiceError
         });
     }
     Ok(out)
+}
+
+/// Helm's `lookup` against the live cluster: one object (empty map when
+/// absent) or, with an empty name, a list (all namespaces with an empty
+/// namespace). Runs on a blocking thread (rendering is synchronous).
+fn lookup_fn(client: Arc<KubeClient>, rt: tokio::runtime::Handle) -> kiti_helm::LookupFn {
+    Arc::new(move |api_version, kind, namespace, name| {
+        let ns = (!namespace.is_empty()).then_some(namespace);
+        rt.block_on(async {
+            if name.is_empty() {
+                let items = client
+                    .list(api_version, kind, ns)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(items.map_or_else(
+                    || json!({}),
+                    |items| {
+                        json!({
+                            "apiVersion": api_version,
+                            "kind": format!("{kind}List"),
+                            "metadata": {},
+                            "items": items,
+                        })
+                    },
+                ))
+            } else {
+                let obj = client
+                    .get(&ObjectRef::new(api_version, kind, ns, name))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(obj.map_or_else(
+                    || json!({}),
+                    |o| serde_json::to_value(o).expect("object serializes"),
+                ))
+            }
+        })
+    })
+}
+
+/// Render for `deploy`: secrets resolved, `lookup` and
+/// `.Capabilities` backed by the cluster.
+async fn render_live(
+    loaded: &LoadedKit,
+    svc: &ResolvedService,
+    client: &Arc<KubeClient>,
+    caps: &(String, Vec<String>),
+    upgrade: bool,
+) -> Result<RenderedService, ServiceError> {
+    let Some(local) = materialize(loaded, svc, None).await? else {
+        return Ok(RenderedService::default());
+    };
+    let values = with_secrets(svc.name(), &svc.values, &loaded.base_dir)?;
+    let ro = RenderOptions {
+        upgrade,
+        kube_version: Some(caps.0.clone()),
+        api_versions: caps.1.clone(),
+        lookup: Some(lookup_fn(client.clone(), tokio::runtime::Handle::current())),
+    };
+    let svc = svc.clone();
+    tokio::task::spawn_blocking(move || render_service(&svc, &local, values, ro))
+        .await
+        .expect("render task panicked")
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -256,7 +360,7 @@ async fn wait_hook_job(
 
 /// Create `name` if missing. Never re-applied when it exists: an apply
 /// without the set's labels would drop them (server-side apply ownership).
-async fn ensure_namespace(client: &KubeClient, name: &str) -> Result<(), ServiceError> {
+pub(crate) async fn ensure_namespace(client: &KubeClient, name: &str) -> Result<(), ServiceError> {
     if client
         .get(&ObjectRef::new("v1", "Namespace", None, name))
         .await?
@@ -304,18 +408,21 @@ fn is_cluster_scoped(kind: &str) -> bool {
     )
 }
 
-/// Deploy every selected service in dependency order (hooks included),
-/// apply each extension's objects once the services it needs are ready,
-/// then remove extension objects and services the kit no longer has.
-/// A dry run skips extension objects (their CRDs may not exist yet).
+/// Deploy every selected service in dependency order (hooks included,
+/// then the service's executor `deploy` spec), apply each extension's
+/// objects once the services it needs are ready, then remove extension
+/// objects and services the kit no longer has. A dry run skips extension
+/// objects (their CRDs may not exist yet) and executor specs.
 pub async fn deploy(
     loaded: &LoadedKit,
-    kubeconfig: &Path,
     dry_run: bool,
     cancel: Option<CancellationToken>,
 ) -> Result<DeployAllReport, ServiceError> {
-    let client = KubeClient::from_kubeconfig_file(kubeconfig, None).await?;
-    let version = client.server_version().await?.git_version;
+    let client = Arc::new(ClusterAccess::for_kit(loaded).client().await?);
+    let caps = (
+        client.server_version().await?.git_version,
+        client.api_versions().await?,
+    );
     let opts = DeployOptions { dry_run, cancel };
     let services = selected(loaded)?;
     let namespace_of = |name: &str| {
@@ -324,17 +431,35 @@ pub async fn deploy(
             .find(|s| s.name() == name)
             .map_or_else(String::new, |s| s.namespace.clone())
     };
-    let sets = kiti_extensions::object_sets(&loaded.kit.spec.extensions, namespace_of);
+    let mut sets = kiti_extensions::object_sets(&loaded.kit.spec.extensions, namespace_of);
+    if !dry_run {
+        sets.extend(tls::issuer_set(&loaded.base_dir, &services)?);
+    }
     let mut ready = BTreeSet::new();
     let mut deployed = Vec::new();
     for svc in &services {
-        let local = materialize(loaded, svc, None).await?;
         let upgrade = is_installed(&client, svc.name()).await?;
         let RenderedService { objects, pre, post } =
-            render_service(svc, &local, upgrade, Some(version.clone()))?;
+            render_live(loaded, svc, &client, &caps, upgrade).await?;
+        let mut objects = objects;
+        objects.splice(0..0, tls::issue_certificates(&client, svc, &opts).await?);
         run_hooks(&client, svc, &pre, &opts).await?;
         deployed.push(deploy_service(&client, svc, objects, &opts).await?);
         run_hooks(&client, svc, &post, &opts).await?;
+        if !dry_run && let Some(spec) = svc.entry.executor.as_ref().and_then(|e| e.deploy.as_ref())
+        {
+            let values = with_secrets(svc.name(), &svc.values, &loaded.base_dir)?;
+            let vars = spec_vars(svc, values);
+            run_service_spec(
+                loaded,
+                svc.name(),
+                Stage::Deploy,
+                svc.base_dir.as_deref(),
+                spec,
+                vars,
+            )
+            .await?;
+        }
         ready.insert(svc.name());
         if dry_run {
             continue;
@@ -353,7 +478,7 @@ pub async fn deploy(
         removed.extend(extensions::prune_sets(&client, &keep).await?);
         let keep: BTreeSet<&str> = services.iter().map(ResolvedService::name).collect();
         for name in catalog_names(loaded)? {
-            if !keep.contains(name.as_str()) && remove_service(&client, &name).await? > 0 {
+            if !keep.contains(name.as_str()) && remove_one(loaded, &client, &name).await? > 0 {
                 removed.push(name);
             }
         }
@@ -361,8 +486,44 @@ pub async fn deploy(
     Ok(DeployAllReport { deployed, removed })
 }
 
+/// Run the service's executor `remove` spec (its default catalog entry),
+/// then delete what it installed. 0 when it was not installed.
+async fn remove_one(
+    loaded: &LoadedKit,
+    client: &KubeClient,
+    name: &str,
+) -> Result<usize, ServiceError> {
+    if !is_installed(client, name).await? {
+        return Ok(0);
+    }
+    let entry = load_catalogs(loaded)?.into_iter().rev().find_map(|c| {
+        let s = c
+            .catalog
+            .spec
+            .services
+            .iter()
+            .find(|s| s.name == name)?
+            .clone();
+        Some((s, c.base_dir))
+    });
+    if let Some((entry, base)) = entry
+        && let Some(spec) = entry.executor.as_ref().and_then(|e| e.remove.as_ref())
+    {
+        let vars = BTreeMap::from([
+            ("service".to_owned(), Value::from(name)),
+            (
+                "namespace".to_owned(),
+                Value::from(entry.namespace.as_str()),
+            ),
+            ("version".to_owned(), Value::from(entry.version.as_str())),
+        ]);
+        run_service_spec(loaded, name, Stage::Remove, base.as_deref(), spec, vars).await?;
+    }
+    remove_service(client, name).await
+}
+
 /// Uninstall one service. Returns the number of objects deleted.
-pub async fn remove(kubeconfig: &Path, name: &str) -> Result<usize, ServiceError> {
-    let client = KubeClient::from_kubeconfig_file(kubeconfig, None).await?;
-    remove_service(&client, name).await
+pub async fn remove(loaded: &LoadedKit, name: &str) -> Result<usize, ServiceError> {
+    let client = ClusterAccess::for_kit(loaded).client().await?;
+    remove_one(loaded, &client, name).await
 }

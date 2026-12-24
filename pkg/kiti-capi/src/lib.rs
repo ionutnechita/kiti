@@ -31,7 +31,7 @@ use std::time::Duration;
 use kiti_api::v1alpha1::{
     CapiCluster, CapiInfrastructure, Cluster, ClusterNetwork, KindCluster, Metal3, Node, Role,
 };
-use kiti_artifact::{Cache, Digest, Downloader, DownloaderOptions};
+use kiti_artifact::{Cache, Digest, Downloader};
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_day0::RegistryAccess;
@@ -44,7 +44,7 @@ use kiti_kube::{
 use kiti_nodes::{Arch, ClusterOutcome, ClusterReport, NodeAction, NodeReport};
 use kiti_rke2::{RELEASES, Release};
 use kube::api::{Api, ListParams, Patch, PatchParams};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
 pub use error::CapiError;
@@ -116,6 +116,18 @@ impl Capi {
         &self.kit.spec.nodes
     }
 
+    /// The kit's proxy as a systemd drop-in for the nodes' RKE2 units.
+    fn node_proxy(&self, access: &RegistryAccess) -> Result<Option<SecretString>, CapiError> {
+        let loaded = LoadedKit {
+            kit: self.kit.clone(),
+            base_dir: self.ws.root().to_owned(),
+            sources: self.sources.clone(),
+        };
+        let host = kiti_day0::Day0State::load(&self.ws.run_dir())?.map(|s| s.host_address);
+        Ok(kiti_day0::resolve_proxy(&loaded, host, Some(&access.host))?
+            .map(|p| kiti_day0::node_proxy_files(&p).systemd_dropin))
+    }
+
     /// Workload admin kubeconfig (`.kiti/run/kubeconfig`).
     fn kubeconfig(&self) -> PathBuf {
         kiti_nodes::kubeconfig::path(&self.ws)
@@ -141,6 +153,7 @@ impl Capi {
                 service_cidr: "10.96.0.0/16".into(),
             },
             port_mappings: Vec::new(),
+            kubelet: std::collections::BTreeMap::default(),
         });
         let loaded = LoadedKit {
             kit,
@@ -245,7 +258,7 @@ impl Capi {
         };
         let mut sets = Vec::new();
         for p in PROVIDERS {
-            let text = p.fetch(&self.ws).await?;
+            let text = p.fetch(&self.ws, &access.downloader_options()).await?;
             sets.push(providers::prepare(p, &text, &bmo)?);
         }
         let mut images: BTreeSet<String> = sets.iter().flat_map(|s| providers::images(s)).collect();
@@ -303,6 +316,9 @@ impl Capi {
             control_planes,
             workers,
             kubelet_args: self.kit.spec.extensions.kubelet_args(),
+            disabled_charts: self.kit.spec.services.rke2_disabled_charts(),
+            label_sync_prefixes: render::label_sync_prefixes(self.nodes()),
+            proxy_dropin: self.node_proxy(access)?,
         };
         objects.extend(render::cluster(&w));
         changed |= self.apply_workload(&kube, objects).await?;
@@ -312,6 +328,7 @@ impl Capi {
         self.wait_machines(&kube, &names).await?;
         let workload = self.store_kubeconfig(&kube).await?;
         self.wait_nodes(&workload, &names).await?;
+        label_nodes(&workload, &present).await?;
 
         let first_cp = self
             .nodes()
@@ -355,14 +372,18 @@ impl Capi {
     /// on Ironic's HTTP server.
     async fn publish(&self, ironic: &Ironic) -> Result<ServedFiles, CapiError> {
         let m3 = self.metal3();
-        let downloader = Downloader::new(DownloaderOptions::default())?;
+        let download = kiti_day0::download_options(&self.kit, self.ws.root())?;
+        let downloader = Downloader::new(download.clone())?;
         let digest: Digest = m3.image.checksum.parse()?;
         let image = Cache::new(self.ws.cache_dir())
             .get_or_fetch(&downloader, &m3.image.url, &digest)
             .await?;
         let image_name = file_name(&m3.image.url);
-        let (tarball, tar_digest) = self.release.tarball(&self.ws, Arch::Amd64).await?;
-        let install = providers::install_sh(&self.ws).await?;
+        let (tarball, tar_digest) = self
+            .release
+            .tarball(&self.ws, Arch::Amd64, &download)
+            .await?;
+        let install = providers::install_sh(&self.ws, &download).await?;
         let rke2 = self.release.version.replace('+', "-");
         let (url, sha256) = ironic
             .publish_raw(&image, digest.hex(), &format!("os-{image_name}"))
@@ -1001,4 +1022,27 @@ mod send_check {
         assert_send(c.remove_nodes(&[]));
         assert_send(c.remove());
     }
+}
+
+/// The kit's labels of each node, merged into its workload Node right away
+/// (CAPM3's label sync only copies prefixed labels, within a minute).
+async fn label_nodes(workload: &KubeClient, nodes: &[&Node]) -> Result<(), CapiError> {
+    let Some(api) = api(workload, "v1", "Node", None).await? else {
+        return Ok(());
+    };
+    for n in nodes.iter().filter(|n| !n.labels.is_empty()) {
+        let patch = serde_json::json!({"metadata": {"labels": n.labels}});
+        api.patch(
+            &n.name,
+            &kube::api::PatchParams::default(),
+            &kube::api::Patch::Merge(&patch),
+        )
+        .await
+        .map_err(|source| CapiError::KubeApi {
+            op: "label",
+            target: format!("Node/{}", n.name),
+            source,
+        })?;
+    }
+    Ok(())
 }
