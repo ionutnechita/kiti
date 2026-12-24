@@ -62,10 +62,10 @@ async fn data_flows_and_independent_steps_run_in_parallel() {
     let f = Fixture::new();
     let a = Mock::new("t.a")
         .output(json!({"n": 2, "list": ["x"]}))
-        .delay(Duration::from_millis(300));
+        .delay(Duration::from_secs(1));
     let b = Mock::new("t.b")
         .output(json!({"s": "hi"}))
-        .delay(Duration::from_millis(300));
+        .delay(Duration::from_secs(1));
     let c = Mock::new("t.c");
     let reg = registry(&[&a, &b, &c]);
     let lw = f
@@ -87,7 +87,9 @@ spec:
     let start = Instant::now();
     let report = run(&lw, &reg, &f.opts()).await.unwrap();
     assert!(
-        start.elapsed() < Duration::from_millis(550),
+        // Run one after the other, a and b would take 2s; slow CI runners
+        // add a few hundred milliseconds of overhead.
+        start.elapsed() < Duration::from_millis(1800),
         "{:?}",
         start.elapsed()
     );
