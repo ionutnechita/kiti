@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Reaching and preparing a kit's nodes for kiti's SSH-driven cluster
+//! providers.
+//!
+//! - [`connect`]: every node of the kit as a connected executor target;
+//! - [`Remote`]: idempotent operations on one node (files, uploads,
+//!   systemd units), always as argv, never as concatenated shell strings;
+//! - [`ClusterReport`]: what a provider did, per node;
+//! - [`kubeconfig`]: storing a cluster's admin kubeconfig in the workspace.
+
+mod connect;
+mod error;
+pub mod kubeconfig;
+mod remote;
+mod report;
+
+pub use connect::{ClusterNode, InventoryError, UnknownHosts, connect, connect_nodes, ssh_config};
+pub use error::NodesError;
+pub use remote::{Arch, Remote};
+pub use report::{ClusterOutcome, ClusterReport, NodeAction, NodeReport};

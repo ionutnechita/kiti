@@ -11,11 +11,12 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::deploy::{DeployOptions, DeployReport, deploy_service, is_installed, remove_service};
-use crate::mirror::{MirroredImage, mirror_images, oci_client, pull_chart};
+use crate::mirror::pull_chart;
 use crate::render::{HookStep, RenderedService, render_service};
 use crate::{
     ResolvedService, ServiceError, fetch_local, images_in, load_catalogs, resolve, source,
 };
+use kiti_day0::{MirroredImage, mirror_images, oci_client};
 
 /// The admin kubeconfig every provider writes.
 pub fn kubeconfig_path(loaded: &LoadedKit) -> PathBuf {

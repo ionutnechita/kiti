@@ -31,6 +31,10 @@ kiti-gotmpl = { path = "pkg/kiti-gotmpl", version = "0.1.0" }
 kiti-helm = { path = "pkg/kiti-helm", version = "0.1.0" }
 kiti-oci = { path = "pkg/kiti-oci", version = "0.1.0" }
 kiti-kube = { path = "pkg/kiti-kube", version = "0.1.0" }
+kiti-nodes = { path = "pkg/kiti-nodes", version = "0.1.0" }
+kiti-cluster = { path = "pkg/kiti-cluster", version = "0.1.0" }
+kiti-rke2 = { path = "pkg/kiti-rke2", version = "0.1.0" }
+kiti-kubeadm = { path = "pkg/kiti-kubeadm", version = "0.1.0" }
 kiti-kind = { path = "pkg/kiti-kind", version = "0.1.0" }
 kiti-service = { path = "pkg/kiti-service", version = "0.1.0" }
 

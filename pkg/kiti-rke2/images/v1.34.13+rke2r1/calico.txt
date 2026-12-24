@@ -1,0 +1,16 @@
+docker.io/rancher/mirrored-calico-operator:v1.42.6
+docker.io/rancher/mirrored-calico-ctl:v3.32.2
+docker.io/rancher/mirrored-calico-kube-controllers:v3.32.2
+docker.io/rancher/mirrored-calico-typha:v3.32.2
+docker.io/rancher/mirrored-calico-node:v3.32.2
+docker.io/rancher/mirrored-calico-pod2daemon-flexvol:v3.32.2
+docker.io/rancher/mirrored-calico-cni:v3.32.2
+docker.io/rancher/mirrored-calico-apiserver:v3.32.2
+docker.io/rancher/mirrored-calico-csi:v3.32.2
+docker.io/rancher/mirrored-calico-node-driver-registrar:v3.32.2
+docker.io/rancher/mirrored-calico-envoy-gateway:v3.32.2
+docker.io/rancher/mirrored-calico-envoy-proxy:v3.32.2
+docker.io/rancher/mirrored-calico-envoy-ratelimit:v3.32.2
+docker.io/rancher/mirrored-calico-goldmane:v3.32.2
+docker.io/rancher/mirrored-calico-whisker:v3.32.2
+docker.io/rancher/mirrored-calico-whisker-backend:v3.32.2

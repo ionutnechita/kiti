@@ -23,7 +23,8 @@ pub use deploy::{
 pub use error::ServiceError;
 pub use fetch::{fetch_local, source};
 pub use images::images_in;
-pub use mirror::{MirroredImage, mirror_images, oci_client, pull_chart};
+pub use kiti_day0::{MirroredImage, mirror_images, oci_client};
+pub use mirror::pull_chart;
 pub use pipeline::{
     DeployAllReport, ServiceBuild, ServiceListing, build, deploy, kubeconfig_path, list, remove,
     selected,

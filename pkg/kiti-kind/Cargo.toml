@@ -9,7 +9,6 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-base64.workspace = true
 kiti-api.workspace = true
 kiti-artifact.workspace = true
 kiti-config.workspace = true
@@ -17,9 +16,7 @@ kiti-container.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
 kiti-exec.workspace = true
-kiti-registry.workspace = true
 miette.workspace = true
-secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true

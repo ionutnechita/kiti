@@ -1,0 +1,24 @@
+[package]
+name = "kiti-cluster"
+description = "Cluster lifecycle for kiti, dispatched to the kit's provider."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kiti-api.workspace = true
+kiti-config.workspace = true
+kiti-core.workspace = true
+kiti-day0.workspace = true
+kiti-kind.workspace = true
+kiti-kubeadm.workspace = true
+kiti-nodes.workspace = true
+kiti-rke2.workspace = true
+miette.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -247,6 +247,45 @@ impl Validator {
                 self.ssh_required(nodes);
                 self.quorum(cps);
                 self.secret("spec.cluster.token", r.token.as_ref());
+                if let Some(v) = &r.version
+                    && is_kube_version(v)
+                    && !v.split_once("+rke2r").is_some_and(|(_, n)| {
+                        !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())
+                    })
+                {
+                    self.error(
+                        "rke2.version",
+                        "spec.cluster.version",
+                        "expected an RKE2 release such as `v1.35.12+rke2r1`",
+                    );
+                }
+                // RKE2 servers always run etcd and the control plane together.
+                for (i, n) in nodes.iter().enumerate() {
+                    if n.has_role(Role::ControlPlane) != n.has_role(Role::Etcd) {
+                        self.error(
+                            "rke2.roles",
+                            format!("spec.nodes[{i}].roles"),
+                            "RKE2 servers need both `control-plane` and `etcd`",
+                        );
+                    }
+                }
+                // Set by kiti on every node (kept in sync with kiti-rke2).
+                let reserved = [
+                    "token",
+                    "server",
+                    "node-name",
+                    "node-ip",
+                    "cni",
+                    "cluster-cidr",
+                    "service-cidr",
+                ];
+                for k in r.config.keys().filter(|k| reserved.contains(&k.as_str())) {
+                    self.error(
+                        "rke2.config-reserved",
+                        format!("spec.cluster.config.{k}"),
+                        "set by kiti; use the matching kit field (`token`, `cni`, `network`, `spec.nodes`)",
+                    );
+                }
             }
             Cluster::Kubeadm(k) => {
                 self.network("spec.cluster.network", &k.network);
@@ -258,6 +297,50 @@ impl Validator {
                         "spec.cluster.controlPlaneEndpoint",
                         "required with more than one control-plane node",
                     );
+                }
+                self.secret("spec.cluster.token", k.token.as_ref());
+                if let Some(SecretRef::Value(t)) = &k.token
+                    && !is_bootstrap_token(t)
+                {
+                    self.error(
+                        "kubeadm.token",
+                        "spec.cluster.token",
+                        "expected `[a-z0-9]{6}.[a-z0-9]{16}`",
+                    );
+                }
+                for (i, n) in nodes.iter().enumerate() {
+                    if n.has_role(Role::Etcd) && !n.has_role(Role::ControlPlane) {
+                        self.error(
+                            "kubeadm.etcd",
+                            format!("spec.nodes[{i}].roles"),
+                            "kubeadm runs etcd on control-plane nodes only",
+                        );
+                    }
+                }
+                for (field, map, reserved) in [
+                    (
+                        "kubelet",
+                        &k.kubelet,
+                        &["apiVersion", "kind", "cgroupDriver"][..],
+                    ),
+                    ("kubeProxy", &k.kube_proxy, &["apiVersion", "kind"][..]),
+                ] {
+                    for key in reserved.iter().filter(|r| map.contains_key(**r)) {
+                        self.error(
+                            "kubeadm.reserved",
+                            format!("spec.cluster.{field}.{key}"),
+                            "set by kiti",
+                        );
+                    }
+                }
+                for (i, p) in k.ignore_preflight_errors.iter().enumerate() {
+                    if p.is_empty() || p.contains(',') {
+                        self.error(
+                            "kubeadm.preflight",
+                            format!("spec.cluster.ignorePreflightErrors[{i}]"),
+                            "one check name per entry",
+                        );
+                    }
                 }
             }
             Cluster::Capi(capi) => {
@@ -492,6 +575,17 @@ fn is_cidr(s: &str) -> bool {
     prefix <= if ip.is_ipv4() { 32 } else { 128 }
 }
 
+/// kubeadm bootstrap token: `[a-z0-9]{6}.[a-z0-9]{16}`.
+fn is_bootstrap_token(s: &str) -> bool {
+    let ok = |p: &str, n: usize| {
+        p.len() == n
+            && p.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    s.split_once('.')
+        .is_some_and(|(id, secret)| ok(id, 6) && ok(secret, 16))
+}
+
 fn is_sha256_digest(s: &str) -> bool {
     s.strip_prefix("sha256:")
         .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -529,6 +623,15 @@ mod tests {
     #[case("10.0.0.0", false)]
     fn cidr(#[case] s: &str, #[case] ok: bool) {
         assert_eq!(is_cidr(s), ok);
+    }
+
+    #[rstest]
+    #[case("abcdef.0123456789abcdef", true)]
+    #[case("ABCDEF.0123456789abcdef", false)]
+    #[case("abcdef0123456789abcdef", false)]
+    #[case("abcde.0123456789abcdefg", false)]
+    fn bootstrap_token(#[case] s: &str, #[case] ok: bool) {
+        assert_eq!(is_bootstrap_token(s), ok);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 | **3 — Engine** ✅ | `kiti-workflow`, `kiti-plugin`, `kiti-plugins` (built-ins), state file, plan/dry-run | workflows in `data/workflows` run end-to-end against mocks |
 | **4 — KIND path** ✅ | `kiti-registry` (zot), `kiti-kube`, KIND provider, artifact mirror, service pipeline | `init → cluster build/deploy → service build/deploy/list` on KIND, offline |
 | **4b — Helm** (parallel) ✅ | `kiti-gotmpl` + sprig, chart loading, render; then install/upgrade/hooks/storage | reference charts render identically to `helm template` |
-| **5 — Real clusters** | RKE2 and kubeadm providers, `cluster join/remove` | multi-node clusters on VMs |
+| **5 — Real clusters** ✅ (systemd test nodes; VMs next) | RKE2 and kubeadm providers, `cluster join/remove` | multi-node clusters on VMs |
 | **6 — Bare metal** | Cluster API + Metal3 (RKE2 bootstrap), PXE OS provider, SR-IOV/GPU extensions | bare-metal install from empty machines |
 | **7 — Extensibility** | external plugin protocol, `doctor`, `status`, docs site | third-party plugin example |
 

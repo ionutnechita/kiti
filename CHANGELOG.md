@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- RKE2 and kubeadm cluster providers, installed over SSH and offline: pinned, digest-verified
+  artifacts pushed from the Day-0 host, images mirrored into the Day-0 registry and pulled
+  through it. `kiti cluster join --node` and `kiti cluster remove [--node]`; secrets (join
+  tokens, certificate keys) stay in 0600 files and out of command lines.
+- `kiti-nodes` (SSH-connected kit nodes, idempotent remote operations) and `kiti-cluster`
+  (provider dispatch).
 - `kiti cluster build|remove|kubeconfig` with the KIND provider: pinned, digest-verified
   `kind` and node images; every node's containerd trusts the Day-0 registry and mirrors
   `docker.io`, `registry.k8s.io`, `quay.io`, `ghcr.io`, `gcr.io` through it.

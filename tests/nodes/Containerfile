@@ -20,7 +20,9 @@ RUN useradd -m -s /bin/bash kiti \
 RUN rm -f /etc/ssh/ssh_host_* \
  && printf '[Unit]\nDescription=SSH host keys\nBefore=ssh.service\n\n[Service]\nType=oneshot\nExecStart=/usr/bin/ssh-keygen -A\n\n[Install]\nWantedBy=multi-user.target\n' \
       > /etc/systemd/system/ssh-hostkeys.service \
- && systemctl enable ssh-hostkeys.service ssh.service \
+ && printf '[Unit]\nDescription=Shared root mount (as on a real machine)\nDefaultDependencies=no\nBefore=sysinit.target\n\n[Service]\nType=oneshot\nExecStart=/usr/bin/mount --make-rshared /\n\n[Install]\nWantedBy=sysinit.target\n' \
+      > /etc/systemd/system/make-rshared.service \
+ && systemctl enable make-rshared.service ssh-hostkeys.service ssh.service \
  && systemctl mask getty.target systemd-udevd.service systemd-udevd-kernel.socket \
       systemd-udevd-control.socket systemd-modules-load.service
 

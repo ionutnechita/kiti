@@ -53,9 +53,11 @@ pkg/
   kiti-helm              native Helm: chart loading, values, dependencies, render, hooks
   kiti-service           service catalog pipeline: select, override, mirror, deploy, prune, list
   kiti-provider          ClusterProvider / OsProvider traits
+  kiti-nodes             kit nodes over SSH: connect, idempotent remote files/units, kubeconfig, reports
+  kiti-cluster           cluster lifecycle (build/join/remove) dispatched to the provider
   kiti-kind              KIND provider
-  kiti-provider-rke2
-  kiti-provider-kubeadm  also powers node join
+  kiti-rke2              RKE2 provider (airgap tarball, registries.yaml mirror)
+  kiti-kubeadm           kubeadm provider (containerd, pinned binaries, CNI)
   kiti-provider-capi     Cluster API + Metal3, RKE2 bootstrap
   kiti-os-esp            PXE OS provisioning
 internal/                private helpers (atomic files, safe paths, test utilities)

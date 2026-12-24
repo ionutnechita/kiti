@@ -165,6 +165,25 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(join)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'*--node=[Node to join (repeatable), as named in \`spec.nodes\`]:NAME:_default' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -179,8 +198,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-k+[Path to the kit file]:FILE:_files' \
 '--kit=[Path to the kit file]:FILE:_files' \
+'*--node=[Node to remove (repeatable); it must still be listed in \`spec.nodes\`]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
+'--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -220,6 +241,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:kiti-cluster-help-command-$line[1]:"
         case $line[1] in
             (build)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(join)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -732,6 +757,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(join)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -893,8 +922,9 @@ _kiti_commands() {
 (( $+functions[_kiti__subcmd__cluster_commands] )) ||
 _kiti__subcmd__cluster_commands() {
     local commands; commands=(
-'build:Create the cluster, or check that the existing one matches the kit' \
-'remove:Delete the cluster' \
+'build:Create the cluster, or bring it to the kit (install and join missing nodes)' \
+'join:Install and join the named nodes of the kit' \
+'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -908,8 +938,9 @@ _kiti__subcmd__cluster__subcmd__build_commands() {
 (( $+functions[_kiti__subcmd__cluster__subcmd__help_commands] )) ||
 _kiti__subcmd__cluster__subcmd__help_commands() {
     local commands; commands=(
-'build:Create the cluster, or check that the existing one matches the kit' \
-'remove:Delete the cluster' \
+'build:Create the cluster, or bring it to the kit (install and join missing nodes)' \
+'join:Install and join the named nodes of the kit' \
+'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -925,6 +956,11 @@ _kiti__subcmd__cluster__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'kiti cluster help help commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__join_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help__subcmd__join_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster help join commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig_commands] )) ||
 _kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig_commands() {
     local commands; commands=()
@@ -934,6 +970,11 @@ _kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig_commands() {
 _kiti__subcmd__cluster__subcmd__help__subcmd__remove_commands() {
     local commands; commands=()
     _describe -t commands 'kiti cluster help remove commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__join_commands] )) ||
+_kiti__subcmd__cluster__subcmd__join_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster join commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__cluster__subcmd__kubeconfig_commands] )) ||
 _kiti__subcmd__cluster__subcmd__kubeconfig_commands() {
@@ -1006,8 +1047,9 @@ _kiti__subcmd__help_commands() {
 (( $+functions[_kiti__subcmd__help__subcmd__cluster_commands] )) ||
 _kiti__subcmd__help__subcmd__cluster_commands() {
     local commands; commands=(
-'build:Create the cluster, or check that the existing one matches the kit' \
-'remove:Delete the cluster' \
+'build:Create the cluster, or bring it to the kit (install and join missing nodes)' \
+'join:Install and join the named nodes of the kit' \
+'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig' \
     )
     _describe -t commands 'kiti help cluster commands' commands "$@"
@@ -1016,6 +1058,11 @@ _kiti__subcmd__help__subcmd__cluster_commands() {
 _kiti__subcmd__help__subcmd__cluster__subcmd__build_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help cluster build commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__join_commands] )) ||
+_kiti__subcmd__help__subcmd__cluster__subcmd__join_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help cluster join commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig_commands] )) ||
 _kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig_commands() {

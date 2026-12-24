@@ -1,0 +1,33 @@
+[package]
+name = "kiti-rke2"
+description = "Rke2 cluster provider for kiti: installs and joins nodes over SSH."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+futures.workspace = true
+kiti-api.workspace = true
+kiti-artifact.workspace = true
+kiti-config.workspace = true
+kiti-core.workspace = true
+kiti-day0.workspace = true
+kiti-kube.workspace = true
+kiti-nodes.workspace = true
+kiti-registry.workspace = true
+miette.workspace = true
+secrecy.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+kiti-exec.workspace = true
+
+[lints]
+workspace = true

@@ -14,9 +14,10 @@ use kiti_exec::{Cmd, Local, Transport};
 use serde::Serialize;
 
 use crate::KindError;
-use crate::config::{kind_config, registry_hosts};
+use crate::config::kind_config;
 use crate::error::io;
 use crate::tool::{ensure_kind, node_image};
+use kiti_day0::containerd_hosts;
 
 /// Longest a cluster build may take, node image pull included.
 const CREATE_TIMEOUT: Duration = Duration::from_mins(20);
@@ -104,7 +105,7 @@ impl Kind {
     fn write_hosts(&self, access: &RegistryAccess) -> Result<PathBuf, KindError> {
         let root = self.dir().join("certs.d");
         ensure_dir(&root, MODE_DIR_PRIVATE).map_err(io(&root))?;
-        let files = registry_hosts(access);
+        let files = containerd_hosts(access);
         for (rel, data) in &files {
             let path = root.join(rel);
             let parent = path.parent().expect("file below root");

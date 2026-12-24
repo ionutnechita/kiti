@@ -159,7 +159,7 @@
               "default": "canal"
             },
             "config": {
-              "description": "Extra keys merged into every node's `/etc/rancher/rke2/config.yaml`.",
+              "description": "Extra keys for every node's `/etc/rancher/rke2/config.yaml`, merged\nover kiti's: lists are appended, other values replace kiti's.",
               "type": "object",
               "additionalProperties": true
             },
@@ -186,7 +186,7 @@
               ]
             },
             "version": {
-              "description": "RKE2 release (`v1.34.1+rke2r1`); provider default when omitted.",
+              "description": "RKE2 release (`v1.35.12+rke2r1`), one of those pinned by kiti; the\nnewest when omitted.",
               "type": [
                 "string",
                 "null"
@@ -202,6 +202,10 @@
           "description": "Upstream kubeadm on `spec.nodes`, installed over SSH.",
           "type": "object",
           "properties": {
+            "cni": {
+              "$ref": "#/$defs/KubeadmCni",
+              "default": "flannel"
+            },
             "controlPlaneEndpoint": {
               "description": "Virtual IP / load-balancer address for the API server. Required\nwith more than one control-plane node.",
               "type": [
@@ -209,6 +213,23 @@
                 "null"
               ],
               "format": "ip"
+            },
+            "ignorePreflightErrors": {
+              "description": "kubeadm preflight checks to ignore (`Swap`, `SystemVerification`,\n…). Meant for test beds, not production nodes.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kubeProxy": {
+              "description": "Extra `KubeProxyConfiguration` fields, merged likewise.",
+              "type": "object",
+              "additionalProperties": true
+            },
+            "kubelet": {
+              "description": "Extra `KubeletConfiguration` fields (`failSwapOn: false`, …),\nmerged into the generated configuration.",
+              "type": "object",
+              "additionalProperties": true
             },
             "network": {
               "$ref": "#/$defs/ClusterNetwork",
@@ -221,7 +242,19 @@
               "type": "string",
               "const": "kubeadm"
             },
+            "token": {
+              "description": "Bootstrap token nodes join with (`abcdef.0123456789abcdef`).\nGenerated and stored in the workspace when omitted.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SecretRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "version": {
+              "description": "Kubernetes release (`v1.35.12`), one of those pinned by kiti;\nthe newest when omitted.",
               "type": [
                 "string",
                 "null"
@@ -460,6 +493,21 @@
       "additionalProperties": false,
       "required": [
         "cluster"
+      ]
+    },
+    "KubeadmCni": {
+      "description": "Pod network installed by kiti after `kubeadm init`.",
+      "oneOf": [
+        {
+          "description": "Flannel (VXLAN), with the kit's pod CIDR.",
+          "type": "string",
+          "const": "flannel"
+        },
+        {
+          "description": "No CNI; install one as a service. Nodes stay `NotReady` until then.",
+          "type": "string",
+          "const": "none"
+        }
       ]
     },
     "Metadata": {

@@ -38,6 +38,10 @@ pub enum Day0Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Registry(#[from] kiti_registry::RegistryError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Oci(#[from] kiti_oci::OciError),
 }
 
 pub(crate) fn io(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> Day0Error + '_ {

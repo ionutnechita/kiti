@@ -22,7 +22,10 @@ mod cluster;
 mod core;
 mod day0;
 mod executor;
-pub mod inventory;
+/// Connecting a kit's nodes (re-exported for the CLI).
+pub mod inventory {
+    pub use kiti_nodes::{InventoryError, UnknownHosts, connect, ssh_config};
+}
 mod service;
 
 use kiti_plugin::{Registry, RegistryError};

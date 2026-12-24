@@ -7,13 +7,17 @@
 //! [`deinit`] removes what `init` started. Both are idempotent.
 
 mod access;
+mod containerd;
 mod error;
 mod init;
+mod mirror;
 mod state;
 
 pub use access::{RegistryAccess, registry_access};
+pub use containerd::{CERTS_D, MIRRORED_UPSTREAMS, containerd_hosts};
 pub use error::Day0Error;
 pub use init::{DeinitReport, InitOptions, InitReport, RegistryReport, deinit, init};
+pub use mirror::{MirroredImage, mirror_images, oci_client};
 pub use state::{DAY0_STATE_FILE, Day0State};
 
 /// Compile-time check: the lifecycle futures can run on a multi-threaded

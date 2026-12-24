@@ -55,6 +55,9 @@ _kiti() {
             kiti__subcmd__cluster,help)
                 cmd="kiti__subcmd__cluster__subcmd__help"
                 ;;
+            kiti__subcmd__cluster,join)
+                cmd="kiti__subcmd__cluster__subcmd__join"
+                ;;
             kiti__subcmd__cluster,kubeconfig)
                 cmd="kiti__subcmd__cluster__subcmd__kubeconfig"
                 ;;
@@ -66,6 +69,9 @@ _kiti() {
                 ;;
             kiti__subcmd__cluster__subcmd__help,help)
                 cmd="kiti__subcmd__cluster__subcmd__help__subcmd__help"
+                ;;
+            kiti__subcmd__cluster__subcmd__help,join)
+                cmd="kiti__subcmd__cluster__subcmd__help__subcmd__join"
                 ;;
             kiti__subcmd__cluster__subcmd__help,kubeconfig)
                 cmd="kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig"
@@ -120,6 +126,9 @@ _kiti() {
                 ;;
             kiti__subcmd__help__subcmd__cluster,build)
                 cmd="kiti__subcmd__help__subcmd__cluster__subcmd__build"
+                ;;
+            kiti__subcmd__help__subcmd__cluster,join)
+                cmd="kiti__subcmd__help__subcmd__cluster__subcmd__join"
                 ;;
             kiti__subcmd__help__subcmd__cluster,kubeconfig)
                 cmd="kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig"
@@ -282,7 +291,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster)
-            opts="-v -q -o -h -V --verbose --quiet --output --help --version build remove kubeconfig help"
+            opts="-v -q -o -h -V --verbose --quiet --output --help --version build join remove kubeconfig help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -304,7 +313,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster__subcmd__build)
-            opts="-k -v -q -o -h -V --kit --verbose --quiet --output --help --version"
+            opts="-k -v -q -o -h -V --kit --accept-new-host-keys --verbose --quiet --output --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -334,7 +343,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster__subcmd__help)
-            opts="build remove kubeconfig help"
+            opts="build join remove kubeconfig help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -362,6 +371,20 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster__subcmd__help__subcmd__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__cluster__subcmd__help__subcmd__join)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -403,6 +426,40 @@ _kiti() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        kiti__subcmd__cluster__subcmd__join)
+            opts="-k -v -q -o -h -V --kit --accept-new-host-keys --node --verbose --quiet --output --help --version"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --kit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -k)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --node)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         kiti__subcmd__cluster__subcmd__kubeconfig)
             opts="-k -v -q -o -h -V --kit --verbose --quiet --output --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -434,7 +491,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster__subcmd__remove)
-            opts="-k -v -q -o -h -V --kit --verbose --quiet --output --help --version"
+            opts="-k -v -q -o -h -V --kit --accept-new-host-keys --node --verbose --quiet --output --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -445,6 +502,10 @@ _kiti() {
                     return 0
                     ;;
                 -k)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --node)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -628,7 +689,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help__subcmd__cluster)
-            opts="build remove kubeconfig"
+            opts="build join remove kubeconfig"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -642,6 +703,20 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help__subcmd__cluster__subcmd__build)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__help__subcmd__cluster__subcmd__join)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

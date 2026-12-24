@@ -15,6 +15,6 @@ mod error;
 mod tool;
 
 pub use cluster::{BuildOutcome, BuildReport, Kind};
-pub use config::{MIRRORED_UPSTREAMS, kind_config, registry_hosts};
+pub use config::kind_config;
 pub use error::KindError;
 pub use tool::{KIND_VERSION, NODE_IMAGES, node_image};

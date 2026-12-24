@@ -1,0 +1,2 @@
+docker.io/rancher/hardened-calico:v3.32.2-build20261022
+docker.io/rancher/hardened-flannel:v0.28.10-build20261022

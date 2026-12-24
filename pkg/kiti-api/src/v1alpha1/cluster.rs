@@ -119,7 +119,8 @@ pub enum Protocol {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Rke2Cluster {
-    /// RKE2 release (`v1.34.1+rke2r1`); provider default when omitted.
+    /// RKE2 release (`v1.35.12+rke2r1`), one of those pinned by kiti; the
+    /// newest when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default)]
@@ -129,7 +130,8 @@ pub struct Rke2Cluster {
     /// Join token. Generated and stored in the workspace when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<SecretRef>,
-    /// Extra keys merged into every node's `/etc/rancher/rke2/config.yaml`.
+    /// Extra keys for every node's `/etc/rancher/rke2/config.yaml`, merged
+    /// over kiti's: lists are appended, other values replace kiti's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub config: BTreeMap<String, serde_json::Value>,
 }
@@ -148,6 +150,8 @@ pub enum Rke2Cni {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KubeadmCluster {
+    /// Kubernetes release (`v1.35.12`), one of those pinned by kiti;
+    /// the newest when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default)]
@@ -156,6 +160,34 @@ pub struct KubeadmCluster {
     /// with more than one control-plane node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_plane_endpoint: Option<IpAddr>,
+    #[serde(default)]
+    pub cni: KubeadmCni,
+    /// Bootstrap token nodes join with (`abcdef.0123456789abcdef`).
+    /// Generated and stored in the workspace when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<SecretRef>,
+    /// Extra `KubeletConfiguration` fields (`failSwapOn: false`, …),
+    /// merged into the generated configuration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kubelet: BTreeMap<String, serde_json::Value>,
+    /// Extra `KubeProxyConfiguration` fields, merged likewise.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kube_proxy: BTreeMap<String, serde_json::Value>,
+    /// kubeadm preflight checks to ignore (`Swap`, `SystemVerification`,
+    /// …). Meant for test beds, not production nodes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_preflight_errors: Vec<String>,
+}
+
+/// Pod network installed by kiti after `kubeadm init`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KubeadmCni {
+    /// Flannel (VXLAN), with the kit's pod CIDR.
+    #[default]
+    Flannel,
+    /// No CNI; install one as a service. Nodes stay `NotReady` until then.
+    None,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

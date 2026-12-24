@@ -1,0 +1,791 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Kubeadm clusters on the kit's nodes, installed over SSH.
+//!
+//! The Day-0 host downloads digest-pinned binaries (kubeadm, kubelet,
+//! kubectl, containerd, runc, CNI plugins, crictl) and the CNI manifest,
+//! mirrors every image into the Day-0 registry and pushes the rest over
+//! SSH: nodes download nothing. `kubeadm init` and `kubeadm join` read
+//! generated configuration files (0600), so join secrets never appear in
+//! a command line.
+
+mod artifacts;
+mod cni;
+mod release;
+mod render;
+mod secrets;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use k8s_openapi::api::core::v1::{Node as KubeNode, Secret};
+use kiti_api::v1alpha1::{Cluster, KubeadmCluster, KubeadmCni, Role};
+use kiti_config::LoadedKit;
+use kiti_core::Workspace;
+use kiti_day0::{CERTS_D, RegistryAccess, containerd_hosts, mirror_images, oci_client};
+use kiti_exec::Cmd;
+use kiti_kube::{ApplyOptions, KubeClient, ObjectRef, WaitOptions};
+use kiti_nodes::{
+    ClusterNode, ClusterOutcome, ClusterReport, NodeAction, NodeReport, NodesError, kubeconfig,
+};
+use kube::Api;
+use kube::api::{DeleteParams, Patch, PatchParams};
+
+use crate::release::Release;
+
+use crate::artifacts::NodeFile;
+use crate::render::{
+    API_PORT, CONTAINERD_CONFIG, CRI_SOCKET, CRICTL_CONFIG, INIT_CONFIG, JOIN_CONFIG, JoinSecrets,
+    KITI_DIR, KUBELET_DROPIN, KUBELET_UNIT, MODULES, MODULES_FILE, SYSCTL_FILE, SYSCTLS,
+    VERSION_FILE, host_port,
+};
+
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+pub enum KubeadmError {
+    #[error("the kit's cluster provider is `{0}`, not `kubeadm`")]
+    #[diagnostic(code(kiti::kubeadm::provider))]
+    NotThisProvider(&'static str),
+
+    #[error("Kubernetes `{requested}` is not pinned by kiti")]
+    #[diagnostic(
+        code(kiti::kubeadm::version),
+        help("set `spec.cluster.version` to one of: {supported}")
+    )]
+    UnsupportedVersion {
+        requested: String,
+        supported: String,
+    },
+
+    #[error("[{node}] runs Kubernetes {installed}, the kit asks for {wanted}")]
+    #[diagnostic(
+        code(kiti::kubeadm::upgrade),
+        help(
+            "in-place upgrades are not supported: keep the installed version, or remove the node (or cluster) and build again"
+        )
+    )]
+    VersionMismatch {
+        node: String,
+        installed: String,
+        wanted: String,
+    },
+
+    #[error("no node has role `control-plane`")]
+    #[diagnostic(code(kiti::kubeadm::control_plane))]
+    NoControlPlane,
+
+    #[error("the cluster does not exist yet")]
+    #[diagnostic(
+        code(kiti::kubeadm::not_created),
+        help("run `kiti cluster build` first, or include the first control-plane node `{0}`")
+    )]
+    NotCreated(String),
+
+    #[error("refusing to remove every control-plane node")]
+    #[diagnostic(
+        code(kiti::kubeadm::last_control_plane),
+        help("use `kiti cluster remove` without `--node` to remove the whole cluster")
+    )]
+    LastControlPlane,
+
+    #[error("removing {removing} of {total} control-plane nodes at once breaks etcd quorum")]
+    #[diagnostic(
+        code(kiti::kubeadm::quorum),
+        help("remove control-plane nodes one at a time")
+    )]
+    Quorum { removing: usize, total: usize },
+
+    #[error("`spec.cluster.token` is not a bootstrap token")]
+    #[diagnostic(
+        code(kiti::kubeadm::token),
+        help("expected `[a-z0-9]{{6}}.[a-z0-9]{{16}}`")
+    )]
+    BadToken,
+
+    #[error("cluster CA: {0}")]
+    #[diagnostic(code(kiti::kubeadm::ca))]
+    Ca(String),
+
+    #[error("rendering: {0}")]
+    #[diagnostic(code(kiti::kubeadm::render))]
+    Render(String),
+
+    #[error("[{node}] {what} is missing")]
+    #[diagnostic(code(kiti::kubeadm::missing))]
+    Missing { node: String, what: &'static str },
+
+    #[error("Kubernetes API: {0}")]
+    #[diagnostic(code(kiti::kubeadm::api))]
+    Api(#[source] kube::Error),
+
+    #[error("I/O error on `{}`", path.display())]
+    #[diagnostic(code(kiti::kubeadm::io))]
+    Io {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("bootstrap token")]
+    #[diagnostic(code(kiti::kubeadm::secret))]
+    Secret(#[source] kiti_core::SecretError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Nodes(#[from] NodesError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Day0(#[from] kiti_day0::Day0Error),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Artifact(#[from] kiti_artifact::ArtifactError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Kube(#[from] kiti_kube::KubeError),
+}
+
+const ADMIN_CONF: &str = "/etc/kubernetes/admin.conf";
+const KUBELET_CONF: &str = "/etc/kubernetes/kubelet.conf";
+const UPLOAD_CONFIG: &str = "/etc/kiti/kubeadm/upload-certs.yaml";
+/// `sudo` may reset PATH to directories without `/usr/local/bin`; kubeadm
+/// looks up crictl, kubelet and runc there.
+const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const KUBEADM_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// Files and directories kiti or kubeadm create on a node; removed on
+/// uninstall.
+const NODE_PATHS: &[&str] = &[
+    "/etc/kubernetes",
+    "/var/lib/kubelet",
+    "/var/lib/etcd",
+    "/etc/cni/net.d",
+    "/var/lib/cni",
+    "/run/flannel",
+    "/var/lib/containerd",
+    "/run/containerd",
+    "/etc/containerd",
+    KITI_DIR,
+    KUBELET_UNIT,
+    "/etc/systemd/system/kubelet.service.d",
+    "/etc/systemd/system/containerd.service",
+    CRICTL_CONFIG,
+    MODULES_FILE,
+    SYSCTL_FILE,
+    "/usr/local/bin/kubeadm",
+    "/usr/local/bin/kubelet",
+    "/usr/local/bin/kubectl",
+    "/usr/local/bin/containerd",
+    "/usr/local/bin/containerd-shim-runc-v2",
+    "/usr/local/bin/containerd-stress",
+    "/usr/local/bin/ctr",
+    "/usr/local/bin/crictl",
+    "/usr/local/sbin/runc",
+    "/opt/cni/bin",
+];
+
+fn kubeadm(args: &[&str]) -> Cmd {
+    let mut argv = vec!["env", PATH, "/usr/local/bin/kubeadm"];
+    argv.extend_from_slice(args);
+    Cmd::new(argv).sudo(true).timeout(KUBEADM_TIMEOUT)
+}
+
+/// The Kubeadm cluster of one kit and workspace.
+#[derive(Clone, Debug)]
+pub struct Kubeadm {
+    pub ws: Workspace,
+    pub name: String,
+    pub spec: KubeadmCluster,
+}
+
+impl Kubeadm {
+    pub fn for_kit(loaded: &LoadedKit) -> Result<Self, KubeadmError> {
+        let Cluster::Kubeadm(spec) = &loaded.kit.spec.cluster else {
+            return Err(KubeadmError::NotThisProvider(
+                loaded.kit.spec.cluster.provider_name(),
+            ));
+        };
+        Ok(Self {
+            ws: Workspace::new(&loaded.base_dir),
+            name: loaded.kit.metadata.name.clone(),
+            spec: spec.clone(),
+        })
+    }
+
+    fn report(
+        &self,
+        outcome: ClusterOutcome,
+        version: &str,
+        nodes: Vec<NodeReport>,
+    ) -> ClusterReport {
+        let kc = kubeconfig::path(&self.ws);
+        ClusterReport {
+            cluster: self.name.clone(),
+            provider: "kubeadm".into(),
+            outcome,
+            version: version.to_owned(),
+            kubeconfig: (outcome != ClusterOutcome::Removed && kc.exists()).then_some(kc),
+            nodes,
+        }
+    }
+
+    /// Bring the cluster to the kit: create it on the first control-plane
+    /// node, join every other node, store the admin kubeconfig. With
+    /// `only` non-empty, only those nodes are installed or joined.
+    pub async fn build(
+        &self,
+        access: &RegistryAccess,
+        nodes: &[ClusterNode],
+        only: &[String],
+    ) -> Result<ClusterReport, KubeadmError> {
+        let release = release::release(self.spec.version.as_deref())?;
+        let cps: Vec<&ClusterNode> = nodes
+            .iter()
+            .filter(|n| n.node.has_role(Role::ControlPlane))
+            .collect();
+        let first = *cps.first().ok_or(KubeadmError::NoControlPlane)?;
+        // Control planes first, each group in kit order.
+        let mut targets: Vec<&ClusterNode> = nodes
+            .iter()
+            .filter(|n| only.is_empty() || only.contains(&n.node.name))
+            .collect();
+        targets.sort_by_key(|n| !n.node.has_role(Role::ControlPlane));
+
+        let mut primary = None;
+        for cp in &cps {
+            if cp.remote.exists(ADMIN_CONF).await? {
+                primary = Some(*cp);
+                break;
+            }
+        }
+        if primary.is_none() && !targets.iter().any(|t| t.node.name == first.node.name) {
+            return Err(KubeadmError::NotCreated(first.node.name.clone()));
+        }
+        for t in &targets {
+            if let Some(v) = t.remote.read(VERSION_FILE).await? {
+                let installed = String::from_utf8_lossy(&v).trim().to_owned();
+                if installed != release.version {
+                    return Err(KubeadmError::VersionMismatch {
+                        node: t.node.name.clone(),
+                        installed,
+                        wanted: release.version.to_owned(),
+                    });
+                }
+            }
+        }
+
+        // Day-0 side: images and the CNI manifest.
+        let mut images = release.images();
+        let flannel = match self.spec.cni {
+            KubeadmCni::Flannel => {
+                let text =
+                    artifacts::fetch_text(&self.ws, &cni::flannel_url(), cni::FLANNEL_MANIFEST_SHA)
+                        .await?;
+                let objs = cni::flannel_objects(&text, &self.spec.network.pod_cidr)?;
+                images.extend(cni::images(&objs));
+                Some(objs)
+            }
+            KubeadmCni::None => None,
+        };
+        let oci = oci_client(access)?;
+        mirror_images(&oci, access, &images).await?;
+        let secrets = secrets::join_secrets(&self.ws, self.spec.token.as_ref(), self.ws.root())?;
+
+        // Node preparation.
+        let mut files: BTreeMap<&'static str, Vec<NodeFile>> = BTreeMap::new();
+        let mut actions: BTreeMap<String, NodeAction> = BTreeMap::new();
+        for t in &targets {
+            let arch = t.remote.arch().await?;
+            if !files.contains_key(arch.as_str()) {
+                let f = artifacts::node_files(&self.ws, release, arch).await?;
+                files.insert(arch.as_str(), f);
+            }
+            let restarted = prepare(t, release, access, &files[arch.as_str()]).await?;
+            actions.insert(
+                t.node.name.clone(),
+                if restarted {
+                    NodeAction::Reconfigured
+                } else {
+                    NodeAction::Unchanged
+                },
+            );
+        }
+
+        // Create the cluster.
+        let mut created = false;
+        let primary = if let Some(p) = primary {
+            p
+        } else {
+            self.init(first, release, &cps, &secrets).await?;
+            actions.insert(first.node.name.clone(), NodeAction::Initialized);
+            created = true;
+            first
+        };
+
+        let admin =
+            primary
+                .remote
+                .read(ADMIN_CONF)
+                .await?
+                .ok_or_else(|| KubeadmError::Missing {
+                    node: primary.node.name.clone(),
+                    what: ADMIN_CONF,
+                })?;
+        let endpoint = self
+            .spec
+            .control_plane_endpoint
+            .unwrap_or(first.node.address);
+        let server = format!("https://{}", host_port(endpoint, API_PORT));
+        let kc_path = kubeconfig::path(&self.ws);
+        kubeconfig::store(&kc_path, &kubeconfig::rewrite(&admin, &server, &self.name)?)?;
+        let kube = KubeClient::from_kubeconfig_file(&kc_path, None).await?;
+        if let Some(objs) = flannel {
+            kube.apply(objs, &ApplyOptions::default()).await?;
+        }
+
+        // Join the others.
+        let mut to_join = Vec::new();
+        for t in &targets {
+            if t.node.name != primary.node.name && !t.remote.exists(KUBELET_CONF).await? {
+                to_join.push(*t);
+            }
+        }
+        if !to_join.is_empty() {
+            refresh_token(&kube, &secrets).await?;
+            let ca_hash = secrets::ca_cert_hash(&admin)?;
+            if to_join.iter().any(|n| n.node.has_role(Role::ControlPlane)) {
+                upload_certs(primary, release, &secrets).await?;
+            }
+            let api = host_port(endpoint, API_PORT);
+            for n in &to_join {
+                self.join(n, release, &api, &ca_hash, &secrets).await?;
+                actions.insert(n.node.name.clone(), NodeAction::Joined);
+            }
+        }
+
+        if self.spec.cni != KubeadmCni::None {
+            let wait = WaitOptions::with_timeout(Duration::from_mins(10));
+            kube.wait_nodes_ready(&wait).await?;
+            let coredns = ObjectRef::new("apps/v1", "Deployment", Some("kube-system"), "coredns");
+            kube.wait_ready(&[coredns], &wait).await?;
+        }
+        label_nodes(&kube, &targets).await?;
+
+        let outcome = if created {
+            ClusterOutcome::Created
+        } else if actions.values().any(|a| *a != NodeAction::Unchanged) {
+            ClusterOutcome::Changed
+        } else {
+            ClusterOutcome::Unchanged
+        };
+        let reports = node_reports(nodes, &actions);
+        Ok(self.report(outcome, release.version, reports))
+    }
+
+    async fn init(
+        &self,
+        node: &ClusterNode,
+        release: &Release,
+        cps: &[&ClusterNode],
+        secrets: &JoinSecrets,
+    ) -> Result<(), KubeadmError> {
+        let cp_nodes: Vec<_> = cps.iter().map(|c| &c.node).collect();
+        let cfg = render::init_config(&self.spec, release.version, &node.node, &cp_nodes, secrets)?;
+        node.remote
+            .write(INIT_CONFIG, cfg.as_bytes(), 0o600)
+            .await?;
+        tracing::info!(node = %node.node.name, version = release.version, "kubeadm init");
+        let r = node
+            .remote
+            .exec(kubeadm(&[
+                "init",
+                "--config",
+                INIT_CONFIG,
+                "--upload-certs",
+                "--skip-token-print",
+                "--skip-certificate-key-print",
+            ]))
+            .await;
+        // The file holds the join secrets; kubeadm keeps what it needs.
+        node.remote.remove(&[INIT_CONFIG]).await?;
+        if let Err(e) = r {
+            reset_after_failure(node).await;
+            return Err(e.into());
+        }
+        node.remote
+            .write(VERSION_FILE, release.version.as_bytes(), 0o644)
+            .await?;
+        Ok(())
+    }
+
+    async fn join(
+        &self,
+        node: &ClusterNode,
+        release: &Release,
+        api_server: &str,
+        ca_hash: &str,
+        secrets: &JoinSecrets,
+    ) -> Result<(), KubeadmError> {
+        let cfg = render::join_config(&self.spec, &node.node, api_server, ca_hash, secrets)?;
+        node.remote
+            .write(JOIN_CONFIG, cfg.as_bytes(), 0o600)
+            .await?;
+        tracing::info!(node = %node.node.name, "kubeadm join");
+        let r = node
+            .remote
+            .exec(kubeadm(&["join", "--config", JOIN_CONFIG]))
+            .await;
+        node.remote.remove(&[JOIN_CONFIG]).await?;
+        if let Err(e) = r {
+            reset_after_failure(node).await;
+            return Err(e.into());
+        }
+        node.remote
+            .write(VERSION_FILE, release.version.as_bytes(), 0o644)
+            .await?;
+        Ok(())
+    }
+
+    /// Drain and delete `names` from the cluster, then uninstall them.
+    pub async fn remove_nodes(
+        &self,
+        nodes: &[ClusterNode],
+        names: &[String],
+    ) -> Result<ClusterReport, KubeadmError> {
+        let release = release::release(self.spec.version.as_deref())?;
+        let total = nodes
+            .iter()
+            .filter(|n| n.node.has_role(Role::ControlPlane))
+            .count();
+        let mut doomed: Vec<&ClusterNode> = nodes
+            .iter()
+            .filter(|n| names.contains(&n.node.name))
+            .collect();
+        let removing = doomed
+            .iter()
+            .filter(|n| n.node.has_role(Role::ControlPlane))
+            .count();
+        if removing > 0 && removing >= total {
+            return Err(KubeadmError::LastControlPlane);
+        }
+        if removing * 2 > total {
+            return Err(KubeadmError::Quorum { removing, total });
+        }
+        doomed.sort_by_key(|n| n.node.has_role(Role::ControlPlane));
+
+        let kc_path = kubeconfig::path(&self.ws);
+        let kube = if kc_path.exists() {
+            Some(KubeClient::from_kubeconfig_file(&kc_path, None).await?)
+        } else {
+            tracing::warn!("no kubeconfig: Node objects are left to the cluster");
+            None
+        };
+        let mut actions = BTreeMap::new();
+        for n in &doomed {
+            let api: Option<Api<KubeNode>> = kube.as_ref().map(|k| Api::all(k.client().clone()));
+            if let Some(api) = &api {
+                let cordon = serde_json::json!({"spec": {"unschedulable": true}});
+                match api
+                    .patch(
+                        &n.node.name,
+                        &PatchParams::default(),
+                        &Patch::Merge(&cordon),
+                    )
+                    .await
+                {
+                    Ok(_) => tracing::info!(node = %n.node.name, "cordoned"),
+                    Err(e) => tracing::warn!(node = %n.node.name, error = %e, "cordon failed"),
+                }
+            }
+            let touched = uninstall(n).await?;
+            if let Some(api) = &api {
+                match api.delete(&n.node.name, &DeleteParams::default()).await {
+                    Ok(_) => tracing::info!(node = %n.node.name, "Node deleted"),
+                    Err(kube::Error::Api(e)) if e.code == 404 => {}
+                    Err(e) => return Err(KubeadmError::Api(e)),
+                }
+            }
+            actions.insert(
+                n.node.name.clone(),
+                if touched {
+                    NodeAction::Removed
+                } else {
+                    NodeAction::Skipped
+                },
+            );
+        }
+        let reports = node_reports(nodes, &actions);
+        Ok(self.report(ClusterOutcome::Changed, release.version, reports))
+    }
+
+    /// Uninstall the cluster from every node.
+    pub async fn remove(&self, nodes: &[ClusterNode]) -> Result<ClusterReport, KubeadmError> {
+        let version = release::release(self.spec.version.as_deref()).map_or_else(
+            |_| self.spec.version.clone().unwrap_or_default(),
+            |r| r.version.to_owned(),
+        );
+        // Workers first, then control planes in reverse kit order.
+        let mut order: Vec<&ClusterNode> = nodes
+            .iter()
+            .filter(|n| !n.node.has_role(Role::ControlPlane))
+            .collect();
+        order.extend(
+            nodes
+                .iter()
+                .rev()
+                .filter(|n| n.node.has_role(Role::ControlPlane)),
+        );
+        let mut actions = BTreeMap::new();
+        for n in order {
+            let touched = uninstall(n).await?;
+            actions.insert(
+                n.node.name.clone(),
+                if touched {
+                    NodeAction::Removed
+                } else {
+                    NodeAction::Skipped
+                },
+            );
+        }
+        let kc = kubeconfig::path(&self.ws);
+        match std::fs::remove_file(&kc) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(KubeadmError::Io { path: kc, source }),
+        }
+        secrets::forget(&self.ws)?;
+        let reports = node_reports(nodes, &actions);
+        Ok(self.report(ClusterOutcome::Removed, &version, reports))
+    }
+}
+
+fn node_reports(nodes: &[ClusterNode], actions: &BTreeMap<String, NodeAction>) -> Vec<NodeReport> {
+    nodes
+        .iter()
+        .map(|n| NodeReport {
+            name: n.node.name.clone(),
+            roles: n.node.roles.iter().copied().collect(),
+            action: actions
+                .get(&n.node.name)
+                .copied()
+                .unwrap_or(NodeAction::Skipped),
+        })
+        .collect()
+}
+
+/// Install binaries, runtime and kubelet configuration on one node.
+/// Returns whether a running service of a node already in the cluster had
+/// to be restarted.
+async fn prepare(
+    n: &ClusterNode,
+    release: &Release,
+    access: &RegistryAccess,
+    files: &[NodeFile],
+) -> Result<bool, KubeadmError> {
+    let r = &n.remote;
+    let joined = r.exists(KUBELET_CONF).await?;
+    let mut containerd_changed = false;
+    let mut kubelet_changed = false;
+    let mut units_changed = false;
+    for f in files {
+        if r.upload(&f.local, &f.digest, &f.remote, f.mode).await? {
+            tracing::debug!(node = %n.node.name, path = %f.remote, "uploaded");
+            if f.remote.contains("containerd") || f.remote.ends_with("/runc") {
+                containerd_changed = true;
+            }
+            if f.remote.ends_with("/kubelet") {
+                kubelet_changed = true;
+            }
+            if f.remote.ends_with(".service") {
+                units_changed = true;
+            }
+        }
+    }
+    containerd_changed |= r
+        .write(
+            CONTAINERD_CONFIG,
+            render::containerd_config(&release.pause_image()).as_bytes(),
+            0o644,
+        )
+        .await?;
+    // containerd re-reads certs.d on every pull: no restart needed.
+    for (rel, data) in containerd_hosts(access) {
+        r.write(&format!("{CERTS_D}/{rel}"), &data, 0o600).await?;
+    }
+    r.write(CRICTL_CONFIG, render::crictl_config().as_bytes(), 0o644)
+        .await?;
+    for (path, text) in [
+        (KUBELET_UNIT, render::KUBELET_UNIT_TEXT),
+        (KUBELET_DROPIN, render::KUBELET_DROPIN_TEXT),
+    ] {
+        if r.write(path, text.as_bytes(), 0o644).await? {
+            units_changed = true;
+            kubelet_changed = true;
+        }
+    }
+    if units_changed {
+        r.systemctl(&["daemon-reload"]).await?;
+    }
+    kernel(n).await?;
+
+    let mut restarted = false;
+    if !r.is_active("containerd").await? {
+        r.systemctl(&["enable", "--now", "containerd"]).await?;
+    } else if containerd_changed {
+        r.systemctl(&["restart", "containerd"]).await?;
+        restarted = joined;
+    }
+    if !r
+        .probe(["systemctl", "is-enabled", "--quiet", "kubelet"])
+        .await?
+    {
+        r.systemctl(&["enable", "kubelet"]).await?;
+    }
+    if joined && kubelet_changed {
+        r.systemctl(&["restart", "kubelet"]).await?;
+        restarted = true;
+    }
+    Ok(restarted)
+}
+
+/// Kernel modules and sysctls, persisted and applied unless already in
+/// effect (container test nodes share the host kernel).
+async fn kernel(n: &ClusterNode) -> Result<(), KubeadmError> {
+    let r = &n.remote;
+    r.write(MODULES_FILE, render::modules_file().as_bytes(), 0o644)
+        .await?;
+    for m in MODULES {
+        if !r.exists(&format!("/sys/module/{m}")).await? {
+            r.run(["modprobe", "--", m]).await?;
+        }
+    }
+    r.write(SYSCTL_FILE, render::sysctl_file().as_bytes(), 0o644)
+        .await?;
+    for (k, v) in SYSCTLS {
+        let path = format!("/proc/sys/{}", k.replace('.', "/"));
+        let cur = r.read(&path).await?.unwrap_or_default();
+        if String::from_utf8_lossy(&cur).trim() != *v {
+            r.run(["sysctl", "-w", &format!("{k}={v}")]).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Re-upload the control-plane certificates (encrypted with the
+/// certificate key, valid two hours) for joining control planes.
+async fn upload_certs(
+    primary: &ClusterNode,
+    release: &Release,
+    secrets: &JoinSecrets,
+) -> Result<(), KubeadmError> {
+    let cfg = render::upload_certs_config(&primary.node, release.version, secrets)?;
+    let r = &primary.remote;
+    r.write(UPLOAD_CONFIG, cfg.as_bytes(), 0o600).await?;
+    let res = r
+        .exec(kubeadm(&[
+            "init",
+            "phase",
+            "upload-certs",
+            "--upload-certs",
+            "--config",
+            UPLOAD_CONFIG,
+            "--skip-certificate-key-print",
+        ]))
+        .await;
+    r.remove(&[UPLOAD_CONFIG]).await?;
+    res?;
+    Ok(())
+}
+
+/// (Re)create the bootstrap token, valid for one hour from now.
+async fn refresh_token(kube: &KubeClient, secrets: &JoinSecrets) -> Result<(), KubeadmError> {
+    let exp = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+        .replace_nanosecond(0)
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|e| KubeadmError::Render(e.to_string()))?;
+    let obj = secrets::bootstrap_secret(&secrets.token, &exp);
+    let name = obj["metadata"]["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let api: Api<Secret> = Api::namespaced(kube.client().clone(), "kube-system");
+    api.patch(
+        &name,
+        &PatchParams::apply(kiti_kube::FIELD_MANAGER).force(),
+        &Patch::Apply(&obj),
+    )
+    .await
+    .map_err(KubeadmError::Api)?;
+    Ok(())
+}
+
+/// The kit's `labels` of each node, merged into its Node object.
+async fn label_nodes(kube: &KubeClient, targets: &[&ClusterNode]) -> Result<(), KubeadmError> {
+    let api: Api<KubeNode> = Api::all(kube.client().clone());
+    for t in targets.iter().filter(|t| !t.node.labels.is_empty()) {
+        let patch = serde_json::json!({"metadata": {"labels": t.node.labels}});
+        api.patch(&t.node.name, &PatchParams::default(), &Patch::Merge(&patch))
+            .await
+            .map_err(KubeadmError::Api)?;
+    }
+    Ok(())
+}
+
+/// Best effort after a failed `kubeadm init`/`join`, so the next build
+/// starts clean.
+async fn reset_after_failure(n: &ClusterNode) {
+    tracing::warn!(node = %n.node.name, "kubeadm failed: resetting the node");
+    if let Err(e) = n
+        .remote
+        .exec(kubeadm(&["reset", "-f", "--cri-socket", CRI_SOCKET]))
+        .await
+    {
+        tracing::warn!(node = %n.node.name, error = %e, "kubeadm reset failed");
+    }
+}
+
+/// Unmount what pods and the runtime left mounted below these trees. The
+/// script is constant; nothing is interpolated.
+const UNMOUNT: &str = r#"awk '$2 ~ "^(/var/lib/kubelet|/var/lib/containerd|/run/containerd|/run/netns)(/|$)" {print $2}' /proc/mounts | sort -r | xargs -r -n1 umount -l"#;
+
+/// `kubeadm reset`, stop the services, remove every file kiti or kubeadm
+/// created. Returns `false` when nothing was installed.
+async fn uninstall(n: &ClusterNode) -> Result<bool, KubeadmError> {
+    let r = &n.remote;
+    let mut installed = false;
+    for p in [
+        "/usr/local/bin/kubeadm",
+        "/etc/kubernetes",
+        KITI_DIR,
+        "/usr/local/bin/containerd",
+    ] {
+        installed |= r.exists(p).await?;
+    }
+    if !installed {
+        return Ok(false);
+    }
+    tracing::info!(node = %n.node.name, "uninstalling kubeadm node");
+    if r.exists("/usr/local/bin/kubeadm").await?
+        && let Err(e) = r
+            .exec(kubeadm(&["reset", "-f", "--cri-socket", CRI_SOCKET]))
+            .await
+    {
+        tracing::warn!(node = %n.node.name, error = %e, "kubeadm reset failed; cleaning up anyway");
+    }
+    for unit in ["kubelet", "containerd"] {
+        // Absent units are fine.
+        r.probe(["systemctl", "disable", "--now", unit]).await?;
+    }
+    r.probe(["pkill", "-f", "/usr/local/bin/containerd-shim-runc-v2"])
+        .await?;
+    r.probe(["sh", "-c", UNMOUNT]).await?;
+    for link in ["cni0", "flannel.1"] {
+        if r.exists(&format!("/sys/class/net/{link}")).await? {
+            r.probe(["ip", "link", "delete", link]).await?;
+        }
+    }
+    r.remove(NODE_PATHS).await?;
+    r.systemctl(&["daemon-reload"]).await?;
+    Ok(true)
+}

@@ -9,10 +9,12 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+base64.workspace = true
 bcrypt.workspace = true
 kiti-api.workspace = true
 kiti-config.workspace = true
 kiti-container.workspace = true
+kiti-oci.workspace = true
 kiti-core.workspace = true
 kiti-pki.workspace = true
 kiti-registry.workspace = true

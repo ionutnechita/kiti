@@ -1,0 +1,8 @@
+docker.io/rancher/mirrored-calico-operator:v1.44.1
+docker.io/rancher/mirrored-calico-calico:v3.33.1
+docker.io/rancher/mirrored-calico-node:v3.33.1
+docker.io/rancher/mirrored-calico-envoy-gateway:v3.33.1
+docker.io/rancher/mirrored-calico-envoy-proxy:v3.33.1
+docker.io/rancher/mirrored-calico-envoy-ratelimit:v3.33.1
+docker.io/rancher/mirrored-calico-third-party-cni-plugins:v3.33.1
+docker.io/rancher/mirrored-calico-whisker:v3.33.1

@@ -22,8 +22,13 @@ spec:
 {% endfor %}
   cluster:
     provider: rke2
-    version: v1.34.1+rke2r1
+    version: v1.35.12+rke2r1     # one of the releases pinned by kiti
     cni: calico
+    # Generated and kept in .kiti/secrets/rke2-token when omitted.
+    # token: { file: secrets/rke2-token }
+    # Extra keys for every node's /etc/rancher/rke2/config.yaml.
+    config:
+      disable: [rke2-ingress-nginx]   # ingress-nginx comes from the services below
   services:
     selected:
       - name: ingress-nginx

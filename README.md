@@ -10,12 +10,13 @@ providers (KIND, RKE2, kubeadm, Cluster API + Metal3), native Helm, and safety
 by default (strict SSH host keys, verified downloads, secrets never written to
 disk or logs).
 
-> **Status: early development (phase 4).** Kits load and validate; `kiti init`
+> **Status: early development (phase 5).** Kits load and validate; `kiti init`
 > brings up the Day-0 host (PKI + local TLS registry, zot or Harbor);
 > `kiti cluster build` creates KIND clusters that pull through that registry;
 > `kiti service build/deploy` mirrors and installs Helm charts rendered natively
 > (no `helm` binary); `kiti workflow run` runs resumable plugin graphs.
-> Multi-node RKE2/kubeadm clusters come next. See
+> `kiti cluster build|join|remove` also installs RKE2 or kubeadm clusters on
+> the kit's nodes over SSH, offline. Cluster API on bare metal comes next. See
 > [doc/architecture.md](doc/architecture.md) and [doc/roadmap.md](doc/roadmap.md).
 
 ## Quick start
@@ -81,7 +82,11 @@ pkg/             library crates
   kiti-plugins/    built-in plugins (core.*, day0.*, executor.*, cluster.*, service.*)
   kiti-oci/        OCI distribution client: auth, copy/mirror, chart pull
   kiti-kube/       server-side apply, apply sets with prune, readiness waits
+  kiti-nodes/      kit nodes over SSH: connect, idempotent remote operations
+  kiti-cluster/    cluster build/join/remove, dispatched to the provider
   kiti-kind/       KIND provider (pinned binary and node images, registry mirror)
+  kiti-rke2/       RKE2 provider over SSH
+  kiti-kubeadm/    kubeadm provider over SSH
   kiti-gotmpl/     Go text/template + sprig
   kiti-helm/       Helm chart loading and rendering (byte-identical to helm template)
   kiti-service/    service catalogs, build (mirror) and deploy pipeline

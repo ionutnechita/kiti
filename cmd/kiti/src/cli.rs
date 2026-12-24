@@ -129,14 +129,40 @@ pub(crate) struct ExecRun {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ClusterCommand {
-    /// Create the cluster, or check that the existing one matches the kit.
-    Build(KitArg),
+    /// Create the cluster, or bring it to the kit (install and join missing nodes).
+    Build(ClusterArgs),
 
-    /// Delete the cluster.
-    Remove(KitArg),
+    /// Install and join the named nodes of the kit.
+    Join {
+        #[command(flatten)]
+        args: ClusterArgs,
+        /// Node to join (repeatable), as named in `spec.nodes`.
+        #[arg(long = "node", value_name = "NAME", required = true)]
+        nodes: Vec<String>,
+    },
+
+    /// Delete the cluster, or with `--node` drain, delete and clean up single nodes.
+    Remove {
+        #[command(flatten)]
+        args: ClusterArgs,
+        /// Node to remove (repeatable); it must still be listed in `spec.nodes`.
+        #[arg(long = "node", value_name = "NAME")]
+        nodes: Vec<String>,
+    },
 
     /// Print the path of the cluster's admin kubeconfig.
     Kubeconfig(KitArg),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ClusterArgs {
+    #[command(flatten)]
+    pub kit: KitArg,
+
+    /// Trust and record SSH host keys of nodes not yet in `known_hosts`
+    /// (a changed key is still rejected).
+    #[arg(long)]
+    pub accept_new_host_keys: bool,
 }
 
 #[derive(Debug, Subcommand)]

@@ -37,8 +37,155 @@ spec:
   remove and build again.
 - Podman is used when it is the selected container runtime.
 
-RKE2 and kubeadm (SSH-driven, multi-node) come in phase 5; Cluster API with
-Metal3 in phase 6.
+## Nodes (RKE2, kubeadm)
+
+SSH-driven providers install on the machines in `spec.nodes`. Host keys are
+always verified (pin `hostKey`, or have the node in `known_hosts`;
+`--accept-new-host-keys` records unknown ones). The first node with role
+`control-plane` creates the cluster. Every file kiti writes is compared
+first, so a second `build` changes and restarts nothing.
+
+```sh
+kiti cluster build  -k kit.yaml                   # create, then join every listed node
+kiti cluster join   -k kit.yaml --node worker-2   # install and join named nodes
+kiti cluster remove -k kit.yaml --node worker-2   # cordon, delete, clean up (node still listed)
+kiti cluster remove -k kit.yaml                   # every node, workers first
+```
+
+Removing a node only cordons it before deleting it: pods are not evicted
+first. Upgrades are not supported yet.
+
+### Test nodes
+
+`cargo xtask nodes up --dir DIR --count 2 [--prefix P --subnet S]` starts
+privileged systemd containers reachable over SSH and writes a `spec.nodes`
+fragment with pinned host keys; `cargo xtask nodes down [--prefix P]` removes
+them. They share the host's kernel, see its swap and resolve through the
+container runtime's DNS, so test kits relax a few checks: for RKE2,
+`config: {kubelet-arg: [fail-swap-on=false], kube-proxy-arg: [conntrack-max-per-core=0]}`;
+for kubeadm, the settings at the end of its section below.
+
+## RKE2 (`provider: rke2`)
+
+RKE2 on machines listed in `spec.nodes`, installed over SSH.
+
+```yaml
+spec:
+  nodes:
+    - {name: cp-1, address: 10.0.0.11, roles: [control-plane, etcd], ssh: {user: kiti, key: {file: id_ed25519}}}
+    - {name: w-1,  address: 10.0.0.21, roles: [worker], labels: {zone: a}, ssh: {user: kiti, key: {file: id_ed25519}}}
+  cluster:
+    provider: rke2
+    version: v1.35.12+rke2r1     # one of the releases pinned by kiti (default: the newest)
+    cni: canal                   # canal | calico | cilium | none
+    network: {podCidr: 10.42.0.0/16, serviceCidr: 10.43.0.0/16}
+    token: {file: secrets/rke2-token}   # optional; generated into .kiti/secrets/rke2-token
+    config:                      # extra keys for every node's /etc/rancher/rke2/config.yaml
+      disable: [rke2-ingress-nginx]
+```
+
+- Pinned releases: `v1.35.12+rke2r1` (default) and `v1.34.13+rke2r1`, amd64 and arm64.
+  The Day-0 host downloads `rke2.linux-<arch>.tar.gz` (verified against the
+  release's sha256) and mirrors the release's core images and those of the
+  chosen CNI into the Day-0 registry. Nodes download nothing themselves.
+- On every node kiti uploads the tarball (skipped when unchanged), extracts it
+  into `/usr/local`, and writes (0600) `/etc/rancher/rke2/config.yaml` (token,
+  `server` for joining nodes, `node-name`, `node-ip`, `node-label` from the node's
+  `labels`; on servers also `tls-san`, `cni`, `cluster-cidr`, `service-cidr`)
+  and `/etc/rancher/rke2/registries.yaml`: `docker.io`, `registry.k8s.io`,
+  `quay.io`, `ghcr.io` and `gcr.io` are pulled through the Day-0 registry
+  (`<registry>/<upstream>/<repository>`, kiti CA, registry login).
+- Nodes with `control-plane` and `etcd` run `rke2-server`; RKE2 always runs
+  both together, so a node with only one of them is rejected. Other nodes run
+  `rke2-agent`. The first control-plane node creates the cluster; the other
+  servers join it one at a time on port 9345, then the agents in parallel.
+  Servers stay schedulable; add `node-taint` in `config` to keep workloads off.
+- `config` keys are merged over kiti's: lists are appended, other values
+  replace kiti's. `token`, `server`, `node-name`, `node-ip`, `cni`,
+  `cluster-cidr` and `service-cidr` are set by kiti and rejected there.
+- `build` is idempotent: a unit is (re)started only when its files changed;
+  a second run reports `Unchanged`. `node-label` only applies when a node
+  registers.
+- `kiti cluster join --node N` installs the named nodes;
+  `kiti cluster remove --node N` cordons and deletes the Node, then runs
+  `rke2-killall.sh` and `rke2-uninstall.sh` on it. The first control-plane
+  node cannot be removed this way, nor more than one server at a time when that
+  would break etcd quorum. `kiti cluster remove` uninstalls every node (agents
+  first) and deletes the kubeconfig and the generated token.
+- Upgrades are not supported yet: a node running a different RKE2 version is
+  reported and left alone.
+- The admin kubeconfig is copied from the first server and points at
+  `https://<its address>:6443`.
+
+## kubeadm (`provider: kubeadm`)
+
+Upstream Kubernetes on the kit's machines, installed over SSH.
+
+```yaml
+spec:
+  nodes:
+    - {name: cp-1, address: 192.168.20.11, roles: [control-plane, etcd], ssh: {user: kiti, key: {file: ~/.ssh/id_ed25519}}}
+    - {name: worker-1, address: 192.168.20.21, roles: [worker], ssh: {user: kiti, key: {file: ~/.ssh/id_ed25519}}}
+  cluster:
+    provider: kubeadm
+    version: v1.35.12              # pinned by kiti: v1.35.12 (default), v1.34.13
+    cni: flannel                   # or `none` (install a CNI as a service)
+    network: {podCidr: 10.42.0.0/16, serviceCidr: 10.43.0.0/16}
+    controlPlaneEndpoint: 192.168.20.10   # VIP/LB; required with >1 control plane
+    token: {env: KITI_KUBEADM_TOKEN}      # optional; generated when omitted
+```
+
+```sh
+kiti cluster build -k kit.yaml                 # init the first control plane, join the rest
+kiti cluster join -k kit.yaml --node worker-2  # install and join one node
+kiti cluster remove -k kit.yaml --node worker-2
+kiti cluster remove -k kit.yaml                # every node, workers first
+```
+
+- Offline: the Day-0 host downloads digest-pinned kubeadm, kubelet,
+  kubectl, containerd 2.4 (+ its systemd unit), runc, CNI plugins, crictl
+  and the flannel manifest into the workspace cache, and pushes them over
+  SSH. The control-plane images and the CNI images are mirrored into the
+  Day-0 registry; containerd pulls through it (`certs.d`, upstream image
+  names unchanged).
+- Node files: binaries in `/usr/local/bin` (runc in `/usr/local/sbin`, CNI
+  plugins in `/opt/cni/bin`), `/etc/containerd/config.toml` (systemd
+  cgroups, pause image of the release), kubelet unit and kubeadm drop-in,
+  `overlay`/`br_netfilter` and the forwarding sysctls (persisted in
+  `/etc/modules-load.d`, `/etc/sysctl.d`).
+- `kubeadm init`/`join` read generated configuration files (mode 0600,
+  deleted after use): the bootstrap token and certificate key never appear
+  in a command line. The token is generated once into `.kiti/secrets/`
+  (or taken from `token`), refreshed for one hour before each join; joining
+  nodes pin the CA public-key hash. Extra control planes get the
+  certificates through `kubeadm init phase upload-certs`.
+- Control-plane nodes that also have role `worker` are schedulable (no
+  control-plane taint). `etcd` is stacked on control planes only. Node
+  `labels` are applied to the Node objects.
+- A second `build` changes nothing and restarts nothing (`Unchanged`).
+  Upgrades are not supported: a node running another version is an error.
+- `remove --node` cordons, runs `kubeadm reset` (which also leaves etcd
+  for control planes), deletes the Node and removes kiti's files,
+  `/etc/kubernetes`, `/var/lib/{kubelet,etcd,containerd}` and
+  `/etc/cni/net.d`. Removing every control plane, or more than half of
+  them at once, is refused.
+- Node prerequisites (not installed by kiti): systemd, `iptables`,
+  `conntrack`, `socat`, `ethtool`, `ip`, `modprobe`, `sudo` without
+  password, swap off (or `kubelet: {failSwapOn: false, resolvConf: /etc/kiti-test/resolv.conf}`).
+
+Test-bed knobs (all optional): `kubelet` and `kubeProxy` merge extra fields
+into `KubeletConfiguration` / `KubeProxyConfiguration`;
+`ignorePreflightErrors` passes check names to kubeadm. For the systemd
+node containers of `cargo xtask nodes`:
+
+```yaml
+    kubelet: {failSwapOn: false, resolvConf: /etc/kiti-test/resolv.conf}
+    kubeProxy:
+      conntrack: {maxPerCore: 0, tcpEstablishedTimeout: 0s, tcpCloseWaitTimeout: 0s}
+    ignorePreflightErrors: [Swap, SystemVerification]
+```
+
+Cluster API with Metal3 comes in phase 6.
 
 ## End to end
 

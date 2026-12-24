@@ -125,3 +125,29 @@ pub async fn connect(
         .collect();
     Ok(inventory)
 }
+
+/// A node of the kit with a connection to it.
+#[derive(Clone, Debug)]
+pub struct ClusterNode {
+    pub node: Node,
+    pub remote: crate::Remote,
+}
+
+/// Every node of the kit, connected in parallel, in kit order.
+pub async fn connect_nodes(
+    loaded: &LoadedKit,
+    unknown: UnknownHosts,
+) -> Result<Vec<ClusterNode>, InventoryError> {
+    let inventory = connect(loaded, unknown, false).await?;
+    Ok(inventory
+        .nodes
+        .into_iter()
+        .map(|t| {
+            let node = t.node.expect("inventory nodes carry a Node");
+            ClusterNode {
+                remote: crate::Remote::new(node.name.clone(), t.transport),
+                node,
+            }
+        })
+        .collect())
+}
