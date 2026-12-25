@@ -298,8 +298,19 @@ async fn rejects_namespace_on_cluster_scoped_and_reports_timeouts() {
         "bad",
     )
     .unwrap();
-    let err = kube.apply(bad, &ApplyOptions::default()).await.unwrap_err();
+    let strict = ApplyOptions {
+        strict: true,
+        ..ApplyOptions::default()
+    };
+    let err = kube.apply(bad.clone(), &strict).await.unwrap_err();
     assert!(matches!(err, KubeError::InvalidObject { .. }), "{err}");
+    // Charts get Helm's leniency: the namespace is dropped.
+    let dry = ApplyOptions {
+        dry_run: true,
+        ..ApplyOptions::default()
+    };
+    let applied = kube.apply(bad, &dry).await.unwrap();
+    assert_eq!(applied[0].object.namespace, None);
 
     let unknown = parse_manifests(
         "apiVersion: nope.kiti.dev/v1\nkind: Nope\nmetadata: {name: x}\n",

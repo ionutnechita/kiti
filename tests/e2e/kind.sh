@@ -61,8 +61,7 @@ assert all(n["ready"] for n in st["cluster"]["nodes"]), st["cluster"]["nodes"]
 print("status: services and nodes ready")
 PY
 
-# A second deploy creates and prunes nothing (it may re-apply cert-manager's
-# webhook configurations once, after their CA injection). Deselecting
+# A second deploy creates, configures and prunes nothing. Deselecting
 # metrics-server removes it and its certificate's Secret (owned by the
 # Certificate), though its namespace (kube-system) stays; deploying again
 # changes nothing.
@@ -72,7 +71,8 @@ sed -i '/- name: metrics-server/,$d' kit.yaml
 "$kiti" -o json service deploy -k kit.yaml > fourth.json
 python3 - "$("$kiti" cluster kubeconfig -k kit.yaml)" <<'PY'
 import base64, json, re, ssl, sys, tempfile, urllib.error, urllib.request
-for f, keys in (("second.json", ("created", "pruned")), ("fourth.json", ("created", "configured", "pruned"))):
+keys = ("created", "configured", "pruned")
+for f in ("second.json", "fourth.json"):
     r = json.load(open(f))
     assert not r["removed"] and not any(d[k] for d in r["deployed"] for k in keys), (f, r)
 assert json.load(open("third.json"))["removed"] == ["metrics-server"]

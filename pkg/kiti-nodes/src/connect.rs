@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Turning a kit's nodes into connected executor targets.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kiti_api::v1alpha1::{Node, SshJump};
@@ -151,16 +151,21 @@ fn policy(pin: Option<&String>, unknown: UnknownHosts) -> Result<HostKeyPolicy, 
     })
 }
 
-/// Host public key kiti generated for `node` when it installed its OS
-/// (`<workspace>/.kiti/os/<node>/ssh_host_ed25519_key.pub`); such nodes
-/// are trusted with exactly that key.
-fn provisioned_host_key(base: &Path, node: &str) -> Option<String> {
-    let path = kiti_core::Workspace::new(base)
+/// Where kiti pins the host public key of `node`:
+/// `<workspace>/.kiti/os/<node>/ssh_host_ed25519_key.pub`. Written when
+/// kiti generates the key (OS installs) or reads it over a verified channel
+/// (Cluster API nodes); such nodes are trusted with exactly that key.
+pub fn host_key_pin(base: &Path, node: &str) -> PathBuf {
+    kiti_core::Workspace::new(base)
         .state_dir()
         .join("os")
         .join(node)
-        .join("ssh_host_ed25519_key.pub");
-    let line = std::fs::read_to_string(path).ok()?;
+        .join("ssh_host_ed25519_key.pub")
+}
+
+/// The key pinned at [`host_key_pin`], as `ssh-<type> AAAA…`.
+fn provisioned_host_key(base: &Path, node: &str) -> Option<String> {
+    let line = std::fs::read_to_string(host_key_pin(base, node)).ok()?;
     let mut parts = line.split_whitespace();
     Some(format!("{} {}", parts.next()?, parts.next()?))
 }

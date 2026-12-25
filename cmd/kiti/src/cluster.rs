@@ -20,12 +20,9 @@ fn options(args: &ClusterArgs) -> Options {
 
 fn print(report: &ClusterReport, output: Output) -> miette::Result<()> {
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(report).into_diagnostic()?
-        ),
+        Output::Json => println!("{}", crate::redacted_json(report)?),
         Output::Text => {
-            print!("{}", report.summary());
+            print!("{}", kiti_core::redact::redact(&report.summary()));
             if let Some(k) = &report.kubeconfig {
                 println!("kubeconfig: {}", k.display());
             }
@@ -43,7 +40,7 @@ pub(crate) async fn run(cmd: &ClusterCommand, output: Output) -> miette::Result<
             let loaded = crate::day0::load_valid(&args.kit)?;
             let r = kiti_cluster::fetch(&loaded).await?;
             match output {
-                Output::Json => println!("{}", serde_json::to_string_pretty(&r).into_diagnostic()?),
+                Output::Json => println!("{}", crate::redacted_json(&r)?),
                 Output::Text => {
                     for i in &r.images {
                         let note = if i.up_to_date { " (up to date)" } else { "" };
@@ -79,7 +76,24 @@ pub(crate) async fn run(cmd: &ClusterCommand, output: Output) -> miette::Result<
         ClusterCommand::JoinCommand(args) => {
             let loaded = crate::day0::load_valid(&args.kit)?;
             let ttl = std::time::Duration::from_hours(u64::from(args.ttl_hours));
-            let j = kiti_cluster::join_command(&loaded, args.node.as_deref(), ttl).await?;
+            let opts = Options {
+                unknown_hosts: if args.accept_new_host_keys {
+                    UnknownHosts::AcceptNew
+                } else {
+                    UnknownHosts::Reject
+                },
+            };
+            let j = kiti_cluster::join_command(
+                &loaded,
+                args.node.as_deref(),
+                ttl,
+                args.control_plane,
+                opts,
+            )
+            .await?;
+            for w in &j.warnings {
+                tracing::warn!("{w}");
+            }
             match output {
                 Output::Json => println!("{}", serde_json::to_string_pretty(&j).into_diagnostic()?),
                 Output::Text => print!("{}", j.script()),

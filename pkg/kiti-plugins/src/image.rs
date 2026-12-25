@@ -19,7 +19,18 @@ use crate::OpsError;
 /// Push the images of `files` (`docker save` tarballs, OCI layouts) and
 /// the `local` images of the Day-0 host's container runtime into the
 /// Day-0 registry. `name` names the single image of a lone archive.
+/// Nodes of an existing cluster learn registries seen for the first time
+/// (see [`crate::with_node_mirrors`]).
 pub async fn import(
+    loaded: &LoadedKit,
+    files: &[PathBuf],
+    local: &[String],
+    name: Option<String>,
+) -> Result<Vec<ImportedImage>, OpsError> {
+    crate::with_node_mirrors(loaded, import_images(loaded, files, local, name)).await
+}
+
+async fn import_images(
     loaded: &LoadedKit,
     files: &[PathBuf],
     local: &[String],

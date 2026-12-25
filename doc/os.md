@@ -102,8 +102,9 @@ A node without `bmc` is provisioned by hand (Ironic `manual-management`):
 the network (PXE)` once Ironic waits for it, then, when the image is written and
 the machine powered itself off, `power it on again, from its disk`. kiti waits
 up to two hours for each step. `kiti os deprovision` asks you to power it off.
-`kit validate` warns (`os.bmc.manual`). In workflows (`os.provision`) the
-requests are logged as warnings.
+`kit validate` warns (`os.bmc.manual`). In workflows (`os.provision`,
+`os.deprovision`) the requests appear in the run's progress as
+`!  <step>: ACTION REQUIRED: …`.
 
 ### Per-node images
 

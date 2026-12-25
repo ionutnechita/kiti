@@ -51,6 +51,26 @@ use kiti_plugin::{Registry, RegistryError};
 
 type Register = fn(&mut Registry) -> Result<(), RegistryError>;
 
+/// Run `step` (which may mirror images from registries not seen before),
+/// then point the cluster's nodes at the new registries
+/// ([`kiti_cluster::sync_registry_mirrors`]). Updating the nodes is best
+/// effort: a failure is a warning, as the step itself succeeded.
+pub async fn with_node_mirrors<T, E>(
+    loaded: &kiti_config::LoadedKit,
+    step: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let before = kiti_cluster::mirrored_registries(loaded);
+    let out = step.await?;
+    let opts = kiti_cluster::Options::default();
+    if let Err(e) = kiti_cluster::sync_registry_mirrors(loaded, &before, opts).await {
+        tracing::warn!(
+            error = %kiti_core::redact::redact(&e.to_string()),
+            "could not point the nodes at the newly mirrored registries; run `kiti cluster build` again"
+        );
+    }
+    Ok(out)
+}
+
 /// A registry with every built-in plugin.
 pub fn builtin() -> Registry {
     let mut r = Registry::new();

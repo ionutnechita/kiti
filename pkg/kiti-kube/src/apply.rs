@@ -29,7 +29,8 @@ pub struct ApplyOptions {
     /// How long to wait for CRDs of the batch to become `Established`.
     pub crd_wait: WaitOptions,
     /// Refuse objects with fields their schema does not know (or duplicate
-    /// fields) instead of dropping them: for objects kiti renders itself,
+    /// fields, or a `metadata.namespace` on a cluster-scoped kind) instead
+    /// of dropping them: for objects kiti renders itself,
     /// where a dropped field is a kiti bug (default `false`: charts may
     /// carry stray fields the API server has always ignored).
     pub strict: bool,
@@ -80,7 +81,7 @@ fn crd_provides(obj: &DynamicObject) -> Option<(String, String)> {
     ))
 }
 
-/// Strips fields that change on every write so dry-run results can be compared.
+/// Strips fields that change on every write so results can be compared.
 fn comparable(obj: &DynamicObject) -> serde_json::Value {
     let mut v = serde_json::to_value(obj).unwrap_or_default();
     if let Some(meta) = v
@@ -101,11 +102,12 @@ pub(crate) fn judge(
     let Some(before) = before else {
         return ApplyAction::Created;
     };
-    let same = if dry_run {
-        comparable(before) == comparable(after)
-    } else {
-        before.metadata.resource_version == after.metadata.resource_version
-    };
+    // A real apply that only rewrote `managedFields` (another manager, such
+    // as cert-manager's CA injector, applied after kiti: the API server
+    // re-sorts the entries and stores them) bumps the resourceVersion with
+    // the content unchanged.
+    let same = (!dry_run && before.metadata.resource_version == after.metadata.resource_version)
+        || comparable(before) == comparable(after);
     if same {
         ApplyAction::Unchanged
     } else {
@@ -253,6 +255,12 @@ impl KubeClient {
                 obj.metadata.namespace = Some(ns);
             }
             r.namespace.clone_from(&obj.metadata.namespace);
+        } else if obj.metadata.namespace.is_some() && !opts.strict {
+            // Like Helm and kubectl: charts set it on cluster-scoped kinds
+            // (Akri's ClusterRoleBindings); it means nothing there.
+            tracing::debug!(object = %r, "ignoring metadata.namespace of a cluster-scoped object");
+            obj.metadata.namespace = None;
+            r.namespace = None;
         } else if obj.metadata.namespace.is_some() {
             return Err(KubeError::InvalidObject {
                 object: r.to_string(),
@@ -298,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn judges_by_resource_version() {
+    fn judges_by_resource_version_and_content() {
         assert_eq!(judge(None, &obj("1", 1), false), ApplyAction::Created);
         assert_eq!(
             judge(Some(&obj("1", 1)), &obj("1", 1), false),
@@ -307,6 +315,11 @@ mod tests {
         assert_eq!(
             judge(Some(&obj("1", 1)), &obj("2", 2), false),
             ApplyAction::Configured
+        );
+        // Only managedFields were rewritten: the content is the same.
+        assert_eq!(
+            judge(Some(&obj("1", 1)), &obj("2", 1), false),
+            ApplyAction::Unchanged
         );
     }
 

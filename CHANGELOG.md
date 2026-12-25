@@ -160,11 +160,31 @@ All notable changes to this project are documented here. The format follows
   Akri and GPU ready to enable.
 - Runnable sample app `examples/apps/` (custom catalog with a plain-manifest and a local-chart
   service) and a tutorial.
+- Harbor's Trivy scans offline: `kiti init` mirrors the Trivy vulnerability and Java
+  databases (pinned by digest) into the Day-0 registry and the scanner's cache;
+  `spec.registry.trivyDb`/`trivyJavaDb` pin newer databases.
+- Workflow plugins can send messages to the person running the workflow
+  (`PluginContext::notify`); `os.provision`/`os.deprovision` use it to say when to power a
+  machine without a BMC on or off.
+- Cluster API nodes' SSH host keys are pinned: kiti reads each node's ed25519 host key over
+  the workload cluster's API once it is Ready (a short-lived pod with a read-only mount of
+  the public key) and stores it like the keys of the machines it installs, so SSH to these
+  nodes no longer needs `known_hosts` or `--accept-new-host-keys`.
+- `kiti cluster join-command --control-plane`: kubeadm gets a fresh certificate key, with the
+  certificates uploaded again on a control plane over SSH; RKE2 gets a server
+  configuration. An even control-plane count gives the `cluster.quorum` warning.
 
 ### Changed
+- A registry first mirrored after `kiti cluster build` (`kiti service build`,
+  `kiti image import`) is configured on KIND and kubeadm nodes immediately; RKE2 and Cluster
+  API still ask for `kiti cluster build`.
+- The `node.iommu` doctor hint tells firmware/virtual-IOMMU problems apart from a missing
+  kernel argument.
+- Webhook configurations are applied last and deleted first; those annotated for
+  cert-manager's CA injection count as ready only once the CA is injected. Rook
+  `CephFilesystem`s are waited for until `Ready`.
 - `--log-file` writes at least `info` and redacts.
 - The plugin namespaces `image`, `pki` and `catalog` are reserved.
-- `-o json` from `exec run`, `workflow run` and `doctor` prints keys in alphabetical order.
 - A missing provisioning address is now a doctor warning (kiti adds it).
 - A `pxe` node without `bmc` is a warning (`os.bmc.manual`) instead of an error.
 - kiti applies the objects it renders (extension objects, `kiti-ca`, service certificates)
@@ -200,6 +220,24 @@ All notable changes to this project are documented here. The format follows
   manager, and the field was silently ignored.
 
 ### Fixed
+- Cluster API: RKE2's cloud controller is disabled, so it can no longer set a Node's
+  providerID before CAPM3 does, which made `cluster build` wait until it timed out.
+- `join-command`: kubeadm joins honour `ignorePreflightErrors`; RKE2 agents get
+  `spec.cluster.config`.
+- A deploy with nothing to change reports every object unchanged: when a service's webhook
+  configurations are new or changed, its objects are applied once more through them (so
+  kube-prometheus-stack's PrometheusRules no longer change on the second deploy), and a
+  rewrite of `managedFields` alone counts as unchanged (cert-manager's webhooks after CA
+  injection).
+- Chart objects of cluster-scoped kinds that set `metadata.namespace` are applied without
+  it, as Helm does; this fixes deploying Akri.
+- `kiti status` shows the version of the selected chart, not a subchart's.
+- `-o json` of `exec run`, `workflow run`, `doctor` and `status` keeps each report's field
+  order while redacting.
+- The first `kiti init` of a new workspace writes `.kiti/logs/kiti.log` too, and the log is
+  rotated at 10 MiB while kiti runs, not only at start.
+- Redaction no longer masks `kubectl describe`'s `Secret:` names, flags such as
+  `automountServiceAccountToken: false`, `<none>`, `${VAR}` placeholders or sizes.
 - Services the kit no longer selects are removed dependents first, so operators outlive
   their custom resources.
 - A namespace shared by several services is kept when a service that depends on another is
@@ -276,3 +314,9 @@ All notable changes to this project are documented here. The format follows
 - `kiti` CLI: `kit validate|render|schema`, `version`, `completion`; `-o json`.
 - Sample kits in `data/kits/`; generated schema in `data/schemas/`.
 - CI: fmt, clippy, tests (stable + MSRV), schema freshness, cargo-deny.
+
+### Security
+- Registered secrets are also recognised in their escaped form (quotes, backslashes,
+  newlines as tracing and JSON write them).
+- The reports of `status`, `cluster`, `service`, `os`, `init`, `deinit`, `image` and `pki`
+  are redacted (text and `-o json`).

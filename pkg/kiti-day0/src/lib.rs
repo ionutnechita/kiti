@@ -17,6 +17,7 @@ mod netaddr;
 mod pki;
 mod proxy;
 mod state;
+mod trivy;
 
 pub use access::{
     RegistryAccess, Upstream, download_options, existing_registry_access, registry_access,

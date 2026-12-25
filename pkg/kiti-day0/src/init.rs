@@ -113,6 +113,11 @@ pub async fn init(loaded: &LoadedKit, opts: &InitOptions) -> Result<InitReport, 
     }
     .save(&ws.run_dir())?;
 
+    let reg = &kit.spec.registry;
+    if reg.backend == RegistryBackend::Harbor && reg.trivy {
+        crate::trivy::seed(loaded, &harbor_for(&ws)).await?;
+    }
+
     Ok(InitReport {
         kit: kit.metadata.name.clone(),
         workspace: ws.root().to_owned(),

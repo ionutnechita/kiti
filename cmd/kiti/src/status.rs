@@ -5,7 +5,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiti_config::Loader;
 use kiti_doctor::StatusReport;
-use miette::IntoDiagnostic;
 
 use crate::cli::{KitArg, Output};
 
@@ -14,15 +13,14 @@ pub(crate) async fn run(arg: &KitArg, output: Output) -> miette::Result<ExitCode
     let loaded = Loader::new().load(&arg.file)?;
     let report = Box::pin(kiti_doctor::status(&loaded)).await;
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&report).into_diagnostic()?
-        ),
+        // Errors in the report quote the registry, the cluster or the
+        // BMCs: redact.
+        Output::Json => println!("{}", crate::redacted_json(&report)?),
         Output::Text => {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            print!("{}", render(&report, now));
+            print!("{}", kiti_core::redact::redact(&render(&report, now)));
         }
     }
     Ok(ExitCode::SUCCESS)

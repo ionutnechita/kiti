@@ -63,6 +63,9 @@ pub enum PluginOrigin {
     },
 }
 
+/// Receives a plugin's messages for the person running the workflow.
+pub type Notifier = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Everything a running plugin may use besides its input.
 #[derive(Clone)]
 pub struct PluginContext {
@@ -78,6 +81,9 @@ pub struct PluginContext {
     pub step: String,
     /// Fires when the run is being cancelled; long operations should stop.
     pub cancel: CancellationToken,
+    /// Shows messages to the person running the workflow (see
+    /// [`PluginContext::notify`]).
+    pub notifier: Option<Notifier>,
 }
 
 impl fmt::Debug for PluginContext {
@@ -106,6 +112,16 @@ impl PluginContext {
             path.to_owned()
         } else {
             self.base_dir.join(path)
+        }
+    }
+
+    /// Tell the person running the workflow `message` (something to do or
+    /// know now, not a log line); logged as a warning without a notifier.
+    pub fn notify(&self, message: &str) {
+        if let Some(n) = &self.notifier {
+            n(message);
+        } else {
+            tracing::warn!(step = %self.step, "{message}");
         }
     }
 }

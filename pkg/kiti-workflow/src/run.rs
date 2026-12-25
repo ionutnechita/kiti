@@ -45,6 +45,12 @@ pub enum Event {
         step: String,
         status: StepStatus,
     },
+    /// A step's message for the person running the workflow
+    /// ([`kiti_plugin::PluginContext::notify`]).
+    Notice {
+        step: String,
+        message: String,
+    },
 }
 
 pub type Observer = Arc<dyn Fn(&Event) + Send + Sync>;
@@ -489,6 +495,15 @@ pub async fn run(
                         workflow: lw.name().to_owned(),
                         step: step.id.clone(),
                         cancel: opts.cancel.child_token(),
+                        notifier: opts.observer.clone().map(|o| {
+                            let step = step.id.clone();
+                            Arc::new(move |m: &str| {
+                                o(&Event::Notice {
+                                    step: step.clone(),
+                                    message: m.to_owned(),
+                                });
+                            }) as kiti_plugin::Notifier
+                        }),
                     };
                     let (timeout, retries) = (step.timeout, step.retries);
                     let (backoff, observer) = (opts.retry_backoff, opts.observer.clone());

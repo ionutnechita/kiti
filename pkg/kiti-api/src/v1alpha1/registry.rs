@@ -34,9 +34,19 @@ pub struct Registry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstream: Vec<UpstreamLogin>,
     /// `harbor` only: scan images for vulnerabilities with Trivy (one more
-    /// container; its database is downloaded from the internet).
+    /// container). Trivy scans offline: `init` puts its databases into the
+    /// registry and the scanner's cache.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trivy: bool,
+    /// Trivy vulnerability database, pinned by digest
+    /// (`ghcr.io/aquasecurity/trivy-db:2@sha256:…`); kiti's built-in pin
+    /// when omitted. A newer digest refreshes the database at `init`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trivy_db: Option<String>,
+    /// Trivy Java database (`ghcr.io/aquasecurity/trivy-java-db:1@sha256:…`),
+    /// like `trivyDb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trivy_java_db: Option<String>,
 }
 
 /// A login for one source registry.
@@ -61,6 +71,8 @@ impl Default for Registry {
             ca_file: None,
             upstream: Vec::new(),
             trivy: false,
+            trivy_db: None,
+            trivy_java_db: None,
         }
     }
 }

@@ -17,9 +17,12 @@
 //!   registry.
 //! - **Readiness** ([`status`]): every host provisioned, every Machine
 //!   `Running` and `Ready`, every kit node a `Ready` workload Node.
+//! - **Host keys** ([`hostkeys`]): read from every Ready node over the
+//!   workload API and pinned, so SSH to the nodes needs no trust on first use.
 
 mod error;
 mod fetch;
+pub mod hostkeys;
 pub mod providers;
 pub mod render;
 pub mod status;
@@ -117,6 +120,12 @@ impl Capi {
 
     fn nodes(&self) -> &[Node] {
         &self.kit.spec.nodes
+    }
+
+    /// Image of the host-key reader pod: the release's `hardened-kubernetes`
+    /// (kube-proxy runs it on every node, so it is already there).
+    fn reader_image(&self) -> &'static str {
+        reader_image(self.release)
     }
 
     /// The kit's proxy as a systemd drop-in for the nodes' RKE2 units.
@@ -374,6 +383,12 @@ impl Capi {
         let workload = self.store_kubeconfig(&kube).await?;
         self.wait_nodes(&workload, &names).await?;
         label_nodes(&workload, &present).await?;
+        let pinned: Vec<&str> = present
+            .iter()
+            .filter(|n| n.ssh.as_ref().is_none_or(|s| s.host_key.is_none()))
+            .map(|n| n.name.as_str())
+            .collect();
+        hostkeys::pin(&workload, self.ws.root(), &pinned, self.reader_image()).await?;
 
         let first_cp = self
             .nodes()
@@ -694,6 +709,8 @@ impl Capi {
                 .map(|(v, k, name)| self.object(v, k, &name))
                 .collect();
             kube.delete(hosts, &delete_options()).await?;
+            let gone: Vec<&str> = removing.iter().map(|n| n.name.as_str()).collect();
+            hostkeys::unpin(self.ws.root(), &gone)?;
         }
 
         let gone: BTreeSet<&str> = removing.iter().map(|n| n.name.as_str()).collect();
@@ -744,6 +761,8 @@ impl Capi {
         if self.spec.management.is_none() {
             existed |= self.mgmt()?.remove().await?;
         }
+        let all: Vec<&str> = self.nodes().iter().map(|n| n.name.as_str()).collect();
+        hostkeys::unpin(self.ws.root(), &all)?;
         for p in [self.kubeconfig(), self.mgmt_dir()] {
             let res = if p.is_dir() {
                 std::fs::remove_dir_all(&p)
@@ -809,6 +828,12 @@ pub fn release(version: Option<&str>) -> Result<&'static Release, CapiError> {
                 })
         }
     }
+}
+
+fn reader_image(release: &Release) -> &'static str {
+    release
+        .image("docker.io/rancher/hardened-kubernetes:")
+        .expect("every RKE2 release lists hardened-kubernetes")
 }
 
 /// Removing control-plane nodes: never the last one; several at once must
@@ -1036,6 +1061,17 @@ fn public_key(private: &SecretString) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_release_has_the_host_key_reader_image() {
+        for r in RELEASES {
+            let image = reader_image(r);
+            assert!(
+                r.images(kiti_api::v1alpha1::Rke2Cni::None).contains(image),
+                "{image}"
+            );
+        }
+    }
 
     #[test]
     fn login_public_key() {

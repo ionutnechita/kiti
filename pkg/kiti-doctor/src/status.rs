@@ -572,19 +572,21 @@ async fn set_status(
             .map(|r| async move { (r, client.get(r).await) }),
     )
     .await;
-    let mut version = None;
+    // Subcharts label their objects with their own version: the kit's
+    // version wins when any object carries it.
+    let mut versions = Vec::new();
     let mut pending = Vec::new();
     for (r, got) in fetched {
         let is_workload = workloads.contains(r);
         match got {
             Ok(Some(obj)) => {
                 let v = serde_json::to_value(&obj).unwrap_or_default();
-                if version.is_none() {
-                    version = v
-                        .pointer("/metadata/labels/helm.sh~1chart")
-                        .and_then(Value::as_str)
-                        .and_then(chart_version)
-                        .map(str::to_owned);
+                if let Some(found) = v
+                    .pointer("/metadata/labels/helm.sh~1chart")
+                    .and_then(Value::as_str)
+                    .and_then(chart_version)
+                {
+                    versions.push(found.to_owned());
                 }
                 if is_workload {
                     match kiti_kube::readiness(&v) {
@@ -600,6 +602,11 @@ async fn set_status(
             Err(e) => pending.push(format!("{r}: {}", err_line(&e))),
         }
     }
+    let version = versions
+        .iter()
+        .find(|v| Some(*v) == expected_version.as_ref())
+        .or(versions.first())
+        .cloned();
     Ok(SetStatus {
         name: name.to_owned(),
         kind: if name.starts_with("ext-") {

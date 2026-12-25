@@ -127,7 +127,10 @@ a single node, use
 (one mon, one mgr, pools of size 1, no dashboard, small requests). It also
 creates a CephFS filesystem (one MDS, no standby) with the StorageClass
 `ceph-filesystem` (ReadWriteMany); `ceph-block` stays the default. The CSI
-controllers run one replica each, so nothing else changes on one node:
+controllers run one replica each, so nothing else changes on one node. The
+CephFS volumes need the `ceph` kernel module on the nodes, next to `rbd` for
+the block volumes; `kiti service deploy` waits until the `CephFilesystem` is
+`Ready` (MDS running):
 
 ```yaml
 services:
@@ -185,6 +188,25 @@ resource `akri.sh/akri-udev-video-<id>`. Add a broker image under
 `tag: "<version>@sha256:…"`) for the controller to start a pod per device. The
 ONVIF (`onvif.discovery`, `onvif.configuration`) and OPC UA handlers are pinned
 too. Akri's own sample brokers stopped at 0.13.8 (udev) and 0.12.9 (ONVIF).
+
+To try a Configuration on nodes without a camera, match a device every node
+has, such as `/dev/null`:
+
+```yaml
+udev:
+  discovery: {enabled: true}
+  configuration:
+    enabled: true
+    name: akri-udev-null
+    capacity: 2
+    discoveryDetails:
+      udevRules: ['KERNEL=="null"']
+```
+
+Within a minute, `kubectl get akrii -n akri` lists `akri-udev-null-<id>` with
+`UDEV_DEVNODE: /dev/null`, and each node's allocatable resources show
+`akri.sh/akri-udev-null-<id>: "2"`. `kiti service remove -k kit.yaml akri`
+deletes the Configuration and its Instances, and the resource drops to 0.
 
 ### KubeVirt
 
@@ -275,10 +297,24 @@ For each service, dependencies first:
 2. the service's objects, applied server-side as one **apply set**
    (field manager `kiti`, labels `app.kubernetes.io/managed-by: kiti`,
    `kiti.dev/inventory: svc-<name>`); objects of the previous version that
-   are gone are pruned;
+   are gone are pruned. Admission webhook configurations are applied last,
+   because their backends are usually in the same set and not serving yet, and
+   they are deleted first;
 3. wait until every workload is ready (rollouts, Jobs, CRDs, cert-manager
-   certificates and issuers, Rook `CephCluster`s and pools);
-4. post-install (or post-upgrade) hooks.
+   certificates and issuers, webhook configurations waiting for
+   cert-manager's CA injection, Rook `CephCluster`s, pools and filesystems);
+4. post-install (or post-upgrade) hooks;
+5. when the set's webhook configurations were new or changed, its objects are
+   applied once more, so they pass through those webhooks (on first install
+   they went past them). kube-prometheus-stack's PrometheusRules, for example,
+   get checked by the operator's webhook.
+
+An object counts as `configured` only when its content changed. If only
+`managedFields` were rewritten (another manager, such as cert-manager's CA
+injector, applied after kiti), it counts as unchanged, so a deploy with nothing
+to do reports every object unchanged. A chart object of a cluster-scoped kind
+that sets `metadata.namespace` is applied without it, as Helm does (Akri's
+chart does this); objects kiti renders itself are refused instead.
 
 A namespace used by several services belongs to the first of them in deploy
 order (usually the one the others depend on), so removing the others keeps

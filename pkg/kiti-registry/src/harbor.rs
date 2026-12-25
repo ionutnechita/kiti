@@ -92,6 +92,35 @@ const TRIVY: (&str, &str, &str) = (
     "b074ef1da4e69bb1d5bb489db36dabea96c57fdac71e689078e9589847f869ae",
 );
 
+/// One of Trivy's databases: an OCI artifact with one gzipped tar layer,
+/// unpacked into a directory of the scanner's cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrivyDb {
+    /// Built-in pin (the tag Trivy itself pulls, at a fixed digest).
+    pub reference: &'static str,
+    /// Media type of the database layer.
+    pub layer: &'static str,
+    /// Directory below the cache (`db`, `java-db`), as Trivy expects it.
+    pub dir: &'static str,
+}
+
+/// The vulnerability database.
+pub const TRIVY_DB: TrivyDb = TrivyDb {
+    reference: "ghcr.io/aquasecurity/trivy-db:2@sha256:eafe16021e90bec498d373681cb42989db184d23bb6c4390a484e0832575dcea",
+    layer: "application/vnd.aquasec.trivy.db.layer.v1.tar+gzip",
+    dir: "db",
+};
+
+/// The Java index (needed to scan images with `.jar` files).
+pub const TRIVY_JAVA_DB: TrivyDb = TrivyDb {
+    reference: "ghcr.io/aquasecurity/trivy-java-db:1@sha256:fe3d1c62e6c6b6d099dabd7377f25cfc710558175cac459d6e5fe9aaf64824e9",
+    layer: "application/vnd.aquasec.trivy.javadb.layer.v1.tar+gzip",
+    dir: "java-db",
+};
+
+/// User the Trivy adapter runs as (`scanner`), owner of its cache.
+const TRIVY_UID: &str = "10000:10000";
+
 /// The Compose services of a project with or without Trivy.
 fn project_services(trivy: bool) -> Vec<(&'static str, &'static str, &'static str)> {
     let mut v = SERVICES.to_vec();
@@ -241,13 +270,13 @@ pub fn harbor_config(layout: &HarborLayout, s: &HarborSettings) -> Result<String
         "cache": { "enabled": false, "expire_hours": 24 },
     });
     if s.trivy {
-        // Trivy downloads its vulnerability database from the internet
-        // (honouring the Day-0 host's proxy environment of the adapter).
+        // Offline: kiti unpacks the databases into the adapter's cache
+        // (`Harbor::unpack_trivy_db`), so Trivy never downloads anything.
         doc["trivy"] = json!({
             "ignore_unfixed": false,
-            "skip_update": false,
-            "skip_java_db_update": false,
-            "offline_scan": false,
+            "skip_update": true,
+            "skip_java_db_update": true,
+            "offline_scan": true,
             "security_check": "vuln",
             "insecure": false,
             "timeout": "5m0s",
@@ -445,6 +474,62 @@ impl Harbor {
             argv.push("--with-trivy".into());
         }
         Ok(argv)
+    }
+
+    /// Trivy's cache (`/home/scanner/.cache/trivy` in the adapter), created
+    /// by `prepare` and owned by the adapter's user.
+    pub fn trivy_cache_dir(&self) -> PathBuf {
+        self.layout.data_dir().join("trivy-adapter").join("trivy")
+    }
+
+    /// Unpack the database layer `layer` (a verified `.tar.gz`) into
+    /// `<cache>/<db.dir>` as the adapter's user: no network, no
+    /// capabilities, and a container that sees only the layer and the
+    /// cache directory.
+    pub fn unpack_trivy_db_argv(
+        &self,
+        layer: &Path,
+        db: &TrivyDb,
+    ) -> Result<Vec<String>, RegistryError> {
+        let mut argv = strings(&[
+            "docker",
+            "run",
+            "--rm",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--user",
+            TRIVY_UID,
+        ]);
+        for v in [
+            volume(layer, "/in/layer.tar.gz", "ro,z")?,
+            volume(&self.trivy_cache_dir(), "/cache", "z")?,
+        ] {
+            argv.extend(["-v".to_owned(), v]);
+        }
+        argv.extend(strings(&[
+            "--entrypoint",
+            "tar",
+            HARBOR_PREPARE_IMAGE,
+            "-xzof",
+            "/in/layer.tar.gz",
+            "-C",
+            "/cache",
+        ]));
+        argv.push(format!("--xform=s,^,{}/,", db.dir));
+        Ok(argv)
+    }
+
+    /// Run [`Harbor::unpack_trivy_db_argv`].
+    pub async fn unpack_trivy_db(&self, layer: &Path, db: &TrivyDb) -> Result<(), RegistryError> {
+        self.run(self.unpack_trivy_db_argv(layer, db)?, TIMEOUT_PREPARE)
+            .await?;
+        Ok(())
     }
 
     /// `prepare` leaves the env files Compose reads root-owned (0640); give
@@ -719,7 +804,8 @@ mod tests {
         let v: serde_json::Value =
             serde_norway::from_str(&harbor_config(&layout(), &with).unwrap()).unwrap();
         assert_eq!(v["trivy"]["security_check"], "vuln");
-        assert_eq!(v["trivy"]["skip_update"], false);
+        assert_eq!(v["trivy"]["skip_update"], true);
+        assert_eq!(v["trivy"]["offline_scan"], true);
 
         let text =
             harbor_compose_override("kiti-harbor-abc", "10.0.0.5".parse().unwrap(), 9443, true);
@@ -747,6 +833,28 @@ mod tests {
             [HARBOR_PREPARE_IMAGE, "prepare", "--with-trivy"]
         );
         assert_eq!(project_services(true).len(), SERVICES.len() + 1);
+    }
+
+    #[test]
+    fn trivy_db_unpacks_offline_as_the_scanner() {
+        let h = Harbor::new(layout(), "abc").with_trivy(true);
+        let argv = h
+            .unpack_trivy_db_argv(
+                Path::new("/w/.kiti/registry/harbor/db.tar.gz"),
+                &TRIVY_JAVA_DB,
+            )
+            .unwrap();
+        let s = argv.join(" ");
+        assert!(s.contains("--network none --cap-drop ALL"), "{s}");
+        assert!(s.contains("--user 10000:10000"), "{s}");
+        assert!(
+            s.contains("/w/.kiti/registry/harbor/data/trivy-adapter/trivy:/cache:z"),
+            "{s}"
+        );
+        assert_eq!(argv.last().unwrap(), "--xform=s,^,java-db/,");
+        for db in [TRIVY_DB, TRIVY_JAVA_DB] {
+            assert!(db.reference.contains("@sha256:"), "{}", db.reference);
+        }
     }
 
     #[test]

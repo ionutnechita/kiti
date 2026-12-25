@@ -77,6 +77,7 @@ async fn call(
         workflow: "cluster".into(),
         step: method.into(),
         cancel: CancellationToken::new(),
+        notifier: None,
     };
     tracing::info!(plugin = %name, "calling the cluster plugin");
     plugin

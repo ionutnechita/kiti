@@ -298,6 +298,7 @@ async fn pki_plugins_against_a_workspace() {
         workflow: "t".into(),
         step: "s".into(),
         cancel: tokio_util::sync::CancellationToken::default(),
+        notifier: None,
     };
     let r = kiti_plugins::builtin();
     let list = r

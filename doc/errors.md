@@ -35,6 +35,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::capi::api` | Kubernetes API request `{op}` on `{target}` failed |  |
 | `kiti::capi::even_control_planes` | {0} control-plane nodes: the RKE2 control-plane provider needs an odd number | add or remove control-plane nodes two at a time |
 | `kiti::capi::failed` | {object}: {reason} |  |
+| `kiti::capi::host_key` | node `{node}`: cannot read its SSH host key over the cluster API: {reason} | the node's `/etc/ssh/ssh_host_ed25519_key.pub` is read by a pod in `kube-system`; run `kiti cluster build` again |
 | `kiti::capi::io` | cannot access `{}` |  |
 | `kiti::capi::last_control_plane` | removing {removing} of {servers} control-plane nodes would leave none | remove the whole cluster with `kiti cluster remove` |
 | `kiti::capi::login_key` | node `{node}`: `ssh.key`: {reason} | the node's login user is created with this key's public half |

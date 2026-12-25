@@ -161,6 +161,8 @@ const UPLOAD_CONFIG: &str = "/etc/kiti/kubeadm/upload-certs.yaml";
 /// looks up crictl, kubelet and runc there.
 const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const KUBEADM_TIMEOUT: Duration = Duration::from_mins(10);
+/// How long kubeadm keeps uploaded control-plane certificates.
+const CERTS_TTL: time::Duration = time::Duration::hours(2);
 
 /// Files and directories kiti or kubeadm create on a node; removed on
 /// uninstall.
@@ -225,6 +227,32 @@ impl Kubeadm {
             ntp: loaded.kit.spec.host.ntp.clone(),
             proxy: node_proxy(loaded)?,
         })
+    }
+
+    /// Point the joined nodes among `nodes` at every registry `access`
+    /// mirrors (containerd reads `certs.d` on every pull: no restart).
+    /// Returns the nodes whose configuration changed.
+    pub async fn refresh_registry_hosts(
+        &self,
+        access: &RegistryAccess,
+        nodes: &[ClusterNode],
+    ) -> Result<Vec<String>, KubeadmError> {
+        let files = containerd_hosts(access);
+        let mut changed = Vec::new();
+        for n in nodes {
+            let r = &n.remote;
+            if !r.exists(KUBELET_CONF).await? {
+                continue;
+            }
+            let mut any = false;
+            for (rel, data) in &files {
+                any |= r.write(&format!("{CERTS_D}/{rel}"), data, 0o600).await?;
+            }
+            if any {
+                changed.push(n.node.name.clone());
+            }
+        }
+        Ok(changed)
     }
 
     fn report(
@@ -442,16 +470,24 @@ impl Kubeadm {
         Ok(self.report(outcome, release.version, reports))
     }
 
-    /// What a worker kiti does not install (another architecture, a
-    /// machine prepared by hand) needs to join: a fresh bootstrap token
-    /// valid for `ttl`, the CA pin, and containerd's configuration with
-    /// the Day-0 registry mirrors. The node must run containerd and this
-    /// release's kubeadm and kubelet.
+    /// What a node kiti does not install (another architecture, a machine
+    /// prepared by hand) needs to join: a fresh bootstrap token valid for
+    /// `ttl`, the CA pin, and containerd's configuration with the Day-0
+    /// registry mirrors. The node must run containerd and this release's
+    /// kubeadm and kubelet.
+    ///
+    /// With `control_planes` (the kit's control-plane nodes, connected) it
+    /// joins as a control plane: the cluster certificates are uploaded
+    /// again on the first control plane that runs, encrypted with a fresh
+    /// certificate key, which `kubeadm join --control-plane` gets. They
+    /// stay downloadable for two hours, so the instructions expire then at
+    /// the latest.
     pub async fn join_command(
         &self,
         access: &RegistryAccess,
         node_name: Option<&str>,
         ttl: Duration,
+        control_planes: Option<&[ClusterNode]>,
     ) -> Result<JoinInstructions, KubeadmError> {
         let release = release::release(self.spec.version.as_deref())?;
         let kc_path = kubeconfig::path(&self.ws);
@@ -478,7 +514,36 @@ impl Kubeadm {
             .to_owned();
         let kube = KubeClient::from_kubeconfig_file(&kc_path, None).await?;
         let token = secrets::new_token();
-        let ttl = time::Duration::try_from(ttl).map_err(|e| KubeadmError::Render(e.to_string()))?;
+        kiti_core::redact::register(&SecretString::from(token.clone()));
+        let mut ttl =
+            time::Duration::try_from(ttl).map_err(|e| KubeadmError::Render(e.to_string()))?;
+        let certificate_key = match control_planes {
+            None => None,
+            Some(cps) => {
+                let mut primary = None;
+                for cp in cps {
+                    if cp.remote.exists(ADMIN_CONF).await? {
+                        primary = Some(cp);
+                        break;
+                    }
+                }
+                let primary = primary.ok_or_else(|| {
+                    KubeadmError::NotCreated(
+                        cps.first().map(|c| c.node.name.clone()).unwrap_or_default(),
+                    )
+                })?;
+                let key = secrets::new_certificate_key();
+                kiti_core::redact::register(&SecretString::from(key.clone()));
+                let secrets = JoinSecrets {
+                    token: token.clone(),
+                    certificate_key: key.clone(),
+                };
+                tracing::info!(node = %primary.node.name, "uploading the control-plane certificates");
+                upload_certs(primary, release, &secrets).await?;
+                ttl = ttl.min(CERTS_TTL);
+                Some(key)
+            }
+        };
         let expires = apply_token(&kube, &token, ttl).await?;
         let mut j = join_instructions(
             &release.pause_image(),
@@ -486,7 +551,11 @@ impl Kubeadm {
             &api,
             &token,
             &ca_hash,
-            node_name,
+            &JoinNode {
+                name: node_name,
+                certificate_key: certificate_key.as_deref(),
+                ignore_preflight_errors: &self.spec.ignore_preflight_errors,
+            },
         );
         release.version.clone_into(&mut j.version);
         j.expires = Some(expires);
@@ -861,16 +930,26 @@ async fn apply_token(
     Ok(exp)
 }
 
-/// [`JoinInstructions`] of a worker joining through `api` (`host:port`)
-/// with bootstrap `token`, pinning the cluster CA by `ca_hash` (`version`
-/// and `expires` left for the caller).
+/// The joining node of [`join_instructions`]: its name (`None`: its host
+/// name), the certificate key when it joins as a control plane, and the
+/// kit's `ignorePreflightErrors`.
+struct JoinNode<'a> {
+    name: Option<&'a str>,
+    certificate_key: Option<&'a str>,
+    ignore_preflight_errors: &'a [String],
+}
+
+/// [`JoinInstructions`] of a node joining through `api` (`host:port`)
+/// with bootstrap `token`, pinning the cluster CA by `ca_hash`; with
+/// `certificate_key`, as a control plane (`version` and `expires` left
+/// for the caller).
 fn join_instructions(
     pause_image: &str,
     access: &RegistryAccess,
     api: &str,
     token: &str,
     ca_hash: &str,
-    node_name: Option<&str>,
+    node: &JoinNode<'_>,
 ) -> JoinInstructions {
     let file = |path: &str, mode: &str, content: String| JoinFile {
         path: path.to_owned(),
@@ -905,8 +984,17 @@ fn join_instructions(
         "--cri-socket",
         CRI_SOCKET,
     ]);
-    if let Some(n) = node_name {
+    if let Some(n) = node.name {
         join.extend(argv(&["--node-name", n]));
+    }
+    if let Some(k) = node.certificate_key {
+        join.extend(argv(&["--control-plane", "--certificate-key", k]));
+    }
+    if !node.ignore_preflight_errors.is_empty() {
+        join.push(format!(
+            "--ignore-preflight-errors={}",
+            node.ignore_preflight_errors.join(",")
+        ));
     }
     let mut commands = MODULES
         .iter()
@@ -924,6 +1012,8 @@ fn join_instructions(
         files,
         commands,
         expires: None,
+        control_plane: node.certificate_key.is_some(),
+        warnings: Vec::new(),
     }
 }
 
@@ -1021,7 +1111,11 @@ mod tests {
             "10.0.0.10:6443",
             "abcdef.0123456789abcdef",
             "sha256:00",
-            Some("arm-1"),
+            &JoinNode {
+                name: Some("arm-1"),
+                certificate_key: None,
+                ignore_preflight_errors: &[],
+            },
         );
         let join = j.commands.last().unwrap();
         assert_eq!(
@@ -1052,5 +1146,34 @@ mod tests {
         }
         assert!(format!("{j:?}").contains("redacted"));
         assert!(secrets::is_token(&secrets::new_token()));
+        assert!(!j.control_plane);
+
+        let key = secrets::new_certificate_key();
+        assert_eq!(key.len(), 64);
+        assert_ne!(key, secrets::new_certificate_key());
+        let cp = join_instructions(
+            "registry.k8s.io/pause:3.10",
+            &access,
+            "10.0.0.10:6443",
+            "abcdef.0123456789abcdef",
+            "sha256:00",
+            &JoinNode {
+                name: None,
+                certificate_key: Some(&key),
+                ignore_preflight_errors: &["Swap".to_owned(), "SystemVerification".to_owned()],
+            },
+        );
+        assert!(cp.control_plane);
+        assert_eq!(
+            cp.commands.last().unwrap()[9..],
+            [
+                "--control-plane",
+                "--certificate-key",
+                key.as_str(),
+                "--ignore-preflight-errors=Swap,SystemVerification"
+            ]
+        );
+        assert!(cp.script().contains("as a control-plane node"));
+        assert!(!format!("{cp:?}").contains(&key));
     }
 }

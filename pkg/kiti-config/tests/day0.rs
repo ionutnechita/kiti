@@ -48,3 +48,16 @@ fn trivy_needs_harbor() {
     let c = codes("  registry: {trivy: true}\n");
     assert!(c.contains(&"registry.trivy"), "{c:?}");
 }
+
+#[test]
+fn trivy_db_pinned_by_digest() {
+    let d = "sha256:".to_owned() + &"a".repeat(64);
+    let c = codes(&format!(
+        "  registry: {{backend: harbor, trivy: true, trivyDb: 'ghcr.io/aquasecurity/trivy-db:2@{d}'}}\n"
+    ));
+    assert!(!c.contains(&"registry.trivy-db"), "{c:?}");
+    let c = codes(
+        "  registry: {backend: harbor, trivy: true, trivyJavaDb: 'ghcr.io/aquasecurity/trivy-java-db:1'}\n",
+    );
+    assert!(c.contains(&"registry.trivy-db"), "{c:?}");
+}

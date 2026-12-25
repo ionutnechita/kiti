@@ -106,6 +106,13 @@ fn runs_the_python_plugin_example() {
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    // Fields in the report's own order, not alphabetical.
+    let text = String::from_utf8_lossy(&o.stdout);
+    let at = |k: &str| text.find(&format!("\"{k}\":")).unwrap();
+    assert!(
+        at("workflow") < at("cancelled") && at("cancelled") < at("steps"),
+        "{text}"
+    );
     assert_eq!(v["steps"][1]["uses"], "pyacme.wordcount");
     assert_eq!(v["steps"][1]["outputs"]["words"], 7);
 

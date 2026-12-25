@@ -42,7 +42,7 @@ failed.
 | `node.prereq` (target: node) | rke2, kubeadm | commands and kernel modules the provider needs (iptables or nft, conntrack, socat, ip, mount; overlay, br_netfilter) |
 | `node.time` (target: node) | nodes with `ssh`\* | clock skew against the Day-0 host: warn ≥ 3 s, fail ≥ 60 s |
 | `node.kvm` (target: node) | `kubevirt` selected; nodes with `ssh`\*, or the host for KIND | `/dev/kvm` present; warn with a hint (load `kvm_intel`/`kvm_amd`, enable VT-x/AMD-V, or KubeVirt `useEmulation`) |
-| `node.iommu` (target: node) | a `vfio-pci` SR-IOV policy | IOMMU groups exist; fail with a hint (`intel_iommu=on iommu=pt` or `amd_iommu=on`, through `spec.os.kernelArgs`) |
+| `node.iommu` (target: node) | a `vfio-pci` SR-IOV policy | IOMMU groups exist; fail with a hint (`intel_iommu=on iommu=pt` or `amd_iommu=on`, through `spec.os.kernelArgs` for nodes kiti installs; when the kernel already asks for one: enable VT-d/AMD-Vi, or a virtual IOMMU for VM nodes) |
 
 \* Not for `capi` nodes (empty machines), and for `os: pxe` kits only for
 nodes that are already provisioned.
@@ -172,10 +172,12 @@ are then lost.
 ## Log file
 
 Commands that act on a workspace (`init`, `cluster …`, `service …`, `exec run`,
-`workflow run`, `status`, `pki …`, …) append their log to `.kiti/logs/kiti.log`
-once the workspace exists: mode 0600, timestamps, no colours, at the stderr
-level but at least `info`. A file larger than 10 MiB is moved to `kiti.log.1`
-when kiti starts. `--log-file PATH` (or `KITI_LOG_FILE`) writes elsewhere;
+`workflow run`, `status`, `pki …`, …) append their log to `.kiti/logs/kiti.log`:
+mode 0600, timestamps, no colours, at the stderr level but at least `info`. The
+first `kiti init` of a new workspace logs too: lines from before the workspace
+exists are written once `init` has created it. When the file grows past 10 MiB
+(at start or during a long run) it is moved to `kiti.log.1`, between two
+lines. `--log-file PATH` (or `KITI_LOG_FILE`) writes elsewhere;
 `--no-log-file`, `--log-file off` or `KITI_LOG_FILE=off` writes none. A failed
 command's error is recorded there as well.
 
@@ -189,3 +191,11 @@ registry password, registry tokens) is replaced by `***`, and so are private
 key blocks, `password=` / `token:` / `client-key-data:`-style pairs,
 `Bearer`/`Basic` credentials and passwords in URLs. This is defence in depth: a
 secret kiti never saw and that has no recognisable shape cannot be recognised.
+
+The reports of `status`, `cluster`, `service`, `os`, `init`, `deinit`, `image`
+and `pki` are redacted as well (text and `-o json`, which keeps each report's
+field order); only `kiti cluster join-command` prints its join token, because
+that is its purpose. Values that plainly are not secrets stay readable next to words
+like `token` or `secret`: `true`/`false`/`null`, `<none>`, `${VAR}`
+placeholders, sizes (`password:  16 bytes`) and the `Secret:` column of
+`kubectl describe`.

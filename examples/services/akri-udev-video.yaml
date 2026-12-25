@@ -19,6 +19,8 @@ udev:
     capacity: 1
     discoveryDetails:
       # udev rules (`man udev`), each match is a device.
+      # To try the setup on nodes without a camera, match a device every
+      # node has instead: 'KERNEL=="null"' (/dev/null).
       udevRules:
         - 'KERNEL=="video[0-9]*"'
     # Optional sample broker that serves frames over gRPC. Its last

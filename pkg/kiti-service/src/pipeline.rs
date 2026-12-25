@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::access::ClusterAccess;
-use crate::deploy::{DeployOptions, DeployReport, deploy_service, is_installed, remove_service};
+use crate::deploy::{
+    DeployOptions, DeployReport, deploy_service, is_installed, is_webhook_kind,
+    reapply_through_webhooks, remove_service,
+};
 use crate::executor::{Stage, run_service_spec};
 use crate::extensions;
 use crate::mirror::pull_chart;
@@ -499,9 +502,19 @@ pub async fn deploy(
             0..0,
             tls::issue_certificates(&client, svc, &opts, issuer_pem.as_deref()).await?,
         );
+        let again = (!dry_run
+            && objects
+                .iter()
+                .any(|o| o.types.as_ref().is_some_and(|t| is_webhook_kind(&t.kind))))
+        .then(|| objects.clone());
         run_hooks(&client, svc, &pre, &opts).await?;
-        deployed.push(deploy_service(&client, svc, objects, own_namespace, &opts).await?);
+        let report = deploy_service(&client, svc, objects, own_namespace, &opts).await?;
+        let new_webhooks = report.new_webhooks;
+        deployed.push(report);
         run_hooks(&client, svc, &post, &opts).await?;
+        if let Some(objects) = again.filter(|_| new_webhooks) {
+            reapply_through_webhooks(&client, svc, objects, &opts).await?;
+        }
         if !dry_run && let Some(spec) = svc.entry.executor.as_ref().and_then(|e| e.deploy.as_ref())
         {
             let values = with_secrets(svc.name(), &svc.values, &loaded.base_dir)?;

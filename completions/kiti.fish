@@ -162,7 +162,7 @@ complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_s
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "join" -d 'Install and join the named nodes of the kit'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "remove" -d 'Delete the cluster, or with `--node` drain, delete and clean up single nodes'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "kubeconfig" -d 'Print the path of the cluster\'s admin kubeconfig, or export it'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "join-command" -d 'Print what a worker kiti does not install needs to join the cluster'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "join-command" -d 'Print what a node kiti does not install needs to join the cluster'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from build" -s k -l kit -d 'Path to the kit file' -r -F
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from build" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
@@ -210,10 +210,12 @@ complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subco
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from kubeconfig" -s V -l version -d 'Print version'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -s k -l kit -d 'Path to the kit file' -r -F
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -l node -d 'Name the node registers with; its host name when omitted' -r
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -l ttl-hours -d 'Hours the kubeadm bootstrap token stays valid' -r
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -l ttl-hours -d 'Hours the kubeadm bootstrap token stays valid (with `--control-plane` at most 2: the uploaded certificates expire then)' -r
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
 json\t''"
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -l log-file -d 'Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default: `.kiti/logs/kiti.log` of the kit\'s workspace when it exists; `off` disables it' -r -F
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -l control-plane -d 'Join as a control-plane node (etcd member) instead of a worker'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -l accept-new-host-keys -d 'Trust and record SSH host keys of nodes not yet in `known_hosts` (kubeadm `--control-plane` connects to a control plane)'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -s v -l verbose -d 'Increase log verbosity (-v info, -vv debug, -vvv trace)'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -s q -l quiet -d 'Only log errors'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from join-command" -l no-log-file -d 'Write no log file, not even the workspace\'s (wins over `--log-file`)'
@@ -223,7 +225,7 @@ complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subco
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "join" -d 'Install and join the named nodes of the kit'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "remove" -d 'Delete the cluster, or with `--node` drain, delete and clean up single nodes'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "kubeconfig" -d 'Print the path of the cluster\'s admin kubeconfig, or export it'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "join-command" -d 'Print what a worker kiti does not install needs to join the cluster'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "join-command" -d 'Print what a node kiti does not install needs to join the cluster'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c kiti -n "__fish_kiti_using_subcommand service; and not __fish_seen_subcommand_from list build deploy remove help" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
 json\t''"
@@ -502,7 +504,7 @@ complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcomma
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "join" -d 'Install and join the named nodes of the kit'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "remove" -d 'Delete the cluster, or with `--node` drain, delete and clean up single nodes'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "kubeconfig" -d 'Print the path of the cluster\'s admin kubeconfig, or export it'
-complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "join-command" -d 'Print what a worker kiti does not install needs to join the cluster'
+complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "join-command" -d 'Print what a node kiti does not install needs to join the cluster'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from service" -f -a "list" -d 'Catalog services, what the kit selects, and what is installed'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from service" -f -a "build" -d 'Fetch charts and mirror every image into the Day-0 registry'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from service" -f -a "deploy" -d 'Install or upgrade the selected services; remove deselected ones'

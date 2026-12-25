@@ -118,6 +118,10 @@ Only one run per workflow and workspace at a time (file lock).
 | `pki.rotate` | `action: leaves\|ca\|finish`, `force` (needs `-k`) | the rotation report |
 | `catalog.pin` | `repo`, `chart`, `version` | `url`, `digest` and the catalog `entry` |
 
+Built-in plugins can show the person running the workflow a message
+(`PluginContext::notify`); `kiti workflow run` prints it as
+`!  <step>: <message>`.
+
 Shipped workflows in `data/workflows/`: `day0`, `kind`, `rke2`, `kubeadm`,
 `pxe`, `metal3` and `tool-install`. The node workflows take
 `--var accept_new_host_keys=true` to trust the host keys of new nodes.

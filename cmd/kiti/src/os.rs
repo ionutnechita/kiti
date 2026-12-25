@@ -2,8 +2,6 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use miette::IntoDiagnostic;
-
 use crate::cli::{OsCommand, Output};
 
 pub(crate) async fn run(cmd: &OsCommand, output: Output) -> miette::Result<ExitCode> {
@@ -24,11 +22,8 @@ pub(crate) async fn run(cmd: &OsCommand, output: Output) -> miette::Result<ExitC
         }
     };
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&report).into_diagnostic()?
-        ),
-        Output::Text => print!("{}", report.summary()),
+        Output::Json => println!("{}", crate::redacted_json(&report)?),
+        Output::Text => print!("{}", kiti_core::redact::redact(&report.summary())),
     }
     Ok(ExitCode::SUCCESS)
 }

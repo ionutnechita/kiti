@@ -150,6 +150,14 @@ impl Release {
             .map(str::to_owned)
             .collect()
     }
+
+    /// The core image whose reference starts with `prefix`.
+    pub fn image(&self, prefix: &str) -> Option<&'static str> {
+        self.core
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with(prefix))
+    }
 }
 
 /// The version printed by `rke2 --version` (`rke2 version v1.35.12+rke2r1 (abc)`).

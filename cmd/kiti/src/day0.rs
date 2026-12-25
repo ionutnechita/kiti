@@ -2,7 +2,6 @@
 use std::process::ExitCode;
 
 use kiti_config::{Loader, Severity, validate};
-use miette::IntoDiagnostic;
 
 use crate::cli::{ImageCommand, KitArg, Output};
 
@@ -34,10 +33,7 @@ pub(crate) async fn init(arg: &KitArg, output: Output) -> miette::Result<ExitCod
     let loaded = load_valid(arg)?;
     let report = kiti_day0::init(&loaded, &kiti_day0::InitOptions::default()).await?;
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&report).into_diagnostic()?
-        ),
+        Output::Json => println!("{}", crate::redacted_json(&report)?),
         Output::Text => {
             println!("kit         {}", report.kit);
             println!(
@@ -79,10 +75,7 @@ pub(crate) async fn deinit(
     let report =
         kiti_day0::deinit_with(&loaded, &kiti_day0::DeinitOptions { purge, force }).await?;
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&report).into_diagnostic()?
-        ),
+        Output::Json => println!("{}", crate::redacted_json(&report)?),
         Output::Text => {
             for c in &report.removed_containers {
                 println!("removed container {c}");
@@ -108,10 +101,7 @@ pub(crate) async fn image(cmd: &ImageCommand, output: Output) -> miette::Result<
     let loaded = load_valid(kit)?;
     let images = kiti_plugins::image::import(&loaded, files, local, name.clone()).await?;
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&images).into_diagnostic()?
-        ),
+        Output::Json => println!("{}", crate::redacted_json(&images)?),
         Output::Text => {
             for i in &images {
                 println!("{} -> {} ({})", i.source, i.target, i.digest);

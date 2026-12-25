@@ -124,7 +124,7 @@ impl Validator {
         self.day0_options(kit);
     }
 
-    /// `spec.host.pki.algorithm` and `spec.registry.trivy`.
+    /// `spec.host.pki.algorithm` and `spec.registry.trivy*`.
     fn day0_options(&mut self, kit: &Kit) {
         if kit.spec.registry.trivy && kit.spec.registry.backend != RegistryBackend::Harbor {
             self.warn(
@@ -132,6 +132,22 @@ impl Validator {
                 "spec.registry.trivy",
                 "ignored: only the `harbor` backend scans images",
             );
+        }
+        for (field, value) in [
+            ("spec.registry.trivyDb", &kit.spec.registry.trivy_db),
+            (
+                "spec.registry.trivyJavaDb",
+                &kit.spec.registry.trivy_java_db,
+            ),
+        ] {
+            let Some(v) = value else { continue };
+            if !v.rsplit_once('@').is_some_and(|(_, d)| is_sha256_digest(d)) {
+                self.error(
+                    "registry.trivy-db",
+                    field,
+                    "must be pinned by digest (`ghcr.io/aquasecurity/trivy-db:2@sha256:<64 hex>`)",
+                );
+            }
         }
         let pki = &kit.spec.host.pki;
         if pki.algorithm.is_some() && pki.ca.is_some() {

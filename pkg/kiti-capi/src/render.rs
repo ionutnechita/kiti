@@ -161,8 +161,11 @@ fn login_user_data(logins: &[Login]) -> Option<String> {
 
 fn server_config(w: &Workload<'_>, vip: &str) -> Value {
     let mut c = json!({"cni": cni(w.spec.cni), "tlsSan": [vip]});
+    // CAPM3 sets each Node's providerID (`metal3://…`) and gives up when
+    // RKE2's own cloud controller got there first (`rke2://<node>`).
+    c["disableComponents"] = json!({"kubernetesComponents": ["cloudController"]});
     if !w.disabled_charts.is_empty() {
-        c["disableComponents"] = json!({"pluginComponents": w.disabled_charts});
+        c["disableComponents"]["pluginComponents"] = json!(w.disabled_charts);
     }
     c
 }
@@ -955,6 +958,10 @@ mod tests {
         assert_eq!(
             cp["spec"]["serverConfig"]["disableComponents"]["pluginComponents"],
             json!(["rke2-ingress-nginx"])
+        );
+        assert_eq!(
+            cp["spec"]["serverConfig"]["disableComponents"]["kubernetesComponents"],
+            json!(["cloudController"])
         );
         let agent = &cp["spec"]["agentConfig"];
         assert_eq!(agent["airGapped"], true);

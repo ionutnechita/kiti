@@ -99,13 +99,16 @@ pub(crate) fn join_secrets(
     if !is_token(&token) {
         return Err(KubeadmError::BadToken);
     }
-    let certificate_key = load_or_generate(&certificate_key_file(ws), || {
-        hex::encode(rand::random::<[u8; 32]>())
-    })?;
+    let certificate_key = load_or_generate(&certificate_key_file(ws), new_certificate_key)?;
     Ok(JoinSecrets {
         token,
         certificate_key,
     })
+}
+
+/// A random certificate key (32 bytes, hex), as `kubeadm certs certificate-key`.
+pub(crate) fn new_certificate_key() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
 }
 
 /// Forget the generated secrets (after the cluster is removed).

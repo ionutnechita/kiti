@@ -29,6 +29,7 @@ pub struct Mock {
     always_fail: bool,
     delay: Duration,
     reusable: bool,
+    notice: Option<String>,
     state: Arc<Mutex<State>>,
 }
 
@@ -42,6 +43,7 @@ impl Mock {
             always_fail: false,
             delay: Duration::ZERO,
             reusable: true,
+            notice: None,
             state: Arc::default(),
         }
     }
@@ -78,6 +80,13 @@ impl Mock {
     #[must_use]
     pub fn reusable(mut self, reusable: bool) -> Self {
         self.reusable = reusable;
+        self
+    }
+
+    /// Send `message` through [`PluginContext::notify`] on every call.
+    #[must_use]
+    pub fn notice(mut self, message: impl Into<String>) -> Self {
+        self.notice = Some(message.into());
         self
     }
 
@@ -119,6 +128,9 @@ impl Plugin for Mock {
                 self.always_fail
             }
         };
+        if let Some(m) = &self.notice {
+            ctx.notify(m);
+        }
         if !self.delay.is_zero() {
             tokio::select! {
                 () = tokio::time::sleep(self.delay) => {}

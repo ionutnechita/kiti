@@ -250,6 +250,7 @@ pub fn set_labels(obj: &mut DynamicObject, inventory: Option<&str>) {
 /// 2. other cluster-scoped kinds (`ClusterRole`, `StorageClass`, …)
 /// 3. namespaced kinds
 /// 4. custom resources (namespaced or not)
+/// 5. admission webhook configurations
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
     /// Namespaces.
@@ -264,6 +265,11 @@ pub enum Tier {
     /// operators that act on them, and deleted before them so that the
     /// operators can still clear their finalizers.
     Custom,
+    /// `MutatingWebhookConfiguration`, `ValidatingWebhookConfiguration`:
+    /// applied last, as their backends are usually in the same batch and
+    /// not serving yet (a webhook that fails closed would refuse the rest),
+    /// and deleted first.
+    Webhook,
 }
 
 impl Tier {
@@ -273,6 +279,13 @@ impl Tier {
             Self::Namespace
         } else if r.is_crd() {
             Self::Crd
+        } else if r.group == "admissionregistration.k8s.io"
+            && matches!(
+                r.kind.as_str(),
+                "MutatingWebhookConfiguration" | "ValidatingWebhookConfiguration"
+            )
+        {
+            Self::Webhook
         } else if is_custom_group(&r.group) {
             Self::Custom
         } else if namespaced {
@@ -490,11 +503,20 @@ items:
             ),
             mk("v1", "Namespace", "b", false),
             mk("storage.k8s.io/v1", "StorageClass", "sc", false),
+            mk(
+                "admissionregistration.k8s.io/v1",
+                "ValidatingWebhookConfiguration",
+                "hook",
+                false,
+            ),
             mk("v1", "Namespace", "a", false),
         ];
         sort_for_apply(&mut items, |(r, ns)| (r, *ns));
         let names: Vec<_> = items.iter().map(|(r, _)| r.name.as_str()).collect();
-        assert_eq!(names, ["b", "a", "widgets", "cr", "sc", "web", "cfg", "w"]);
+        assert_eq!(
+            names,
+            ["b", "a", "widgets", "cr", "sc", "web", "cfg", "w", "hook"]
+        );
     }
 
     #[test]

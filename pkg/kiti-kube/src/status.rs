@@ -57,7 +57,10 @@ impl WaitFor {
 /// - `Node`, `Pod`: `Ready` (a `Succeeded` pod counts as ready, `Failed` is terminal).
 /// - `Namespace`: phase `Active`. `PersistentVolumeClaim`: phase `Bound`.
 /// - `APIService`: `Available`.
-/// - Rook `CephCluster`, `CephBlockPool`: phase `Ready`.
+/// - Rook `CephCluster`, `CephBlockPool`, `CephFilesystem`: phase `Ready`.
+/// - `MutatingWebhookConfiguration`, `ValidatingWebhookConfiguration`
+///   annotated for cert-manager's CA injection (`cert-manager.io/inject-ca-from*`):
+///   every webhook has its `caBundle` (until then the API server cannot call them).
 /// - anything else: ready as soon as it exists.
 pub fn readiness(obj: &Value) -> Readiness {
     let kind = obj["kind"].as_str().unwrap_or_default();
@@ -80,14 +83,35 @@ pub fn readiness(obj: &Value) -> Readiness {
         {
             condition_is(obj, "Ready", "True")
         }
-        // Rook: a Ceph cluster with its mons, mgr and OSDs; usable pools.
-        "CephCluster" | "CephBlockPool"
+        // Rook: a Ceph cluster with its mons, mgr and OSDs; usable pools
+        // and filesystems (MDS running).
+        "CephCluster" | "CephBlockPool" | "CephFilesystem"
             if obj["apiVersion"]
                 .as_str()
                 .is_some_and(|v| v.starts_with("ceph.rook.io/")) =>
         {
             phase_is(obj, "Ready")
         }
+        "MutatingWebhookConfiguration" | "ValidatingWebhookConfiguration" => webhooks(obj),
+        _ => Readiness::Ready,
+    }
+}
+
+fn webhooks(obj: &Value) -> Readiness {
+    let injected = obj["metadata"]["annotations"].as_object().is_some_and(|a| {
+        a.keys()
+            .any(|k| k.starts_with("cert-manager.io/inject-ca-from"))
+    });
+    let missing = obj["webhooks"].as_array().into_iter().flatten().find(|w| {
+        w["clientConfig"]["caBundle"]
+            .as_str()
+            .is_none_or(str::is_empty)
+    });
+    match missing {
+        Some(w) if injected => Readiness::Pending(format!(
+            "waiting for cert-manager to inject the CA of webhook {}",
+            w["name"].as_str().unwrap_or("?")
+        )),
         _ => Readiness::Ready,
     }
 }
@@ -525,6 +549,9 @@ mod tests {
         };
         assert_eq!(pending(&readiness(&c("Progressing"))), "phase Progressing");
         assert_eq!(readiness(&c("Ready")), Readiness::Ready);
+        let fs = json!({"apiVersion": "ceph.rook.io/v1", "kind": "CephFilesystem",
+                        "status": {"phase": "Progressing"}});
+        assert_eq!(pending(&readiness(&fs)), "phase Progressing");
         let other = json!({"apiVersion": "example.com/v1", "kind": "CephCluster"});
         assert_eq!(readiness(&other), Readiness::Ready);
     }
@@ -547,5 +574,22 @@ mod tests {
         };
         assert_eq!(want_false.evaluate(&obj), Readiness::Ready);
         assert!(pending(&WaitFor::condition("Missing").evaluate(&obj)).contains("not reported"));
+    }
+
+    #[test]
+    fn webhooks_wait_for_cert_manager_ca_injection() {
+        let hook = |annotations: Value, ca: &str| {
+            json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "MutatingWebhookConfiguration",
+                "metadata": {"name": "w", "annotations": annotations},
+                "webhooks": [{"name": "a.example.com", "clientConfig": {"caBundle": ca}}],
+            })
+        };
+        let inject = json!({"cert-manager.io/inject-ca-from": "ns/cert"});
+        assert!(pending(&readiness(&hook(inject.clone(), ""))).contains("a.example.com"));
+        assert_eq!(readiness(&hook(inject, "Y2E=")), Readiness::Ready);
+        // Without the annotation nothing will inject it: no wait.
+        assert_eq!(readiness(&hook(json!({}), "")), Readiness::Ready);
     }
 }

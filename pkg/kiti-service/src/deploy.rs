@@ -34,6 +34,18 @@ pub struct DeployReport {
     pub unchanged: usize,
     pub pruned: usize,
     pub ready: bool,
+    /// An admission webhook configuration of the set was created or changed:
+    /// the objects applied with it went past it.
+    #[serde(skip)]
+    pub(crate) new_webhooks: bool,
+}
+
+/// Whether `kind` is an admission webhook configuration.
+pub(crate) fn is_webhook_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "MutatingWebhookConfiguration" | "ValidatingWebhookConfiguration"
+    )
 }
 
 /// Apply `objects` (a rendered service) as the service's apply set,
@@ -121,6 +133,10 @@ pub(crate) async fn apply_inventory(
             .filter(|p| matches!(p.action, DeleteAction::Deleted | DeleteAction::WouldDelete))
             .count(),
         ready: false,
+        new_webhooks: report.applied.iter().any(|r| {
+            is_webhook_kind(&r.object.kind)
+                && matches!(r.action, ApplyAction::Created | ApplyAction::Configured)
+        }),
     };
     let Some(timeout) = timeout.filter(|_| !opts.dry_run) else {
         return Ok(out);
@@ -133,6 +149,47 @@ pub(crate) async fn apply_inventory(
     client.wait_ready(&refs, &wait).await?;
     out.ready = true;
     Ok(out)
+}
+
+/// Apply a service's `objects` once more, without pruning, and wait for
+/// what changed. Webhook configurations are applied last in a set, and
+/// their backends are part of it, so on first install the set's other
+/// objects went past its admission webhooks: once the set and its post
+/// hooks are done (the webhooks serve, with their CA), they pass through
+/// them (a mutating webhook's defaults, a validating webhook's checks).
+pub(crate) async fn reapply_through_webhooks(
+    client: &KubeClient,
+    svc: &ResolvedService,
+    objects: Vec<DynamicObject>,
+    opts: &DeployOptions,
+) -> Result<(), ServiceError> {
+    let set_opts = ApplySetOptions {
+        apply: ApplyOptions {
+            default_namespace: Some(svc.namespace.clone()),
+            ..ApplyOptions::default()
+        },
+        prune: false,
+        ..ApplySetOptions::default()
+    };
+    let changed: Vec<ObjectRef> = client
+        .apply_set(&inventory_for(svc.name())?, objects, &set_opts)
+        .await?
+        .applied
+        .into_iter()
+        .filter(|r| r.action != ApplyAction::Unchanged)
+        .map(|r| r.object)
+        .collect();
+    tracing::info!(
+        service = %svc.name(),
+        changed = changed.len(),
+        "applied again through the service's new admission webhooks"
+    );
+    let mut wait = WaitOptions::with_timeout(svc.timeout);
+    if let Some(c) = &opts.cancel {
+        wait = wait.cancel_on(c.clone());
+    }
+    client.wait_ready(&changed, &wait).await?;
+    Ok(())
 }
 
 /// Whether `service` is installed (has an apply-set record).

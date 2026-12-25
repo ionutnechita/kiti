@@ -424,10 +424,12 @@ _arguments "${_arguments_options[@]}" : \
 '-k+[Path to the kit file]:FILE:_files' \
 '--kit=[Path to the kit file]:FILE:_files' \
 '--node=[Name the node registers with; its host name when omitted]:NAME:_default' \
-'--ttl-hours=[Hours the kubeadm bootstrap token stays valid]:HOURS:_default' \
+'--ttl-hours=[Hours the kubeadm bootstrap token stays valid (with \`--control-plane\` at most 2\: the uploaded certificates expire then)]:HOURS:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
 '--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
+'--control-plane[Join as a control-plane node (etcd member) instead of a worker]' \
+'--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (kubeadm \`--control-plane\` connects to a control plane)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
@@ -1518,7 +1520,7 @@ _kiti__subcmd__cluster_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
-'join-command:Print what a worker kiti does not install needs to join the cluster' \
+'join-command:Print what a node kiti does not install needs to join the cluster' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti cluster commands' commands "$@"
@@ -1535,7 +1537,7 @@ _kiti__subcmd__cluster__subcmd__help_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
-'join-command:Print what a worker kiti does not install needs to join the cluster' \
+'join-command:Print what a node kiti does not install needs to join the cluster' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti cluster help commands' commands "$@"
@@ -1678,7 +1680,7 @@ _kiti__subcmd__help__subcmd__cluster_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
-'join-command:Print what a worker kiti does not install needs to join the cluster' \
+'join-command:Print what a node kiti does not install needs to join the cluster' \
     )
     _describe -t commands 'kiti help cluster commands' commands "$@"
 }

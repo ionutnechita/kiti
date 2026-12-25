@@ -2,7 +2,6 @@
 use std::process::ExitCode;
 
 use kiti_plugins::pki::{self, RotateAction};
-use miette::IntoDiagnostic;
 
 use crate::cli::{Output, PkiCommand};
 use crate::day0::load_valid;
@@ -13,7 +12,7 @@ pub(crate) async fn run(cmd: &PkiCommand, output: Output) -> miette::Result<Exit
             let rows = pki::list(&load_valid(kit)?)?;
             match output {
                 Output::Json => {
-                    println!("{}", serde_json::to_string_pretty(&rows).into_diagnostic()?);
+                    println!("{}", crate::redacted_json(&rows)?);
                 }
                 Output::Text if rows.is_empty() => println!("no certificates: run `kiti init`"),
                 Output::Text => {
@@ -51,10 +50,7 @@ pub(crate) async fn run(cmd: &PkiCommand, output: Output) -> miette::Result<Exit
             };
             let report = pki::rotate(&load_valid(kit)?, action, *force).await?;
             match output {
-                Output::Json => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).into_diagnostic()?
-                ),
+                Output::Json => println!("{}", crate::redacted_json(&report)?),
                 Output::Text => {
                     if let Some(s) = &report.ca_spki_sha256 {
                         println!("CA           {s}");

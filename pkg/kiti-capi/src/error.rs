@@ -76,6 +76,15 @@ pub enum CapiError {
         reason: String,
     },
 
+    #[error("node `{node}`: cannot read its SSH host key over the cluster API: {reason}")]
+    #[diagnostic(
+        code(kiti::capi::host_key),
+        help(
+            "the node's `/etc/ssh/ssh_host_ed25519_key.pub` is read by a pod in `kube-system`; run `kiti cluster build` again"
+        )
+    )]
+    HostKey { node: String, reason: String },
+
     #[error("{object}: {reason}")]
     #[diagnostic(code(kiti::capi::failed))]
     Failed { object: String, reason: String },

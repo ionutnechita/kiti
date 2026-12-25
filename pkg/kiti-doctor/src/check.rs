@@ -626,19 +626,21 @@ pub(crate) fn iommu(node: &str, probe: &str) -> Check {
         Check::ok(ids::NODE_IOMMU, format!("IOMMU on ({groups} groups)"))
     } else {
         let args = ["intel_iommu=on", "amd_iommu=on"];
-        let detail = if args
+        let asked = args
             .iter()
-            .any(|a| cmdline.split_whitespace().any(|w| w == *a))
-        {
-            "no IOMMU groups although the kernel was asked for an IOMMU"
+            .any(|a| cmdline.split_whitespace().any(|w| w == *a));
+        let (detail, hint) = if asked {
+            (
+                "no IOMMU groups although the kernel was asked for an IOMMU",
+                "enable VT-d/AMD-Vi in the firmware (a VM node needs a virtual IOMMU, e.g. QEMU `-device intel-iommu`)",
+            )
         } else {
-            "IOMMU off: SR-IOV `vfio-pci` VFs cannot be handed to pods"
+            (
+                "IOMMU off: SR-IOV `vfio-pci` VFs cannot be handed to pods",
+                "enable VT-d/AMD-Vi in the firmware and boot with `intel_iommu=on iommu=pt` (or `amd_iommu=on`); nodes kiti installs take them in `spec.os.kernelArgs`",
+            )
         };
-        Check::fail(
-            ids::NODE_IOMMU,
-            detail,
-            "enable VT-d/AMD-Vi in the firmware and boot with `intel_iommu=on iommu=pt` (or `amd_iommu=on`); PXE nodes take them in `spec.os.kernelArgs`",
-        )
+        Check::fail(ids::NODE_IOMMU, detail, hint)
     };
     c.on(node)
 }
@@ -678,11 +680,9 @@ mod tests {
         let c = iommu("n1", "0\nBOOT_IMAGE=x ro\n");
         assert_eq!(c.status, CheckStatus::Fail);
         assert!(c.hint.as_deref().unwrap().contains("intel_iommu=on"));
-        assert!(
-            iommu("n1", "0\nBOOT_IMAGE=x intel_iommu=on\n")
-                .detail
-                .contains("asked")
-        );
+        let c = iommu("n1", "0\nBOOT_IMAGE=x intel_iommu=on\n");
+        assert!(c.detail.contains("asked"));
+        assert!(c.hint.as_deref().unwrap().contains("virtual IOMMU"));
         assert_eq!(iommu("n1", "").status, CheckStatus::Fail);
     }
 

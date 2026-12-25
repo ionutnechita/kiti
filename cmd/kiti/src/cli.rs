@@ -314,12 +314,14 @@ pub(crate) enum ClusterCommand {
     /// The exported cluster, user and context are named `kiti-<kit>`.
     Kubeconfig(KubeconfigArgs),
 
-    /// Print what a worker kiti does not install needs to join the cluster.
+    /// Print what a node kiti does not install needs to join the cluster.
     ///
     /// For machines kiti cannot install itself (another architecture, a
     /// board prepared by hand): a `sh` script (`-o json`: files and
     /// commands) writing the node's configuration and joining it, kubeadm
     /// with a fresh bootstrap token, RKE2 with the cluster's join token.
+    /// With `--control-plane` the node joins as a control plane (kubeadm:
+    /// the certificates are uploaded again on a control plane over SSH).
     /// It holds secrets: printed to stdout only, never logged.
     JoinCommand(JoinCommandArgs),
 }
@@ -333,10 +335,20 @@ pub(crate) struct JoinCommandArgs {
     #[arg(long = "node", value_name = "NAME")]
     pub node: Option<String>,
 
-    /// Hours the kubeadm bootstrap token stays valid.
+    /// Hours the kubeadm bootstrap token stays valid (with
+    /// `--control-plane` at most 2: the uploaded certificates expire then).
     #[arg(long, value_name = "HOURS", default_value_t = 24,
           value_parser = clap::value_parser!(u32).range(1..=720))]
     pub ttl_hours: u32,
+
+    /// Join as a control-plane node (etcd member) instead of a worker.
+    #[arg(long)]
+    pub control_plane: bool,
+
+    /// Trust and record SSH host keys of nodes not yet in `known_hosts`
+    /// (kubeadm `--control-plane` connects to a control plane).
+    #[arg(long)]
+    pub accept_new_host_keys: bool,
 }
 
 #[derive(Debug, Args)]

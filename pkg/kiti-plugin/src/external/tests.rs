@@ -58,6 +58,7 @@ impl Fixture {
             workflow: "wf".into(),
             step: "s".into(),
             cancel: CancellationToken::new(),
+            notifier: None,
         }
     }
 }

@@ -67,8 +67,12 @@ spec:
   and `gcr.io` through it (`<registry>/<upstream>/<repository>`), falling
   back to the upstream for images not mirrored. Every other registry kiti mirrored images from (recorded in
   `.kiti/run/mirrored-registries.json`) or has a login for (`spec.registry.upstream`) is
-  mirrored too; a registry first seen after the cluster was built triggers a warning: run
-  `kiti cluster build` again, or run `kiti service build` before `cluster build`. After
+  mirrored too; a registry first seen after the cluster was built (by `kiti service build` or
+  `kiti image import`) reaches the nodes at once: KIND and kubeadm nodes get its
+  `certs.d` entry in place (containerd reads it on every pull, no restart).
+  RKE2 renders its mirror configuration only when it starts, and Cluster API
+  machines come from templates, so for those kiti warns: run
+  `kiti cluster build` again. After
   `kiti service build` the cluster deploys without internet access.
 - With more than one control-plane node, `kind` runs a load balancer in front
   of them (`docker.io/envoyproxy/envoy:v1.36.2`, the image the pinned `kind`
@@ -265,8 +269,18 @@ Every node's `ssh.user` is created on the machine with the public half of its
 passwordless `sudo` and a locked password; the nodes of one role share their
 bootstrap data, so each of them accepts every key of that role. Without
 `ssh.key` a node gets no login (`capi.login` warning) and `kiti exec` cannot
-reach it. Host keys are not pinned for these nodes: add them to `known_hosts`,
-or pass `--accept-new-host-keys` once.
+reach it.
+
+Host keys are pinned without trust on first use: once a node is Ready, kiti
+reads its `/etc/ssh/ssh_host_ed25519_key.pub` over the workload cluster's API
+(TLS verified against the cluster CA), using a short-lived pod in `kube-system`
+on that node that mounts only that file read-only and runs the release's
+`hardened-kubernetes` image, already on every node. The pod is then deleted.
+The key is stored in `.kiti/os/<node>/ssh_host_ed25519_key.pub`, where kiti
+pins the host keys of the machines it installs, so `kiti exec` and every other
+SSH connection to the node verify against it. `cluster remove` deletes these
+pins. A node's own `ssh.hostKey` takes precedence. RKE2's cloud controller is
+disabled on these clusters, so CAPM3 sets each Node's `providerID`.
 
 `kiti cluster build`:
 
@@ -383,7 +397,21 @@ it holds a fresh bootstrap token (valid `--ttl-hours`, default 24), the CA pin
 registry mirrors, CA and login, the kernel modules and sysctls, and
 `kubeadm join`. For RKE2 it holds `/etc/rancher/rke2/config.yaml` (first
 server on port 9345, the join token), `registries.yaml` and the registry CA,
-then starts `rke2-agent`. Only workers join this way.
+then starts `rke2-agent`.
+
+`--control-plane` joins the node as a control plane (etcd member). For kubeadm,
+kiti connects over SSH to a control plane it installed (`--accept-new-host-keys`
+as for `cluster build`) and runs `kubeadm init phase upload-certs` there with a
+fresh certificate key, which the script passes to
+`kubeadm join --control-plane --certificate-key`. The uploaded certificates
+expire after two hours, and so does the script (`--ttl-hours` is capped at 2);
+a `kiti cluster join` of a kubeadm control plane in that time uploads them
+again, so print a new script then. For RKE2 the script writes a server
+`config.yaml` (CNI, cluster and service CIDRs, `spec.cluster.config`) and starts
+`rke2-server`. When the join would leave an even number of control planes, kiti
+warns (`cluster.quorum`), in the script and on stderr. The kit's
+`ignorePreflightErrors` (kubeadm) and `spec.cluster.config` (RKE2, also for
+agents) apply to these nodes as to kiti's own.
 
 The node must already run containerd plus this release's kubeadm and kubelet
 (or this RKE2 release). The script holds secrets: it goes to stdout only and is

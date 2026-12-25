@@ -1358,8 +1358,22 @@
           "minimum": 0
         },
         "trivy": {
-          "description": "`harbor` only: scan images for vulnerabilities with Trivy (one more\ncontainer; its database is downloaded from the internet).",
+          "description": "`harbor` only: scan images for vulnerabilities with Trivy (one more\ncontainer). Trivy scans offline: `init` puts its databases into the\nregistry and the scanner's cache.",
           "type": "boolean"
+        },
+        "trivyDb": {
+          "description": "Trivy vulnerability database, pinned by digest\n(`ghcr.io/aquasecurity/trivy-db:2@sha256:…`); kiti's built-in pin\nwhen omitted. A newer digest refreshes the database at `init`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trivyJavaDb": {
+          "description": "Trivy Java database (`ghcr.io/aquasecurity/trivy-java-db:1@sha256:…`),\nlike `trivyDb`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "upstream": {
           "description": "Logins for the registries images are mirrored from (private\nregistries, authenticated Docker Hub). They take precedence over the\nuser's container auth file (`REGISTRY_AUTH_FILE`,\n`$DOCKER_CONFIG/config.json`, `~/.docker/config.json`).",

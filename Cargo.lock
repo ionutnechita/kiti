@@ -2157,6 +2157,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
@@ -2422,6 +2423,7 @@ dependencies = [
  "kiti-core",
  "kiti-day0",
  "kiti-exec",
+ "kiti-registry",
  "miette",
  "secrecy",
  "serde",
@@ -2639,6 +2641,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "tracing",
  "url",
 ]
 

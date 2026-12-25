@@ -28,7 +28,7 @@ impl TypedPlugin for Build {
 
     async fn run(&self, ctx: &PluginContext, _: NoInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;
-        let r = kiti_service::build(kit)
+        let r = crate::with_node_mirrors(kit, kiti_service::build(kit))
             .await
             .map_err(|e| PluginError::retryable("building services").with_source(e))?;
         out(&r)

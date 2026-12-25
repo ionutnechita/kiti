@@ -8,6 +8,7 @@
 pub mod kubeconfig;
 mod plugin;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use kiti_api::v1alpha1::Cluster;
@@ -256,6 +257,88 @@ pub async fn build(loaded: &LoadedKit, opts: Options) -> Result<ClusterReport, C
     }
 }
 
+/// The upstream registries nodes pull through the Day-0 registry besides
+/// the built-in ones (`.kiti/run/mirrored-registries.json` and
+/// `spec.registry.upstream`); empty before `kiti init`. Take it before a
+/// step that mirrors images and pass it to [`sync_registry_mirrors`].
+pub fn mirrored_registries(loaded: &LoadedKit) -> BTreeSet<String> {
+    kiti_day0::existing_registry_access(loaded)
+        .ok()
+        .flatten()
+        .map(|a| a.mirrors)
+        .unwrap_or_default()
+}
+
+/// What [`sync_registry_mirrors`] did about registries first mirrored
+/// after the cluster was built.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorSync {
+    /// Registries added since `before`.
+    pub registries: Vec<String>,
+    /// Nodes whose mirror configuration was updated (`kind` for all nodes
+    /// of a KIND cluster).
+    pub nodes: Vec<String>,
+    /// Why the nodes were not updated (they need `kiti cluster build`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<String>,
+}
+
+/// Point a built cluster's nodes at registries mirrored since `before`
+/// (see [`mirrored_registries`]): KIND and kubeadm nodes are updated in
+/// place (containerd reads `certs.d` on every pull). RKE2 renders its
+/// containerd configuration at start and CAPI machines are templated, so
+/// those keep a warning to run `kiti cluster build` again. `None` when no
+/// registry was added or there is no cluster yet.
+pub async fn sync_registry_mirrors(
+    loaded: &LoadedKit,
+    before: &BTreeSet<String>,
+    opts: Options,
+) -> Result<Option<MirrorSync>, ClusterError> {
+    let Some(access) = kiti_day0::existing_registry_access(loaded)? else {
+        return Ok(None);
+    };
+    let registries: Vec<String> = access.mirrors.difference(before).cloned().collect();
+    if registries.is_empty() {
+        return Ok(None);
+    }
+    let mut sync = MirrorSync {
+        registries,
+        ..MirrorSync::default()
+    };
+    match provider(loaded)? {
+        Provider::Kind(k) => {
+            if !k.refresh_registry_hosts(&access)? {
+                return Ok(None);
+            }
+            sync.nodes.push("kind".into());
+        }
+        Provider::Kubeadm(p) => {
+            if !kubeconfig_path(loaded).exists() {
+                return Ok(None);
+            }
+            sync.nodes = p
+                .refresh_registry_hosts(&access, &nodes(loaded, opts).await?)
+                .await?;
+        }
+        Provider::Rke2(_) | Provider::Capi(_) => {
+            if !kubeconfig_path(loaded).exists() {
+                return Ok(None);
+            }
+            let why =
+                "RKE2 and CAPI nodes take new registry mirrors only from `kiti cluster build`";
+            tracing::warn!(
+                registries = ?sync.registries,
+                "{why}: run it again so they pull these registries through the Day-0 registry"
+            );
+            sync.pending = Some(why.into());
+        }
+        Provider::Existing(_) | Provider::Plugin(_) => return Ok(None),
+    }
+    tracing::info!(registries = ?sync.registries, nodes = ?sync.nodes, "registry mirrors updated on the nodes");
+    Ok(Some(sync))
+}
+
 /// Install and join only `names` (nodes of the kit).
 pub async fn join(
     loaded: &LoadedKit,
@@ -363,13 +446,19 @@ pub async fn remove(
 
 /// What a node kiti does not install (another architecture, a machine
 /// prepared by hand) needs to join the kit's kubeadm or RKE2 cluster as a
-/// worker named `node_name` (its host name when `None`). kubeadm gets a
-/// fresh bootstrap token valid for `ttl`; RKE2 the cluster's join token.
-/// The result holds secrets: for the user's eyes only.
+/// worker, or with `control_plane` as a control-plane node (kubeadm: the
+/// certificates are uploaded again over SSH on a control plane, so
+/// `options` says how nodes are reached), named `node_name` (its host name
+/// when `None`). kubeadm gets a fresh bootstrap token valid for `ttl`;
+/// RKE2 the cluster's join token. A control plane that would leave an even
+/// number of them gets the `cluster.quorum` warning. The result holds
+/// secrets: for the user's eyes only.
 pub async fn join_command(
     loaded: &LoadedKit,
     node_name: Option<&str>,
     ttl: std::time::Duration,
+    control_plane: bool,
+    options: Options,
 ) -> Result<kiti_nodes::JoinInstructions, ClusterError> {
     let provider = provider(loaded)?;
     let name = loaded.kit.spec.cluster.provider_name();
@@ -377,22 +466,69 @@ pub async fn join_command(
         provider: name,
         what,
     };
-    match provider {
+    let mut j = match provider {
         Provider::Kubeadm(p) => {
             let access = kiti_day0::registry_access(loaded)?;
-            Ok(p.join_command(&access, node_name, ttl).await?)
+            let cps = if control_plane {
+                Some(
+                    connect_nodes(loaded, options.unknown_hosts)
+                        .await?
+                        .into_iter()
+                        .filter(|n| n.node.has_role(kiti_api::v1alpha1::Role::ControlPlane))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            p.join_command(&access, node_name, ttl, cps.as_deref())
+                .await?
         }
         Provider::Rke2(p) => {
             let access = kiti_day0::registry_access(loaded)?;
-            Ok(p.join_command(&access, &loaded.kit.spec.nodes, node_name)?)
+            p.join_command(&access, &loaded.kit.spec.nodes, node_name, control_plane)?
         }
-        Provider::Capi(_) => Err(unsupported(
-            "join nodes it does not provision (Metal3 installs every node)",
-        )),
+        Provider::Capi(_) => {
+            return Err(unsupported(
+                "join nodes it does not provision (Metal3 installs every node)",
+            ));
+        }
         Provider::Kind(_) | Provider::Existing(_) | Provider::Plugin(_) => {
-            Err(unsupported("print a join command"))
+            return Err(unsupported("print a join command"));
         }
+    };
+    if control_plane {
+        let kube =
+            kiti_kube::KubeClient::from_kubeconfig_file(&kubeconfig_path(loaded), None).await?;
+        let nodes = kube.list("v1", "Node", None).await?.unwrap_or_default();
+        let after = control_planes(&nodes, node_name) + 1;
+        j.warnings.extend(quorum_warning(after));
     }
+    Ok(j)
+}
+
+/// Control-plane Nodes of the cluster, without `rejoining` (a node of that
+/// name joins again).
+fn control_planes(nodes: &[kiti_kube::DynamicObject], rejoining: Option<&str>) -> usize {
+    nodes
+        .iter()
+        .filter(|n| rejoining.is_none() || n.metadata.name.as_deref() != rejoining)
+        .filter(|n| {
+            n.metadata
+                .labels
+                .as_ref()
+                .is_some_and(|l| l.contains_key("node-role.kubernetes.io/control-plane"))
+        })
+        .count()
+}
+
+/// The `cluster.quorum` warning of validation, for `control_planes` after
+/// the join.
+fn quorum_warning(control_planes: usize) -> Option<String> {
+    (control_planes > 1 && control_planes.is_multiple_of(2)).then(|| {
+        format!(
+            "cluster.quorum: {control_planes} control-plane nodes after this join: an even count adds no etcd fault tolerance"
+        )
+    })
 }
 
 /// What [`fetch`] downloaded and mirrored.
@@ -427,4 +563,38 @@ pub async fn fetch(loaded: &LoadedKit) -> Result<FetchReport, ClusterError> {
         provider: name.to_owned(),
         images,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, cp: bool) -> kiti_kube::DynamicObject {
+        let labels = if cp {
+            serde_json::json!({"node-role.kubernetes.io/control-plane": "true"})
+        } else {
+            serde_json::json!({})
+        };
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Node",
+            "metadata": {"name": name, "labels": labels},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_even_control_plane_count_warns_like_validation() {
+        let nodes = [node("cp-1", true), node("w-1", false), node("cp-2", true)];
+        assert_eq!(control_planes(&nodes, None), 2);
+        assert_eq!(control_planes(&nodes, Some("cp-2")), 1);
+        assert_eq!(control_planes(&nodes, Some("w-1")), 2);
+        assert_eq!(quorum_warning(1), None);
+        assert_eq!(quorum_warning(3), None);
+        let w = quorum_warning(2).unwrap();
+        assert!(
+            w.starts_with("cluster.quorum: 2 control-plane nodes"),
+            "{w}"
+        );
+        assert!(quorum_warning(4).is_some());
+    }
 }

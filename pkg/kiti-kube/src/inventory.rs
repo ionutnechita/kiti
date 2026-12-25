@@ -178,8 +178,8 @@ fn union(a: &[ObjectRef], b: &[ObjectRef]) -> Vec<ObjectRef> {
     map.into_values().collect()
 }
 
-/// Groups refs into deletion order: reverse of apply order (namespaced kinds
-/// first, Namespaces last).
+/// Groups refs into deletion order: reverse of apply order (webhook
+/// configurations first, Namespaces last).
 pub(crate) fn deletion_tiers(refs: Vec<ObjectRef>) -> Vec<Vec<ObjectRef>> {
     let mut tiers: BTreeMap<std::cmp::Reverse<Tier>, Vec<ObjectRef>> = BTreeMap::new();
     for r in refs {
@@ -385,10 +385,12 @@ impl KubeClient {
         let mut results = Vec::new();
         let mut tiers: Vec<(Vec<ObjectRef>, Option<&str>)> = Vec::new();
         for tier in deletion_tiers(objects) {
-            let custom = tier
+            // After the webhook configurations (deleted first) and the
+            // members' custom resources, before the rest.
+            let below_custom = tier
                 .first()
-                .is_some_and(|r| Tier::of(r, r.namespace.is_some()) == Tier::Custom);
-            if !custom && !others.is_empty() {
+                .is_some_and(|r| Tier::of(r, r.namespace.is_some()) < Tier::Custom);
+            if below_custom && !others.is_empty() {
                 tiers.push((std::mem::take(&mut others), None));
             }
             tiers.push((tier, owner));

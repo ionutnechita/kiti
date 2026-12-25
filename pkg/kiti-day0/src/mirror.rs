@@ -80,8 +80,8 @@ pub async fn mirror_images(
 }
 
 /// Record the source registries of a mirror run, so nodes pull them
-/// through the Day-0 registry; warn about those nodes set up earlier do
-/// not know yet.
+/// through the Day-0 registry (`kiti_cluster::sync_registry_mirrors`
+/// updates the nodes of an existing cluster).
 pub(crate) fn record_sources<'a>(
     access: &RegistryAccess,
     sources: impl Iterator<Item = &'a str>,
@@ -100,9 +100,9 @@ pub(crate) fn record_sources<'a>(
         crate::containerd::record_registries(file, &hosts)?;
     }
     for h in hosts.difference(&known) {
-        tracing::warn!(
+        tracing::info!(
             registry = %h,
-            "new upstream registry: nodes set up before now pull it from the internet; run `kiti cluster build` again to point them at the Day-0 registry"
+            "new upstream registry: nodes pull it through the Day-0 registry once their mirror configuration is updated"
         );
     }
     Ok(())

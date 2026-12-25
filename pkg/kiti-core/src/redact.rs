@@ -43,18 +43,44 @@ static KNOWN: RwLock<Vec<SecretString>> = RwLock::new(Vec::new());
 /// process. Short values (< [`MIN_LEN`] characters) are ignored.
 pub fn register(secret: &SecretString) {
     let s = secret.expose_secret();
-    let mut add: Vec<&str> = vec![s.trim()];
+    // Every copy made here is a `SecretString`, zeroized on drop.
+    let mut add: Vec<SecretString> = vec![SecretString::from(s.trim())];
     if s.contains('\n') {
-        add.extend(s.lines().map(str::trim).filter(|l| l.len() >= MIN_LINE_LEN));
+        add.extend(
+            s.lines()
+                .map(str::trim)
+                .filter(|l| l.len() >= MIN_LINE_LEN)
+                .map(SecretString::from),
+        );
     }
+    // The escaped forms too: tracing formats string fields with `Debug`
+    // and JSON quotes strings, so a value with a quote, a backslash or a
+    // newline would not be found as is.
+    let escaped: Vec<SecretString> = add
+        .iter()
+        .flat_map(|v| {
+            let v = v.expose_secret();
+            [
+                SecretString::from(format!("{v:?}")),
+                SecretString::from(serde_json::to_string(v).unwrap_or_default()),
+            ]
+        })
+        .filter_map(|e| {
+            let e = e.expose_secret();
+            let inner = e.strip_prefix('"')?.strip_suffix('"')?;
+            Some(SecretString::from(inner))
+        })
+        .collect();
+    add.extend(escaped);
     let mut known = KNOWN
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for v in add {
-        if v.chars().count() < MIN_LEN || known.iter().any(|k| k.expose_secret() == v) {
+        let e = v.expose_secret();
+        if e.chars().count() < MIN_LEN || known.iter().any(|k| k.expose_secret() == e) {
             continue;
         }
-        known.push(SecretString::from(v.to_owned()));
+        known.push(v);
     }
     // Longest first: a value that contains another is masked whole.
     known.sort_by_key(|k| std::cmp::Reverse(k.expose_secret().len()));
@@ -83,15 +109,20 @@ static SHAPES: LazyLock<Vec<Shape>> = LazyLock::new(|| {
                 r#"access[_-]?key|private[_-]?key|client-key-data)["']?)"#,
                 r#"(?P<sep>[ \t]*[:=][ \t]*)"#,
                 r#"(?P<val>"[^"\n]*"|'[^'\n]*'|[^\s"'\\,;&}\]]+)"#,
+                r#"(?P<bytes>[ \t]+bytes\b)?"#,
             )),
             replace: |c| {
                 let v = &c["val"];
+                let bytes = c.name("bytes").map_or("", |m| m.as_str());
+                if not_a_secret(&c["key"], v, !bytes.is_empty()) {
+                    return c[0].to_owned();
+                }
                 let q = if v.starts_with('"') || v.starts_with('\'') {
                     &v[..1]
                 } else {
                     ""
                 };
-                format!("{}{}{q}{MASK}{q}", &c["key"], &c["sep"])
+                format!("{}{}{q}{MASK}{q}{bytes}", &c["key"], &c["sep"])
             },
         },
         // HTTP credentials.
@@ -106,6 +137,25 @@ static SHAPES: LazyLock<Vec<Shape>> = LazyLock::new(|| {
         },
     ]
 });
+
+/// Whether the `key`/`val` pair the key-value shape matched is plainly
+/// not a secret: a flag (`automountServiceAccountToken: false`), an empty
+/// or placeholder value (`<none>`, `${VAR}`, `{{ .x }}`), a nested object
+/// (`secret: {name: x}`), a size (`kubectl describe secret`'s
+/// `password:  16 bytes`) or `kubectl describe`'s `Secret:` column, which
+/// names a Secret object.
+fn not_a_secret(key: &str, val: &str, bytes: bool) -> bool {
+    let inner = val.trim_matches(|c| c == '"' || c == '\'');
+    key == "Secret"
+        || (bytes && val.bytes().all(|b| b.is_ascii_digit()))
+        || inner.is_empty()
+        || inner == MASK
+        || ["true", "false", "null", "none", "~"]
+            .iter()
+            .any(|w| inner.eq_ignore_ascii_case(w))
+        || (inner.starts_with('<') && inner.ends_with('>'))
+        || ["{", "[", "${", "$("].iter().any(|p| inner.starts_with(p))
+}
 
 /// `text` with every registered secret and every secret-shaped fragment
 /// replaced by [`MASK`]. Borrows when nothing matched.
@@ -130,18 +180,121 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     out
 }
 
-/// [`redact`] every string inside `v` (keys stay). Use this rather than
-/// redacting serialized JSON, whose escapes the patterns cannot see.
-pub fn redact_json(v: &mut serde_json::Value) {
-    match v {
-        serde_json::Value::String(s) => {
-            if let Cow::Owned(r) = redact(s) {
-                *s = r;
-            }
+/// `v` as pretty-printed JSON with every string value [`redact`]ed (object
+/// keys stay), fields in the order the type serializes them. Use this
+/// rather than redacting serialized JSON, whose escapes the patterns
+/// cannot see.
+pub fn to_json_pretty<T: serde::Serialize + ?Sized>(v: &T) -> serde_json::Result<String> {
+    let mut out = Vec::new();
+    let fmt = RedactingFormatter {
+        inner: serde_json::ser::PrettyFormatter::new(),
+        in_key: false,
+        buf: None,
+    };
+    v.serialize(&mut serde_json::Serializer::with_formatter(&mut out, fmt))?;
+    Ok(String::from_utf8(out).expect("serde_json writes UTF-8"))
+}
+
+/// A pretty formatter that collects each string value, unescaped, and
+/// writes it redacted when it ends.
+struct RedactingFormatter<'a> {
+    inner: serde_json::ser::PrettyFormatter<'a>,
+    /// Between `begin_object_key` and `end_object_key`: written as is.
+    in_key: bool,
+    /// The string value being collected.
+    buf: Option<String>,
+}
+
+/// Delegates `fn name(&mut self, w[, arg])` to the inner formatter.
+macro_rules! delegate {
+    ($($name:ident $(($arg:ident: $ty:ty))?),* $(,)?) => {$(
+        fn $name<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+            $($arg: $ty)?
+        ) -> std::io::Result<()> {
+            self.inner.$name(w, $($arg)?)
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_json),
-        serde_json::Value::Object(map) => map.values_mut().for_each(redact_json),
-        _ => {}
+    )*};
+}
+
+impl serde_json::ser::Formatter for RedactingFormatter<'_> {
+    delegate!(
+        begin_array,
+        end_array,
+        begin_array_value(first: bool),
+        end_array_value,
+        begin_object,
+        end_object,
+        begin_object_value,
+        end_object_value,
+    );
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.in_key = true;
+        self.inner.begin_object_key(w, first)
+    }
+
+    fn end_object_key<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        self.in_key = false;
+        self.inner.end_object_key(w)
+    }
+
+    fn begin_string<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        if self.in_key {
+            return self.inner.begin_string(w);
+        }
+        self.buf = Some(String::new());
+        Ok(())
+    }
+
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        match &mut self.buf {
+            Some(b) => {
+                b.push_str(fragment);
+                Ok(())
+            }
+            None => self.inner.write_string_fragment(w, fragment),
+        }
+    }
+
+    fn write_char_escape<W: ?Sized + std::io::Write>(
+        &mut self,
+        w: &mut W,
+        escape: serde_json::ser::CharEscape,
+    ) -> std::io::Result<()> {
+        use serde_json::ser::CharEscape as E;
+        let Some(b) = &mut self.buf else {
+            return self.inner.write_char_escape(w, escape);
+        };
+        b.push(match escape {
+            E::Quote => '"',
+            E::ReverseSolidus => '\\',
+            E::Solidus => '/',
+            E::Backspace => '\u{8}',
+            E::FormFeed => '\u{c}',
+            E::LineFeed => '\n',
+            E::CarriageReturn => '\r',
+            E::Tab => '\t',
+            E::AsciiControl(c) => char::from(c),
+        });
+        Ok(())
+    }
+
+    fn end_string<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        let Some(b) = self.buf.take() else {
+            return self.inner.end_string(w);
+        };
+        let quoted = serde_json::to_string(&*redact(&b)).map_err(std::io::Error::other)?;
+        w.write_all(quoted.as_bytes())
     }
 }
 
@@ -261,12 +414,12 @@ mod tests {
 
     #[test]
     fn json_stays_valid() {
-        let mut v = serde_json::json!({
+        let v = serde_json::json!({
             "detail": "`sh -euc echo \"token: abcdefgh123\" >&2` failed:\n-----BEGIN PRIVATE KEY-----\nMIIEv\n-----END PRIVATE KEY-----",
             "n": [1, {"password": "plain"}],
         });
-        redact_json(&mut v);
-        let text = v.to_string();
+        let text = to_json_pretty(&v).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(
             !text.contains("abcdefgh123") && !text.contains("MIIEv"),
             "{text}"
@@ -277,6 +430,79 @@ mod tests {
         );
         // The text form does not eat an escaped quote either.
         assert_eq!(r(r#"x \"token: abc12345\" y"#), r#"x \"token: ***\" y"#);
+    }
+
+    #[test]
+    fn json_keeps_field_order() {
+        #[derive(serde::Serialize)]
+        struct Step {
+            zeta: &'static str,
+            alpha: Vec<String>,
+            ids: std::collections::BTreeMap<u32, bool>,
+            #[serde(rename = "password: x")]
+            n: Option<u8>,
+        }
+        register(&SecretString::from("kiti-json-order-pw-7".to_owned()));
+        let v = Step {
+            zeta: "ok \"quoted\" \\ tab\t",
+            alpha: vec![
+                "login kiti-json-order-pw-7".into(),
+                "stderr:\ntoken: abc12345\n".into(),
+            ],
+            ids: [(2, true)].into(),
+            n: None,
+        };
+        let text = to_json_pretty(&v).unwrap();
+        let (z, a, i) = (
+            text.find("\"zeta\"").unwrap(),
+            text.find("\"alpha\"").unwrap(),
+            text.find("\"ids\"").unwrap(),
+        );
+        assert!(z < a && a < i, "{text}");
+        assert!(text.contains("\"password: x\": null"), "keys stay: {text}");
+        let back: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back["zeta"], "ok \"quoted\" \\ tab\t");
+        assert_eq!(back["alpha"][0], "login ***");
+        assert_eq!(back["alpha"][1], "stderr:\ntoken: ***\n");
+        assert_eq!(back["ids"]["2"], true);
+        // Same layout as serde_json's own pretty printer.
+        let plain =
+            serde_json::to_string_pretty(&serde_json::json!({"a": [1, {"b": "c"}], "d": {}}))
+                .unwrap();
+        assert_eq!(
+            to_json_pretty(&serde_json::json!({"a": [1, {"b": "c"}], "d": {}})).unwrap(),
+            plain
+        );
+    }
+
+    #[test]
+    fn escaped_forms_of_registered_values() {
+        register(&SecretString::from(r#"kiti"esc\pw-9"#.to_owned()));
+        // As tracing's `Debug` field formatting and JSON write it.
+        assert_eq!(
+            r(r#"stderr="login kiti\"esc\\pw-9 bad""#),
+            r#"stderr="login *** bad""#
+        );
+    }
+
+    #[test]
+    fn plain_values_after_secret_words_stay() {
+        for keep in [
+            "automountServiceAccountToken: false",
+            "Secret:      kiti-registry-tls",
+            "password:  16 bytes",
+            "tokenSecret: <none>",
+            "secret: {name: harbor-admin}",
+            "password: ${HARBOR_PW}",
+            "token: \"\"",
+            "client-key-data: null",
+        ] {
+            assert_eq!(r(keep), keep);
+        }
+        // A real value next to such a word is still masked.
+        assert_eq!(r("secret: kiti-registry-tls"), "secret: ***");
+        assert_eq!(r("password:  hunter22 bytes"), "password:  *** bytes");
+        assert_eq!(r("token: <abc"), "token: ***");
     }
 
     #[test]

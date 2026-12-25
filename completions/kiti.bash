@@ -708,7 +708,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster__subcmd__join__subcmd__command)
-            opts="-k -v -q -o -h -V --kit --node --ttl-hours --verbose --quiet --output --log-file --no-log-file --help --version"
+            opts="-k -v -q -o -h -V --kit --node --ttl-hours --control-plane --accept-new-host-keys --verbose --quiet --output --log-file --no-log-file --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

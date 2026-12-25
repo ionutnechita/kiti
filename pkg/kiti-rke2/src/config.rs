@@ -136,10 +136,22 @@ pub(crate) fn node_config(
     }
     if is_server(node) {
         c.insert("tls-san".into(), json!([node.address.to_string()]));
-        c.insert("cni".into(), json!(cni_name(spec.cni)));
-        c.insert("cluster-cidr".into(), json!(spec.network.pod_cidr));
-        c.insert("service-cidr".into(), json!(spec.network.service_cidr));
+        server_settings(spec, &mut c);
     }
+    merge_config(spec, &mut c);
+    yaml(&Value::Object(c))
+}
+
+/// What every server shares: the CNI and the cluster's networks.
+fn server_settings(spec: &Rke2Cluster, c: &mut Map<String, Value>) {
+    c.insert("cni".into(), json!(cni_name(spec.cni)));
+    c.insert("cluster-cidr".into(), json!(spec.network.pod_cidr));
+    c.insert("service-cidr".into(), json!(spec.network.service_cidr));
+}
+
+/// `spec.config` on top of `c`: lists appended, other values replaced,
+/// reserved keys skipped.
+fn merge_config(spec: &Rke2Cluster, c: &mut Map<String, Value>) {
     for (k, v) in &spec.config {
         if RESERVED_KEYS.contains(&k.as_str()) {
             continue;
@@ -151,7 +163,6 @@ pub(crate) fn node_config(
             }
         }
     }
-    yaml(&Value::Object(c))
 }
 
 /// `/etc/rancher/rke2/registries.yaml`: every mirrored upstream goes through
@@ -186,14 +197,19 @@ pub(crate) fn registries(access: &RegistryAccess) -> Vec<u8> {
     }))
 }
 
-/// What an agent kiti does not install needs to join `server`
+/// What a node kiti does not install needs to join `server`
 /// (`https://<first server>:9345`): its `config.yaml` with the token,
-/// `registries.yaml` and the registry CA, then `rke2-agent` started.
+/// `registries.yaml` and the registry CA, then `rke2-agent` started;
+/// `spec.config` goes in its `config.yaml` as on every node. With
+/// `as_server`, it joins as a server: the CNI and the networks too, and
+/// `rke2-server` is started.
 pub(crate) fn join_instructions(
+    spec: &Rke2Cluster,
     server: &str,
     token: &SecretString,
     access: &RegistryAccess,
     node_name: Option<&str>,
+    as_server: bool,
 ) -> kiti_nodes::JoinInstructions {
     let mut c = Map::new();
     c.insert("server".into(), json!(server));
@@ -201,6 +217,10 @@ pub(crate) fn join_instructions(
     if let Some(n) = node_name {
         c.insert("node-name".into(), json!(n));
     }
+    if as_server {
+        server_settings(spec, &mut c);
+    }
+    merge_config(spec, &mut c);
     let text = |b: Vec<u8>| String::from_utf8(b).expect("YAML is UTF-8");
     let file = |path: &str, content: String| kiti_nodes::JoinFile {
         path: path.to_owned(),
@@ -219,8 +239,19 @@ pub(crate) fn join_instructions(
         provider: "rke2".into(),
         version: String::new(),
         files,
-        commands: vec![argv(&["systemctl", "enable", "--now", "rke2-agent"])],
+        commands: vec![argv(&[
+            "systemctl",
+            "enable",
+            "--now",
+            if as_server {
+                "rke2-server"
+            } else {
+                "rke2-agent"
+            },
+        ])],
         expires: None,
+        control_plane: as_server,
+        warnings: Vec::new(),
     }
 }
 
@@ -345,11 +376,17 @@ mod tests {
             mirrors: std::collections::BTreeSet::new(),
             mirrors_file: None,
         };
+        let mut sp = spec();
+        sp.config
+            .insert("disable".into(), json!(["rke2-ingress-nginx"]));
+        sp.config.insert("token".into(), json!("ignored"));
         let j = join_instructions(
+            &sp,
             "https://10.0.0.11:9345",
             &"t0k".to_owned().into(),
             &access,
             Some("edge-9"),
+            false,
         );
         let c = parse(j.files[0].content.as_bytes());
         assert_eq!(j.files[0].path, CONFIG);
@@ -360,6 +397,30 @@ mod tests {
         assert_eq!(j.files[2].path, REGISTRY_CA);
         assert!(j.files.iter().all(|f| f.mode == "0600"));
         assert_eq!(j.commands, [["systemctl", "enable", "--now", "rke2-agent"]]);
+        assert!(c.get("cni").is_none() && !j.control_plane);
+        assert_eq!(c["disable"], json!(["rke2-ingress-nginx"]));
+
+        let s = join_instructions(
+            &sp,
+            "https://10.0.0.11:9345",
+            &"t0k".to_owned().into(),
+            &access,
+            None,
+            true,
+        );
+        let c = parse(s.files[0].content.as_bytes());
+        assert_eq!(c["server"], "https://10.0.0.11:9345");
+        assert_eq!(c["token"], "t0k");
+        assert_eq!(c["cni"], "calico");
+        assert_eq!(c["cluster-cidr"], sp.network.pod_cidr);
+        assert_eq!(c["service-cidr"], sp.network.service_cidr);
+        assert_eq!(c["disable"], json!(["rke2-ingress-nginx"]));
+        assert!(c.get("node-name").is_none() && c.get("node-ip").is_none());
+        assert_eq!(
+            s.commands,
+            [["systemctl", "enable", "--now", "rke2-server"]]
+        );
+        assert!(s.control_plane);
     }
 
     #[test]

@@ -104,16 +104,17 @@ impl Rke2 {
         kiti_nodes::kubeconfig::path(&self.ws)
     }
 
-    /// What an agent kiti does not install (another architecture, a
-    /// machine prepared by hand) needs to join the cluster built from
-    /// `nodes` (the kit's): the first server's address, the join token and
-    /// the Day-0 registry configuration. The node must have this release
-    /// of RKE2 installed.
+    /// What a node kiti does not install (another architecture, a machine
+    /// prepared by hand) needs to join the cluster built from `nodes` (the
+    /// kit's): the first server's address, the join token and the Day-0
+    /// registry configuration; with `server`, the server settings too. The
+    /// node must have this release of RKE2 installed.
     pub fn join_command(
         &self,
         access: &RegistryAccess,
         nodes: &[kiti_api::v1alpha1::Node],
         node_name: Option<&str>,
+        server: bool,
     ) -> Result<kiti_nodes::JoinInstructions, Rke2Error> {
         let init = nodes
             .iter()
@@ -124,10 +125,12 @@ impl Rke2 {
             return Err(Rke2Error::NoCluster(init.name.clone()));
         }
         let mut j = config::join_instructions(
+            &self.spec,
             &config::url(init.address, 9345),
             &self.token()?,
             access,
             node_name,
+            server,
         );
         j.version = self.version_label();
         Ok(j)

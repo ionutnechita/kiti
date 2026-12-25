@@ -109,6 +109,18 @@ impl Kind {
         Ok(out.stdout_str().lines().any(|l| l.trim() == self.name))
     }
 
+    /// Point a built cluster's nodes at every registry `access` mirrors:
+    /// rewrite the `certs.d` tree they mount from the host (containerd
+    /// reads it on every pull, so new registries apply without a restart).
+    /// `false` when the cluster was never built here.
+    pub fn refresh_registry_hosts(&self, access: &RegistryAccess) -> Result<bool, KindError> {
+        if !self.dir().join("certs.d").is_dir() {
+            return Ok(false);
+        }
+        self.write_hosts(access)?;
+        Ok(true)
+    }
+
     /// Write the containerd registry configuration in place (it is bind
     /// mounted into running nodes, so the directory itself is kept).
     fn write_hosts(&self, access: &RegistryAccess) -> Result<PathBuf, KindError> {
@@ -335,6 +347,40 @@ fn load_balancer_by_digest() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_registries_reach_a_built_cluster() {
+        let d = tempfile::tempdir().unwrap();
+        let kind = Kind {
+            ws: Workspace::new(d.path()),
+            name: "k".into(),
+            spec: serde_json::from_value(serde_json::json!({})).unwrap(),
+            kubelet: serde_json::Map::new(),
+            runtime: ContainerRuntime::Auto,
+        };
+        let mut access = RegistryAccess {
+            host: "10.0.0.1:9000".into(),
+            ca_pem: Some(b"PEM".to_vec()),
+            credentials: kiti_registry::Credentials {
+                username: "admin".into(),
+                password: "pw".to_owned().into(),
+            },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: kiti_day0::Upstream::default(),
+            mirrors: std::collections::BTreeSet::new(),
+            mirrors_file: None,
+        };
+        // Never built here: nothing to update.
+        assert!(!kind.refresh_registry_hosts(&access).unwrap());
+        kind.write_hosts(&access).unwrap();
+        let hosts = kind.dir().join("certs.d/nvcr.io/hosts.toml");
+        assert!(!hosts.exists());
+        access.mirrors.insert("nvcr.io".into());
+        assert!(kind.refresh_registry_hosts(&access).unwrap());
+        let text = std::fs::read_to_string(&hosts).unwrap();
+        assert!(text.contains("server = \"https://nvcr.io\""), "{text}");
+        assert!(text.contains("10.0.0.1:9000/v2/nvcr.io"), "{text}");
+    }
 
     #[test]
     fn load_balancer_is_named_by_digest() {

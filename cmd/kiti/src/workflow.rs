@@ -88,6 +88,7 @@ fn progress(e: &Event) {
             StepStatus::Failed(_) => eprintln!("  ✗  {step}"),
             StepStatus::NotRun(_) => {}
         },
+        Event::Notice { step, message } => eprintln!("  !  {step}: {}", redact(message)),
     }
 }
 

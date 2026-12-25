@@ -239,8 +239,27 @@ With `backend: harbor`, kiti creates a private project per source registry
 
 `registry: {backend: harbor, trivy: true}` adds Trivy vulnerability scanning
 (the `trivy-adapter` service, pinned by digest, becomes Harbor's default
-scanner). Trivy downloads its vulnerability database from the internet.
-`trivy` is a warning (`registry.trivy`) with other backends.
+scanner); `trivy` is a warning (`registry.trivy`) with other backends. Trivy
+scans offline: `kiti init` mirrors its vulnerability and Java databases (OCI
+artifacts pinned by digest) into the registry and unpacks them into the
+scanner's cache, and the adapter runs with `skip_update` and `offline_scan`, so
+it never reaches the internet. Expect about 5 GB of disk (registry copy plus
+unpacked databases). The databases age: to refresh them, set newer digests and
+run `kiti init` again (only changed pins are fetched):
+
+```yaml
+registry:
+  backend: harbor
+  trivy: true
+  trivyDb: ghcr.io/aquasecurity/trivy-db:2@sha256:<digest>          # default: kiti's built-in pin
+  trivyJavaDb: ghcr.io/aquasecurity/trivy-java-db:1@sha256:<digest>
+```
+
+The current digest is the `Docker-Content-Digest` of the tag, e.g.
+`skopeo inspect --format '{{.Digest}}' docker://ghcr.io/aquasecurity/trivy-db:2`.
+A Day-0 host without internet can receive both artifacts with
+`kiti image import`. A database that is not pinned by digest is an error
+(`registry.trivy-db`).
 
 ## Validation codes
 
@@ -287,6 +306,7 @@ scanner). Trivy downloads its vulnerability database from the internet.
 | `plugin.sha256`, `plugin.namespace` | error | cluster plugin: a SHA-256 pin and a valid namespace |
 | `pki.algorithm` | warning | `algorithm` is ignored with your own `ca` |
 | `registry.trivy` | warning | `trivy` needs `backend: harbor` |
+| `registry.trivy-db` | error | `trivyDb`/`trivyJavaDb` must be pinned by digest |
 | `os.ssh`, `os.ssh.key`, `os.ssh.user`, `os.bmc.address`, `os.address`, `os.address.range`, `os.network.prefix`, `os.network.range` | error | PXE: SSH access, BMC address per protocol, static address in the network and outside the DHCP range |
 | `os.ssh.host-key` | error | PXE nodes must not pin `ssh.hostKey`: kiti generates and pins it |
 | `os.root-device`, `os.kernel-args`, `os.packages`, `os.user-data` | error | PXE customisation: device path, argument and package syntax, `userData` must not set keys kiti owns |

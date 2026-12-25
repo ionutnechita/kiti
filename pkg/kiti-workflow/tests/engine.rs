@@ -439,3 +439,27 @@ fn plan_groups_and_marks_previous_results() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn plugin_notices_reach_the_observer() {
+    let f = Fixture::new();
+    let a = Mock::new("t.a").notice("power on `bm-1`");
+    let reg = registry(&[&a]);
+    let lw = f
+        .load(
+            "metadata: {name: notice}\nspec:\n  steps:\n    - {id: a, uses: t.a}\n",
+            &reg,
+        )
+        .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut opts = f.opts();
+    let sink = seen.clone();
+    opts.observer = Some(Arc::new(move |e: &kiti_workflow::Event| {
+        if let kiti_workflow::Event::Notice { step, message } = e {
+            sink.lock().unwrap().push(format!("{step}: {message}"));
+        }
+    }));
+    let report = run(&lw, &reg, &opts).await.unwrap();
+    assert_eq!(status(&report, "a"), StepStatus::Ok);
+    assert_eq!(*seen.lock().unwrap(), ["a: power on `bm-1`"]);
+}

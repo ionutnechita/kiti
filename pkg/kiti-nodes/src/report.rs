@@ -84,6 +84,11 @@ pub struct JoinInstructions {
     /// When the join token stops working (RFC 3339); `None`: it does not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
+    /// Whether the node joins as a control plane (etcd member).
+    pub control_plane: bool,
+    /// Things to know before running it (an even etcd member count, …).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl JoinInstructions {
@@ -94,11 +99,20 @@ impl JoinInstructions {
 
         use kiti_exec::{shell_join, shell_quote};
         let mut s = format!(
-            "#!/bin/sh\n# Joins this node to the {} cluster ({}); run as root.\n",
-            self.provider, self.version
+            "#!/bin/sh\n# Joins this node to the {} cluster ({}){}; run as root.\n",
+            self.provider,
+            self.version,
+            if self.control_plane {
+                " as a control-plane node"
+            } else {
+                ""
+            }
         );
         if let Some(e) = &self.expires {
             let _ = writeln!(s, "# The join token expires at {e}.");
+        }
+        for w in &self.warnings {
+            let _ = writeln!(s, "# Warning: {}", w.replace('\n', " "));
         }
         s.push_str("set -eu\numask 077\n");
         for f in &self.files {
@@ -167,9 +181,11 @@ mod tests {
                 "x y".into(),
             ]],
             expires: None,
+            control_plane: false,
+            warnings: vec!["two\nlines".into()],
         };
         let s = j.script();
-        assert!(s.starts_with("#!/bin/sh\n# Joins this node to the rke2 cluster (v1); run as root.\nset -eu\numask 077\n"), "{s}");
+        assert!(s.starts_with("#!/bin/sh\n# Joins this node to the rke2 cluster (v1); run as root.\n# Warning: two lines\nset -eu\numask 077\n"), "{s}");
         assert!(s.contains("mkdir -p /etc/x\n"));
         assert!(
             s.contains("printf '%s' 'token: '\\''a b'\\''\n$(reboot)\n' > /etc/x/config.yaml\n"),
