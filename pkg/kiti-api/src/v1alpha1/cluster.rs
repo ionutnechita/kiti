@@ -152,6 +152,41 @@ pub struct KindCluster {
     /// extensions' (`cpuManager`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kubelet: BTreeMap<String, serde_json::Value>,
+    /// Kubernetes feature gates for every component (`InPlacePodVerticalScaling: true`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub feature_gates: BTreeMap<String, bool>,
+    /// API server `--runtime-config` entries (`api/alpha: "true"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtime_config: BTreeMap<String, String>,
+    /// Labels for every node, added to kiti's (`ingress-ready` is kiti's).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_labels: BTreeMap<String, String>,
+    /// Host directories or files mounted into every node, after kiti's
+    /// registry mount. Paths are absolute; the workspace state directory
+    /// (and any directory holding it) cannot be mounted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_mounts: Vec<KindMount>,
+    /// kubeadm configuration patches (YAML documents), applied after
+    /// kiti's. Use `kubelet` and `network` for the kubelet configuration
+    /// and the cluster networks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kubeadm_config_patches: Vec<String>,
+    /// containerd configuration patches (TOML), applied after kiti's.
+    /// Registries are kiti's (`spec.registry`) and cannot be patched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containerd_config_patches: Vec<String>,
+}
+
+/// A host path mounted into every KIND node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KindMount {
+    /// Absolute path on the host.
+    pub host_path: std::path::PathBuf,
+    /// Absolute path in the node container.
+    pub container_path: std::path::PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 fn one() -> u8 {

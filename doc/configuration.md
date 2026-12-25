@@ -309,6 +309,11 @@ A Day-0 host without internet can receive both artifacts with
 | `registry.trivy-db` | error | `trivyDb`/`trivyJavaDb` must be pinned by digest |
 | `os.ssh`, `os.ssh.key`, `os.ssh.user`, `os.bmc.address`, `os.address`, `os.address.range`, `os.network.prefix`, `os.network.range` | error | PXE: SSH access, BMC address per protocol, static address in the network and outside the DHCP range |
 | `os.ssh.host-key` | error | PXE nodes must not pin `ssh.hostKey`: kiti generates and pins it |
+| `kind.label` | error | `ingress-ready` is set by kiti |
+| `kind.mount` | error | `extraMounts` paths absolute without `..`; not over `/etc/containerd/certs.d` |
+| `kind.patch` | error | kubeadm patches: a YAML mapping with `kind`, no `KubeletConfiguration`, no `ClusterConfiguration.networking`; containerd patches: no registry configuration |
+| `os.package-mirror.snapshot`, `os.package-mirror.package` | error | `packageMirror`: a `YYYYMMDDTHHMMSSZ` snapshot, package names (`name` or `name=version`) |
+| `os.package-mirror.unused`, `os.package-mirror.user-data` | warning | `packageMirror` without `packages`; `userData.apt` is merged over kiti's apt sources |
 | `os.root-device`, `os.kernel-args`, `os.packages`, `os.user-data` | error | PXE customisation: device path, argument and package syntax, `userData` must not set keys kiti owns |
 | `node.labels` | error | node labels must not override kiti's own labels |
 | `ssh.jump` | error | jump host: one hop, a known node or a complete address |

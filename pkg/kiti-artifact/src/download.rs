@@ -206,6 +206,73 @@ impl Downloader {
         Ok(FetchOutcome::Downloaded { bytes })
     }
 
+    /// GET `url` (HTTP(S), at most `limit` bytes) into memory without a
+    /// digest. Only for content whose authenticity the caller checks by
+    /// other means before using it, such as a signed index.
+    pub async fn fetch_signed(&self, url: &Url, limit: u64) -> Result<Vec<u8>> {
+        let shown = redact_url(url);
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(ArtifactError::UnsupportedUrl {
+                url: shown,
+                reason: "unsupported scheme",
+            });
+        }
+        let mut attempt: u32 = 1;
+        loop {
+            let error = match self.attempt_signed(url, &shown, limit).await {
+                Ok(body) => return Ok(body),
+                Err(Failure {
+                    retry: Retry::No,
+                    error,
+                }) => return Err(error),
+                Err(f) if attempt >= self.opts.max_attempts => return Err(f.error),
+                Err(f) => f.error,
+            };
+            let delay = self.backoff(attempt);
+            tracing::warn!(url = %shown, attempt, error = %error, "download attempt failed; retrying");
+            tokio::time::sleep(delay).await;
+            attempt += 1;
+        }
+    }
+
+    async fn attempt_signed(&self, url: &Url, shown: &str, limit: u64) -> Result<Vec<u8>, Failure> {
+        let resp = self
+            .client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|e| transport(shown, e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let retry = match status.as_u16() {
+                408 | 429 | 500..=599 => Retry::Backoff,
+                _ => Retry::No,
+            };
+            let error = ArtifactError::HttpStatus {
+                url: shown.to_owned(),
+                status: status.as_u16(),
+            };
+            return Err(Failure { error, retry });
+        }
+        let too_large = || ArtifactError::TooLarge {
+            url: shown.to_owned(),
+            limit,
+        };
+        if resp.content_length().is_some_and(|n| n > limit) {
+            return Err(too_large().into());
+        }
+        let mut body = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| transport(shown, e))?;
+            if (body.len() + chunk.len()) as u64 > limit {
+                return Err(too_large().into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
     async fn fetch_with_retries(
         &self,
         url: &Url,

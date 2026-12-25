@@ -2540,10 +2540,12 @@ dependencies = [
 name = "kiti-os"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "futures",
  "kiti-api",
  "kiti-artifact",
  "kiti-config",
+ "kiti-container",
  "kiti-core",
  "kiti-day0",
  "kiti-exec",
@@ -2560,6 +2562,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

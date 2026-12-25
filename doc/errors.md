@@ -185,6 +185,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::kind::foreign` | cluster `{0}` exists but was not created by kiti in this workspace | delete it with `kind delete cluster --name {0}` or rename the kit |
 | `kiti::kind::io` | I/O error on `{}` |  |
 | `kiti::kind::loopback_registry` | the registry at {0} is on a loopback address, which cluster nodes cannot reach | set `spec.host.address` to an address of this host on a real interface |
+| `kiti::kind::mount` | `{}` cannot be mounted into the nodes: it holds or is inside the workspace state | mount a directory outside `.kiti` that does not contain it |
 | `kiti::kind::provider` | the kit's cluster provider is `{0}`, not `kind` |  |
 | `kiti::kind::version` | Kubernetes {requested} is not available for KIND {kind} | supported: {supported} |
 
@@ -274,6 +275,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::os::kernel_args` | node `{node}`: cannot set the kernel arguments: {reason} | use an image with GRUB (grubby or update-grub), or bake the arguments into the image |
 | `kiti::os::key` | node `{node}`: SSH key |  |
 | `kiti::os::none` | the kit has no `spec.os` | add `spec.os` with `provider: pxe` |
+| `kiti::os::package_mirror` | package mirror: {reason} | check `spec.os.packages` and `spec.os.packageMirror.snapshot`; a first build needs the archive (`snapshot.ubuntu.com`) reachable from the Day-0 host |
 | `kiti::os::ssh_timeout` | node `{node}`: SSH not ready after {waited:?}: {last} |  |
 | `kiti::os::unknown_node` | node `{0}` is not in `spec.nodes` |  |
 | `kiti::os::unreachable` | node `{0}` was provisioned but does not answer SSH with its pinned host key | check the machine; `kiti os deprovision --node {0}` then `provision` reinstalls it |

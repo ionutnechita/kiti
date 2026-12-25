@@ -132,6 +132,7 @@ complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from provision" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
 json\t''"
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from provision" -l log-file -d 'Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default: `.kiti/logs/kiti.log` of the kit\'s workspace when it exists; `off` disables it' -r -F
+complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from provision" -l download-only -d 'Only download and cache the OS images, the deploy ramdisk and the package mirror, and mirror the service images; touch no node. A later provision then works with the Day-0 host offline'
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from provision" -s v -l verbose -d 'Increase log verbosity (-v info, -vv debug, -vvv trace)'
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from provision" -s q -l quiet -d 'Only log errors'
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from provision" -l no-log-file -d 'Write no log file, not even the workspace\'s (wins over `--log-file`)'

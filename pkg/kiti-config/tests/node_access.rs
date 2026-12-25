@@ -97,6 +97,34 @@ fn pxe_customisation() {
 }
 
 #[test]
+fn pxe_package_mirror() {
+    let redfish =
+        "{address: 'redfish://10.0.0.2/redfish/v1/Systems/1', username: a, password: {env: P}}";
+    let ok = pxe(
+        "    packages: [jq, 'tree=2.1.1-2ubuntu3.24.04.2']\n    packageMirror: {snapshot: 20261213T000000Z}\n",
+        redfish,
+    );
+    assert!(!ok.iter().any(|c| c.starts_with("os.")), "{ok:?}");
+    let defaults = pxe("    packages: [jq]\n    packageMirror: {}\n", redfish);
+    assert!(
+        !defaults.iter().any(|c| c.starts_with("os.")),
+        "{defaults:?}"
+    );
+    let bad = pxe(
+        "    packages: [-o, Jq]\n    packageMirror: {snapshot: '2026-12-13'}\n    userData: {apt: {conf: x}}\n",
+        redfish,
+    );
+    for code in [
+        "os.package-mirror.snapshot",
+        "os.package-mirror.package",
+        "os.package-mirror.user-data",
+    ] {
+        assert!(bad.contains(&code), "{code}: {bad:?}");
+    }
+    assert!(pxe("    packageMirror: {}\n", redfish).contains(&"os.package-mirror.unused"));
+}
+
+#[test]
 fn bmc_protocols_and_ca() {
     for (bmc, valid) in [
         (

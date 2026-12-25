@@ -86,6 +86,7 @@ impl Capi {
         });
         let mut images = self.release.images(self.spec.cni);
         images.insert(providers::KUBE_VIP_IMAGE.to_owned());
+        images.insert(self.reader_image());
         images.insert(kiti_ironic::IRONIC_IMAGE.to_owned());
         if self.spec.management.is_none() {
             images.insert(kiti_kind::node_image(None)?.to_owned());
@@ -178,10 +179,12 @@ mod tests {
         let rke2 = capi.release.images(capi.spec.cni);
         assert!(rke2.is_subset(&plan.images));
         assert!(rke2.iter().any(|i| i.contains("flannel")), "canal");
+        let reader = capi.reader_image();
         let own = [
             kiti_ironic::IRONIC_IMAGE,
             providers::KUBE_VIP_IMAGE,
             kiti_kind::node_image(None).unwrap(),
+            reader.as_str(),
         ];
         for i in own {
             assert!(plan.images.contains(i) && i.contains("@sha256:"), "{i}");

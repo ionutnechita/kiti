@@ -58,6 +58,20 @@ spec:
     network: {podCidr: 10.42.0.0/16, serviceCidr: 10.43.0.0/16}
     portMappings:
       - {containerPort: 443, hostPort: 8443}   # listenAddress defaults to 127.0.0.1
+    featureGates: {ContainerStopSignals: true}
+    runtimeConfig: {"api/alpha": "true"}
+    nodeLabels: {example.com/zone: lab}
+    extraMounts:
+      - {hostPath: /srv/data, containerPath: /mnt/data, readOnly: true}
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          certSANs: [k8s.example.test]
+    containerdConfigPatches:
+      - |
+        [plugins."io.containerd.cri.v1.images"]
+          max_concurrent_downloads = 7
 ```
 
 - kiti downloads a pinned, digest-verified `kind` binary into the workspace
@@ -80,8 +94,19 @@ spec:
   `--download-only` mirrors it, and `cluster build` loads it from the host store
   or the Day-0 registry and tags it for `kind`, so an HA KIND cluster also
   builds offline.
-- KIND clusters cannot change in place: a changed topology is reported;
-  remove and build again.
+- `featureGates`, `runtimeConfig`, `nodeLabels`, `extraMounts`,
+  `kubeadmConfigPatches` and `containerdConfigPatches` are passed on to `kind`.
+  Each is added after kiti's own settings and never replaces them. kiti
+  refuses the settings it owns: the `ingress-ready` label (`kind.label`);
+  mounts over `/etc/containerd/certs.d` and paths that are not absolute
+  (`kind.mount`); `KubeletConfiguration` patches (use `kubelet`) and
+  `ClusterConfiguration.networking` patches (use `network`), and containerd
+  patches touching registries (use `spec.registry`) (`kind.patch`). A host path
+  that is the workspace `.kiti` directory, lies inside it, or contains it (the
+  kit's own directory, `/`) is refused at build (`kiti::kind::mount`, symlinks
+  resolved), so keys and tokens never reach the nodes.
+- KIND clusters cannot change in place: a changed topology (including the
+  settings above) is reported; remove and build again.
 - Podman is used when it is the selected container runtime.
 
 ## Nodes (RKE2, kubeadm)
@@ -280,7 +305,10 @@ The key is stored in `.kiti/os/<node>/ssh_host_ed25519_key.pub`, where kiti
 pins the host keys of the machines it installs, so `kiti exec` and every other
 SSH connection to the node verify against it. `cluster remove` deletes these
 pins. A node's own `ssh.hostKey` takes precedence. RKE2's cloud controller is
-disabled on these clusters, so CAPM3 sets each Node's `providerID`.
+disabled on these clusters, so CAPM3 sets each Node's `providerID`. The
+reader pod's image is pinned by its index digest; RKE2's own images are pulled
+by tag through the Day-0 registry, which mirrors them with their index
+digests.
 
 `kiti cluster build`:
 

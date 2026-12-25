@@ -173,8 +173,22 @@ All notable changes to this project are documented here. The format follows
 - `kiti cluster join-command --control-plane`: kubeadm gets a fresh certificate key, with the
   certificates uploaded again on a control plane over SSH; RKE2 gets a server
   configuration. An even control-plane count gives the `cluster.quorum` warning.
+- `spec.os.packageMirror`: provisioned nodes install `spec.os.packages` and their dependency
+  closure from the Day-0 host. It is a partial Ubuntu 24.04 archive from a pinned
+  `snapshot.ubuntu.com` snapshot, with the distribution's signed `InRelease` unchanged, so
+  apt on the nodes verifies signature and hashes itself; the nodes need no internet access.
+- `kiti os provision --download-only`: caches OS images, the deploy ramdisk and the package
+  mirror, and copies the Ironic and resolver images into the Day-0 registry, so a later
+  provision works with the Day-0 host offline.
+- `cargo xtask bmc up --isolated`: lab network without internet access (Docker `--internal`).
+- KIND: `featureGates`, `runtimeConfig`, `nodeLabels`, `extraMounts`, `kubeadmConfigPatches`
+  and `containerdConfigPatches` are passed on to `kind`, added after kiti's settings
+  (findings `kind.label`, `kind.mount`, `kind.patch`); a mount that would expose the
+  workspace state is refused (`kiti::kind::mount`).
 
 ### Changed
+- Cluster API: the host-key reader pod's image (`rancher/hardened-kubernetes`) is pinned by
+  its index digest for each RKE2 release and mirrored by digest.
 - A registry first mirrored after `kiti cluster build` (`kiti service build`,
   `kiti image import`) is configured on KIND and kubeadm nodes immediately; RKE2 and Cluster
   API still ask for `kiti cluster build`.
@@ -220,6 +234,9 @@ All notable changes to this project are documented here. The format follows
   manager, and the field was silently ignored.
 
 ### Fixed
+- Cluster API: a second `cluster build` with nothing changed reports `Unchanged`: the
+  BareMetalHost no longer sets `disableCertificateVerification: false`, which the operator
+  drops on its own writes. Clusters built before report `Changed` once after upgrading.
 - Cluster API: RKE2's cloud controller is disabled, so it can no longer set a Node's
   providerID before CAPM3 does, which made `cluster build` wait until it timed out.
 - `join-command`: kubeadm joins honour `ignorePreflightErrors`; RKE2 agents get

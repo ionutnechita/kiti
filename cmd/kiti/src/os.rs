@@ -12,7 +12,19 @@ pub(crate) async fn run(cmd: &OsCommand, output: Output) -> miette::Result<ExitC
         })),
     };
     let report = match cmd {
-        OsCommand::Provision(a) => {
+        OsCommand::Provision {
+            args: a,
+            download_only: true,
+        } => {
+            let loaded = crate::day0::load_valid(&a.kit)?;
+            let report = Box::pin(kiti_os::fetch(&loaded)).await?;
+            match output {
+                Output::Json => println!("{}", crate::redacted_json(&report)?),
+                Output::Text => print!("{}", kiti_core::redact::redact(&report.summary())),
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        OsCommand::Provision { args: a, .. } => {
             let loaded = crate::day0::load_valid(&a.kit)?;
             Box::pin(kiti_os::provision_with(&loaded, &a.nodes, &opts)).await?
         }

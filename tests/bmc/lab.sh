@@ -16,7 +16,8 @@ if ! ip link show br0 >/dev/null 2>&1; then
     ip link set eth0 master br0
     ip link set br0 up
     ip addr add "$addr" dev br0
-    ip route add default via "$gw" dev br0
+    # None on an isolated (internal) network.
+    if [ -n "$gw" ]; then ip route add default via "$gw" dev br0; fi
 fi
 
 # BMC_TLS=<ip>: serve HTTPS with a certificate for <ip> from a test CA,

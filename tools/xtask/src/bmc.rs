@@ -5,7 +5,9 @@
 //! - Docker network `<prefix>-net`, `172.30.<subnet>.0/24`, whose host-side
 //!   bridge is named `<prefix>-br` and carries the Day-0 host address
 //!   `172.30.<subnet>.1`. Docker hands out no DHCP there: the provisioning
-//!   services (dnsmasq) on the host do.
+//!   services (dnsmasq) on the host do. With `--isolated` it is an
+//!   `--internal` network: the machines reach the Day-0 host and nothing
+//!   beyond it.
 //! - Privileged container `<prefix>-lab` (`172.30.<subnet>.2`) bridging N
 //!   QEMU/KVM machines `bm-1..bm-N` onto that network (MAC
 //!   `52:54:00:30:<subnet hex>:0<i>`, intended address `172.30.<subnet>.1<i>`)
@@ -132,6 +134,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
                         Some(b) => return Err(format!("--disk2-bus: `{b}` is not virtio|nvme")),
                     },
                     tls: args.iter().any(|a| a == "--tls"),
+                    isolated: args.iter().any(|a| a == "--isolated"),
                     mode,
                 },
                 &dir,
@@ -142,7 +145,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
             "usage: cargo xtask bmc up --dir DIR [--count N] [--prefix P] [--subnet 0-255] \
                   [--memory MiB] [--disk GiB] [--disk2 GiB] \
                   [--disk2-bus virtio|nvme] [--cpus N] [--boot-mode legacy|uefi] \
-                  [--tls] \
+                  [--tls] [--isolated] \
                   | bmc down [--prefix P]"
                 .into(),
         ),
@@ -160,6 +163,8 @@ struct Up {
     disk2_bus: &'static str,
     /// Serve Redfish on HTTPS with a certificate from a test CA.
     tls: bool,
+    /// A Docker `--internal` network: no route beyond the Day-0 host.
+    isolated: bool,
     mode: &'static str,
 }
 
@@ -175,9 +180,8 @@ fn up(lab: &Lab, opts: &Up, dir: &Path) -> Result<(), String> {
 
     let network = lab.network();
     if run(docker().args(["network", "inspect", &network])).is_err() {
-        run(docker().args([
-            "network",
-            "create",
+        let internal: &[&str] = if opts.isolated { &["--internal"] } else { &[] };
+        run(docker().args(["network", "create"]).args(internal).args([
             "--subnet",
             &format!("172.30.{}.0/24", lab.subnet),
             "--gateway",

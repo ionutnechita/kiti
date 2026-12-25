@@ -212,12 +212,40 @@
           "description": "Local cluster in containers. Development and CI.",
           "type": "object",
           "properties": {
+            "containerdConfigPatches": {
+              "description": "containerd configuration patches (TOML), applied after kiti's.\nRegistries are kiti's (`spec.registry`) and cannot be patched.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "controlPlanes": {
               "type": "integer",
               "format": "uint8",
               "default": 1,
               "maximum": 255,
               "minimum": 0
+            },
+            "extraMounts": {
+              "description": "Host directories or files mounted into every node, after kiti's\nregistry mount. Paths are absolute; the workspace state directory\n(and any directory holding it) cannot be mounted.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/KindMount"
+              }
+            },
+            "featureGates": {
+              "description": "Kubernetes feature gates for every component (`InPlacePodVerticalScaling: true`).",
+              "type": "object",
+              "additionalProperties": {
+                "type": "boolean"
+              }
+            },
+            "kubeadmConfigPatches": {
+              "description": "kubeadm configuration patches (YAML documents), applied after\nkiti's. Use `kubelet` and `network` for the kubelet configuration\nand the cluster networks.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "kubelet": {
               "description": "Extra `KubeletConfiguration` fields for every node, merged over the\nextensions' (`cpuManager`).",
@@ -231,6 +259,13 @@
                 "serviceCidr": "10.43.0.0/16"
               }
             },
+            "nodeLabels": {
+              "description": "Labels for every node, added to kiti's (`ingress-ready` is kiti's).",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
             "portMappings": {
               "description": "Ports published from the first control-plane container, which is\nlabelled `ingress-ready=true` (where the catalog ingress runs).",
               "type": "array",
@@ -241,6 +276,13 @@
             "provider": {
               "type": "string",
               "const": "kind"
+            },
+            "runtimeConfig": {
+              "description": "API server `--runtime-config` entries (`api/alpha: \"true\"`).",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
             },
             "version": {
               "description": "Kubernetes version (`v1.34.1`); provider default when omitted.",
@@ -812,6 +854,28 @@
         "dst"
       ]
     },
+    "KindMount": {
+      "description": "A host path mounted into every KIND node.",
+      "type": "object",
+      "properties": {
+        "containerPath": {
+          "description": "Absolute path in the node container.",
+          "type": "string"
+        },
+        "hostPath": {
+          "description": "Absolute path on the host.",
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hostPath",
+        "containerPath"
+      ]
+    },
     "KitKind": {
       "description": "`kind` of a [`Kit`] document.",
       "type": "string",
@@ -1100,8 +1164,19 @@
                 "$ref": "#/$defs/OsImage"
               }
             },
+            "packageMirror": {
+              "description": "Serve `packages` and their dependencies to the nodes from the\nDay-0 host (Ubuntu 24.04 images): the nodes need no other package\nrepository.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PackageMirror"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "packages": {
-              "description": "Packages cloud-init installs at first boot. Needs a package\nrepository the nodes can reach.",
+              "description": "Packages cloud-init installs at first boot. Needs a package\nrepository the nodes can reach, or `packageMirror`.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -1150,6 +1225,20 @@
         "url",
         "checksum"
       ]
+    },
+    "PackageMirror": {
+      "description": "A partial Ubuntu archive on the Day-0 host: the archive's own signed\nindices and only the packages the nodes need, so `apt` on the nodes\nverifies the archive signature itself.",
+      "type": "object",
+      "properties": {
+        "snapshot": {
+          "description": "Ubuntu archive snapshot (`snapshot.ubuntu.com`) the packages come\nfrom, as `YYYYMMDDTHHMMSSZ` (default\n[`DEFAULT_PACKAGE_SNAPSHOT`]). Pick one close to the image's\nbuild date.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "PkiAlgorithm": {
       "description": "Key algorithm of generated keys.",

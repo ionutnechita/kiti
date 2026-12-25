@@ -2038,7 +2038,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__os__subcmd__provision)
-            opts="-k -v -q -o -h -V --kit --node --verbose --quiet --output --log-file --no-log-file --help --version"
+            opts="-k -v -q -o -h -V --kit --node --download-only --verbose --quiet --output --log-file --no-log-file --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

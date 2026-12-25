@@ -598,6 +598,8 @@ pub enum Network {
     Default,
     /// Share the host network namespace (needed for DHCP/TFTP).
     Host,
+    /// No network at all (loopback only).
+    None,
     /// A user-defined bridge network, created if missing.
     Named(String),
 }
@@ -607,6 +609,7 @@ impl Network {
         match self {
             Self::Default => "bridge",
             Self::Host => "host",
+            Self::None => "none",
             Self::Named(n) => n,
         }
     }

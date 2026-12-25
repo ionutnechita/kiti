@@ -9,10 +9,12 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+flate2.workspace = true
 futures.workspace = true
 kiti-api.workspace = true
 kiti-artifact.workspace = true
 kiti-config.workspace = true
+kiti-container.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
 kiti-ironic.workspace = true
@@ -28,6 +30,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

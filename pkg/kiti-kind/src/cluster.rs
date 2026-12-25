@@ -181,6 +181,21 @@ impl Kind {
         Ok(())
     }
 
+    /// Refuse extra mounts that would expose the workspace state (keys,
+    /// tokens, kubeconfigs) to the nodes: the state directory, anything
+    /// below it, or any directory holding it. Symlinks are resolved.
+    fn check_mounts(&self) -> Result<(), KindError> {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        let state = real(&std::path::absolute(self.ws.state_dir()).map_err(io(self.ws.root()))?);
+        for m in &self.spec.extra_mounts {
+            let host = real(&m.host_path);
+            if host.starts_with(&state) || state.starts_with(&host) {
+                return Err(KindError::MountWorkspace(m.host_path.clone()));
+            }
+        }
+        Ok(())
+    }
+
     /// Create the cluster, or confirm the existing one matches the kit.
     /// Nodes pull through the registry described by `access`.
     pub async fn build(&self, access: &RegistryAccess) -> Result<BuildReport, KindError> {
@@ -197,6 +212,7 @@ impl Kind {
         if loopback {
             return Err(KindError::LoopbackRegistry(access.host.clone()));
         }
+        self.check_mounts()?;
         let image = node_image(self.spec.version.as_deref())?;
         let bin = ensure_kind(&self.ws, &access.downloader_options()).await?;
         let dir = self.dir();
@@ -347,6 +363,42 @@ fn load_balancer_by_digest() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounts_never_expose_the_workspace_state() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        std::fs::create_dir_all(d.path().join(".kiti/pki")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let kind = |host: &Path| Kind {
+            ws: Workspace::new(d.path()),
+            name: "k".into(),
+            spec: serde_json::from_value(serde_json::json!({
+                "extraMounts": [{"hostPath": host, "containerPath": "/mnt"}],
+            }))
+            .unwrap(),
+            kubelet: serde_json::Map::new(),
+            runtime: ContainerRuntime::Auto,
+        };
+        kind(&data).check_mounts().unwrap();
+        for bad in [
+            d.path().to_owned(),
+            d.path().join(".kiti"),
+            d.path().join(".kiti/pki"),
+            data.join(".."),
+            PathBuf::from("/"),
+        ] {
+            assert!(
+                matches!(kind(&bad).check_mounts(), Err(KindError::MountWorkspace(_))),
+                "{}",
+                bad.display()
+            );
+        }
+        // A symlink to the state is resolved.
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(d.path().join(".kiti"), &link).unwrap();
+        assert!(kind(&link).check_mounts().is_err());
+    }
 
     #[test]
     fn new_registries_reach_a_built_cluster() {

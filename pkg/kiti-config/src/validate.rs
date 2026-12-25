@@ -8,13 +8,18 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::net::IpAddr;
+use std::path::Path;
 
 use kiti_api::SecretRef;
 use kiti_api::v1alpha1::{
-    API_VERSION, CapiCluster, CapiInfrastructure, Cluster, ClusterNetwork, CpuManagerPolicy, Kit,
-    Node, Os, RegistryBackend, Role,
+    API_VERSION, CapiCluster, CapiInfrastructure, Cluster, ClusterNetwork, CpuManagerPolicy,
+    KindCluster, Kit, Node, Os, RegistryBackend, Role,
 };
 use serde::Serialize;
+
+/// Where KIND nodes read kiti's registry configuration (kept in sync with
+/// `kiti_day0::CERTS_D`).
+const KIND_CERTS_D: &str = "/etc/containerd/certs.d";
 
 /// cloud-config keys kiti sets for PXE nodes (kept in sync with
 /// `kiti_os::RESERVED_USER_DATA`).
@@ -303,6 +308,7 @@ impl Validator {
                         );
                     }
                 }
+                self.kind_passthrough(k);
             }
             Cluster::Rke2(r) => {
                 self.network("spec.cluster.network", &r.network);
@@ -1251,6 +1257,7 @@ impl Validator {
                     );
                 }
             }
+            self.check_package_mirror(pxe);
             for k in pxe.user_data.keys() {
                 if RESERVED_USER_DATA.contains(&k.as_str()) {
                     self.error(
@@ -1286,6 +1293,44 @@ impl Validator {
             );
         }
         self.pki_issuer(kit);
+    }
+
+    /// `spec.os.packageMirror`: a snapshot id, package names apt takes as
+    /// such, and something to serve.
+    fn check_package_mirror(&mut self, pxe: &kiti_api::v1alpha1::Pxe) {
+        let Some(m) = &pxe.package_mirror else {
+            return;
+        };
+        if !kiti_api::v1alpha1::valid_snapshot(m.snapshot()) {
+            self.error(
+                "os.package-mirror.snapshot",
+                "spec.os.packageMirror.snapshot",
+                "expected an archive snapshot as `YYYYMMDDTHHMMSSZ` (`20261213T000000Z`)",
+            );
+        }
+        if pxe.packages.is_empty() {
+            self.warn(
+                "os.package-mirror.unused",
+                "spec.os.packageMirror",
+                "`spec.os.packages` is empty: nothing to serve",
+            );
+        }
+        for (i, p) in pxe.packages.iter().enumerate() {
+            if !kiti_api::v1alpha1::valid_package_spec(p) {
+                self.error(
+                    "os.package-mirror.package",
+                    format!("spec.os.packages[{i}]"),
+                    "with `packageMirror`, a Debian package name, optionally `=<version>`",
+                );
+            }
+        }
+        if pxe.user_data.contains_key("apt") {
+            self.warn(
+                "os.package-mirror.user-data",
+                "spec.os.userData.apt",
+                "merged over the apt sources kiti sets for `packageMirror`",
+            );
+        }
     }
 
     /// `spec.host.pki.issuer`; its certificate is checked against the CA
@@ -1398,6 +1443,78 @@ impl Validator {
                 "spec.nodes",
                 format!("{control_planes} control-plane nodes: an even count adds no etcd fault tolerance"),
             );
+        }
+    }
+
+    /// KIND pass-through settings may add to kiti's configuration, never
+    /// replace what makes the cluster work: the registry mount and
+    /// containerd registry configuration, the `ingress-ready` label, the
+    /// kubelet patch and the networks.
+    fn kind_passthrough(&mut self, k: &KindCluster) {
+        const LABEL: &str = "ingress-ready";
+        if k.node_labels.contains_key(LABEL) {
+            self.error(
+                "kind.label",
+                format!("spec.cluster.nodeLabels.{LABEL}"),
+                "set by kiti on the first control-plane node",
+            );
+        }
+        let certs_d = Path::new(KIND_CERTS_D);
+        for (i, m) in k.extra_mounts.iter().enumerate() {
+            let path = format!("spec.cluster.extraMounts[{i}]");
+            for (field, p) in [
+                ("hostPath", &m.host_path),
+                ("containerPath", &m.container_path),
+            ] {
+                if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir)
+                {
+                    self.error(
+                        "kind.mount",
+                        format!("{path}.{field}"),
+                        "must be an absolute path without `..`",
+                    );
+                }
+            }
+            if m.container_path.starts_with(certs_d) || certs_d.starts_with(&m.container_path) {
+                self.error(
+                    "kind.mount",
+                    format!("{path}.containerPath"),
+                    format!("would cover kiti's registry configuration at `{KIND_CERTS_D}`"),
+                );
+            }
+        }
+        for (i, p) in k.kubeadm_config_patches.iter().enumerate() {
+            let path = format!("spec.cluster.kubeadmConfigPatches[{i}]");
+            let Ok(serde_json::Value::Object(doc)) = serde_norway::from_str(p) else {
+                self.error("kind.patch", path, "must be a YAML mapping with `kind`");
+                continue;
+            };
+            match doc.get("kind").and_then(|v| v.as_str()) {
+                Some("KubeletConfiguration") => self.error(
+                    "kind.patch",
+                    path,
+                    "use `spec.cluster.kubelet` for kubelet settings",
+                ),
+                Some("ClusterConfiguration") if doc.contains_key("networking") => self.error(
+                    "kind.patch",
+                    path,
+                    "use `spec.cluster.network` for the pod and service networks",
+                ),
+                Some(_) => {}
+                None => self.error("kind.patch", path, "must be a YAML mapping with `kind`"),
+            }
+        }
+        for (i, p) in k.containerd_config_patches.iter().enumerate() {
+            let registry = p.lines().map(str::trim).any(|l| {
+                (l.starts_with('[') && l.contains("registry")) || l.starts_with("config_path")
+            });
+            if registry {
+                self.error(
+                    "kind.patch",
+                    format!("spec.cluster.containerdConfigPatches[{i}]"),
+                    "registries are configured by kiti: use `spec.registry`",
+                );
+            }
         }
     }
 

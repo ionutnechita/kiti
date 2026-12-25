@@ -81,8 +81,11 @@ pub struct Customisation<'a> {
     /// `spec.os.userData`.
     pub extra: &'a BTreeMap<String, Value>,
     /// Proxy URLs (without credentials) for the package manager, from the
-    /// kit's `spec.host.proxy`: `(http, https)`.
+    /// kit's `spec.host.proxy`: `(http, https)`. Unused with `apt`.
     pub proxy: Option<(Option<&'a str>, Option<&'a str>)>,
+    /// The Day-0 package mirror (`spec.os.packageMirror`): the node's only
+    /// package source.
+    pub apt: Option<&'a crate::apt::AptSource>,
 }
 
 /// [`user_data`] with the kit's customisation: time servers, packages, a
@@ -103,7 +106,11 @@ pub fn custom_user_data(
     if !c.packages.is_empty() {
         doc["packages"] = json!(c.packages);
     }
-    if let Some((http, https)) = c.proxy {
+    if let Some(src) = c.apt {
+        let (apt, ca_file) = crate::apt::apt_user_data(src);
+        doc["apt"] = apt;
+        doc["write_files"] = json!([ca_file]);
+    } else if let Some((http, https)) = c.proxy {
         let mut apt = serde_json::Map::new();
         if let Some(h) = http {
             apt.insert("http_proxy".into(), json!(h));
@@ -366,6 +373,7 @@ mod tests {
             packages: &packages,
             extra: &extra,
             proxy: Some((Some("http://proxy:3128"), None)),
+            apt: None,
         };
         let ud = custom_user_data("bm-1", "kiti", "ssh-ed25519 KEY", &hk, &c);
         let v: Value = serde_json::from_str(ud.split_once('\n').unwrap().1).unwrap();
@@ -385,11 +393,42 @@ mod tests {
             packages: &[],
             extra: &empty,
             proxy: None,
+            apt: None,
         };
         assert_eq!(
             custom_user_data("bm-1", "kiti", "k", &hk, &plain),
             user_data("bm-1", "kiti", "k", &hk)
         );
+    }
+
+    #[test]
+    fn package_mirror_replaces_sources_and_proxy() {
+        let hk = HostKey {
+            private_openssh: "PRIV".into(),
+            public_openssh: "ssh-ed25519 AAAA bm-1".into(),
+        };
+        let extra: BTreeMap<String, Value> =
+            serde_json::from_value(json!({"write_files": [{"path": "/etc/motd", "content": "x"}]}))
+                .unwrap();
+        let src = crate::apt::AptSource {
+            url: "https://172.30.61.1:6385/images/apt-20261213T000000Z/".into(),
+            host: "172.30.61.1".into(),
+            ca_pem: "PEM".into(),
+        };
+        let c = Customisation {
+            ntp: &[],
+            packages: &["jq".to_owned()],
+            extra: &extra,
+            proxy: Some((Some("http://proxy:3128"), None)),
+            apt: Some(&src),
+        };
+        let ud = custom_user_data("bm-1", "kiti", "k", &hk, &c);
+        let v: Value = serde_json::from_str(ud.split_once('\n').unwrap().1).unwrap();
+        assert_eq!(v["packages"], json!(["jq"]));
+        assert!(v["apt"].get("http_proxy").is_none());
+        assert_eq!(v["apt"]["preserve_sources_list"], false);
+        assert_eq!(v["write_files"][0]["path"], crate::apt::NODE_CA);
+        assert_eq!(v["write_files"][1]["path"], "/etc/motd");
     }
 
     #[test]

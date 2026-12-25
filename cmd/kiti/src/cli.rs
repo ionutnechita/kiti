@@ -142,7 +142,9 @@ impl Command {
         Some(match self {
             Self::Init(k) | Self::Status(k) | Self::Deinit { kit: k, .. } => Kit(&k.file),
             Self::Exec(ExecCommand::Run(r)) => Kit(&r.kit.file),
-            Self::Os(OsCommand::Provision(a) | OsCommand::Deprovision(a)) => Kit(&a.kit.file),
+            Self::Os(OsCommand::Provision { args: a, .. } | OsCommand::Deprovision(a)) => {
+                Kit(&a.kit.file)
+            }
             Self::Cluster(
                 ClusterCommand::Build { args, .. }
                 | ClusterCommand::Join { args, .. }
@@ -369,7 +371,15 @@ pub(crate) struct KubeconfigArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum OsCommand {
     /// Network-boot the nodes and write `spec.os.image`; provisioned nodes are left alone.
-    Provision(OsArgs),
+    Provision {
+        #[command(flatten)]
+        args: OsArgs,
+        /// Only download and cache the OS images, the deploy ramdisk and
+        /// the package mirror, and mirror the service images; touch no
+        /// node. A later provision then works with the Day-0 host offline.
+        #[arg(long)]
+        download_only: bool,
+    },
 
     /// Undeploy the nodes (no disk wipe) and forget them; stops Ironic when none is left.
     Deprovision(OsArgs),

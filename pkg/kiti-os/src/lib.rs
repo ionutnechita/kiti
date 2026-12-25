@@ -16,9 +16,16 @@
 //! kiti asks a person (through [`OsOptions::operator`]) to power it on
 //! with network boot, again from its disk once the image is written, and
 //! off after an undeploy.
+//!
+//! With `spec.os.packageMirror`, `spec.os.packages` and their dependencies
+//! are served from the Day-0 host as a partial Ubuntu archive ([`apt`])
+//! that keeps the distribution's signatures; [`fetch`] fills the cache
+//! beforehand (`kiti os provision --download-only`).
 
+pub mod apt;
 mod config;
 mod keys;
+mod mirror;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,9 +109,20 @@ pub enum OsError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Nodes(#[from] kiti_nodes::NodesError),
+    #[error("package mirror: {reason}")]
+    #[diagnostic(
+        code(kiti::os::package_mirror),
+        help(
+            "check `spec.os.packages` and `spec.os.packageMirror.snapshot`; a first build needs the archive (`snapshot.ubuntu.com`) reachable from the Day-0 host"
+        )
+    )]
+    PackageMirror { reason: String },
     #[error(transparent)]
     #[diagnostic(transparent)]
     Ironic(#[from] kiti_ironic::IronicError),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Container(#[from] kiti_container::ContainerError),
     #[error(transparent)]
     #[diagnostic(transparent)]
     Day0(#[from] kiti_day0::Day0Error),
@@ -391,8 +409,25 @@ pub async fn provision_with(
 
     let ironic = ironic_for(loaded, pxe, &ws)?;
     let access = kiti_day0::registry_access(loaded)?;
+    let built = match &pxe.package_mirror {
+        Some(m) if !pxe.packages.is_empty() => {
+            Some(mirror::build(&ws, &access, m, &pxe.packages).await?)
+        }
+        _ => None,
+    };
     let endpoint = ironic.up(&access).await?;
     let client = IronicClient::new(&endpoint)?;
+    let apt_source = match &built {
+        Some(b) => {
+            let url = ironic.publish_dir(&b.tree, &b.name)?;
+            Some(apt::AptSource {
+                host: url.host_str().unwrap_or_default().to_owned(),
+                url: url.to_string(),
+                ca_pem: String::from_utf8_lossy(&endpoint.ca_pem).into_owned(),
+            })
+        }
+        None => None,
+    };
 
     // The images: verified into the cache, served raw over TLS.
     let downloader = Downloader::new(access.downloader_options())?;
@@ -423,10 +458,13 @@ pub async fn provision_with(
         &images.iter().find(|(x, _)| x == c).expect("published").1
     };
 
-    let done = try_join_all(
-        todo.iter()
-            .map(|n| provision_node(loaded, pxe, &ws, &client, image_of(n), n, opts)),
-    )
+    let done = try_join_all(todo.iter().map(|n| {
+        let target = Target {
+            image: image_of(n),
+            apt: apt_source.as_ref(),
+        };
+        provision_node(loaded, pxe, &ws, &client, target, n, opts)
+    }))
     .await?;
     reports.extend(done);
     reports.sort_by_key(|r| loaded.kit.spec.nodes.iter().position(|n| n.name == r.name));
@@ -435,6 +473,84 @@ pub async fn provision_with(
         provider: "pxe".into(),
         nodes: reports,
         ironic: IronicState::Running,
+    })
+}
+
+/// What [`fetch`] downloaded and mirrored.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsFetchReport {
+    pub kit: String,
+    /// OS images in the cache (sources, as digests).
+    pub os_images: Vec<String>,
+    /// Container images the provider runs, in the Day-0 registry.
+    pub images: Vec<kiti_day0::MirroredImage>,
+    /// `.deb`s of the package mirror, when the kit has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packages: Option<usize>,
+}
+
+impl OsFetchReport {
+    /// For humans.
+    pub fn summary(&self) -> String {
+        use std::fmt::Write as _;
+        let mut s = format!("os `{}`: downloaded\n", self.kit);
+        for i in &self.os_images {
+            let _ = writeln!(s, "  os image {i}");
+        }
+        for i in &self.images {
+            let _ = writeln!(s, "  image    {}", i.target);
+        }
+        if let Some(n) = self.packages {
+            let _ = writeln!(s, "  package mirror: {n} packages");
+        }
+        s
+    }
+}
+
+/// Download only (`kiti os provision --download-only`): cache the OS
+/// images and the deploy ramdisk, mirror the Ironic and resolver images
+/// into the Day-0 registry and build the package mirror, touching no
+/// node and starting no service, so that a later [`provision`] works with
+/// the Day-0 host offline.
+pub async fn fetch(loaded: &LoadedKit) -> Result<OsFetchReport, OsError> {
+    let pxe = pxe(loaded)?;
+    let ws = Workspace::new(&loaded.base_dir);
+    let access = kiti_day0::registry_access(loaded)?;
+    let downloader = Downloader::new(access.downloader_options())?;
+    let cache = Cache::new(ws.cache_dir());
+    let mut os_images = Vec::new();
+    for img in std::iter::once(&pxe.image).chain(pxe.node_images.values()) {
+        let digest: Digest = img.checksum.parse()?;
+        if !os_images.contains(&digest.to_string()) {
+            cache.get_or_fetch(&downloader, &img.url, &digest).await?;
+            os_images.push(digest.to_string());
+        }
+    }
+    for (url, sha, _) in kiti_ironic::ipa_files() {
+        let digest: Digest = format!("sha256:{sha}").parse()?;
+        let url = url
+            .parse()
+            .map_err(|e: url::ParseError| OsError::PackageMirror {
+                reason: e.to_string(),
+            })?;
+        cache.get_or_fetch(&downloader, &url, &digest).await?;
+    }
+    let mut wanted = std::collections::BTreeSet::from([kiti_ironic::IRONIC_IMAGE.to_owned()]);
+    let packages = match &pxe.package_mirror {
+        Some(m) if !pxe.packages.is_empty() => {
+            wanted.insert(apt::RESOLVER_IMAGE.to_owned());
+            Some(mirror::build(&ws, &access, m, &pxe.packages).await?.debs)
+        }
+        _ => None,
+    };
+    let client = kiti_day0::oci_client(&access)?;
+    let images = kiti_day0::mirror_images(&client, &access, &wanted).await?;
+    Ok(OsFetchReport {
+        kit: loaded.kit.metadata.name.clone(),
+        os_images,
+        images,
+        packages,
     })
 }
 
@@ -473,15 +589,24 @@ struct Image {
     source: String,
 }
 
+/// What a node is installed from.
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    image: &'a Image,
+    /// The Day-0 package mirror, when the kit has one.
+    apt: Option<&'a apt::AptSource>,
+}
+
 async fn provision_node(
     loaded: &LoadedKit,
     pxe: &Pxe,
     ws: &Workspace,
     c: &IronicClient,
-    image: &Image,
+    target: Target<'_>,
     n: &Node,
     opts: &OsOptions,
 ) -> Result<OsNodeReport, OsError> {
+    let image = target.image;
     let ssh = n.ssh.as_ref().expect("selected");
     let mac = n.mac.as_deref().expect("selected");
     let dir = node_dir(ws, &n.name);
@@ -509,6 +634,7 @@ async fn provision_node(
             packages: &pxe.packages,
             extra: &pxe.user_data,
             proxy: proxy.as_ref().map(|(h, s)| (h.as_deref(), s.as_deref())),
+            apt: target.apt,
         };
         let drive = config_drive(
             &node.uuid,

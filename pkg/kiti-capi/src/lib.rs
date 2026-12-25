@@ -123,8 +123,9 @@ impl Capi {
     }
 
     /// Image of the host-key reader pod: the release's `hardened-kubernetes`
-    /// (kube-proxy runs it on every node, so it is already there).
-    fn reader_image(&self) -> &'static str {
+    /// (kube-proxy runs it on every node, so it is already there), pinned
+    /// by its index digest.
+    fn reader_image(&self) -> String {
         reader_image(self.release)
     }
 
@@ -187,6 +188,12 @@ impl Capi {
             },
             port_mappings: Vec::new(),
             kubelet: std::collections::BTreeMap::default(),
+            feature_gates: std::collections::BTreeMap::default(),
+            runtime_config: std::collections::BTreeMap::default(),
+            node_labels: std::collections::BTreeMap::default(),
+            extra_mounts: Vec::new(),
+            kubeadm_config_patches: Vec::new(),
+            containerd_config_patches: Vec::new(),
         });
         let loaded = LoadedKit {
             kit,
@@ -316,6 +323,7 @@ impl Capi {
         let mut images: BTreeSet<String> = sets.iter().flat_map(|s| providers::images(s)).collect();
         images.extend(self.release.images(self.spec.cni));
         images.insert(providers::KUBE_VIP_IMAGE.to_owned());
+        images.insert(self.reader_image());
         tracing::info!(
             count = images.len(),
             "mirroring Cluster API and RKE2 images"
@@ -388,7 +396,7 @@ impl Capi {
             .filter(|n| n.ssh.as_ref().is_none_or(|s| s.host_key.is_none()))
             .map(|n| n.name.as_str())
             .collect();
-        hostkeys::pin(&workload, self.ws.root(), &pinned, self.reader_image()).await?;
+        hostkeys::pin(&workload, self.ws.root(), &pinned, &self.reader_image()).await?;
 
         let first_cp = self
             .nodes()
@@ -830,10 +838,31 @@ pub fn release(version: Option<&str>) -> Result<&'static Release, CapiError> {
     }
 }
 
-fn reader_image(release: &Release) -> &'static str {
-    release
+/// Index digests (both architectures) of each pinned release's
+/// `hardened-kubernetes` image, from Docker Hub. RKE2 itself pulls its
+/// images by tag through the Day-0 registry, which mirrors them with
+/// their index; kiti's own pod names the digest.
+const READER_DIGESTS: &[(&str, &str)] = &[
+    (
+        "v1.35.12+rke2r1",
+        "sha256:fe5eb428486c7aacf7ad070e60ec99cb844d734c57d712106f318a7291da7c32",
+    ),
+    (
+        "v1.34.13+rke2r1",
+        "sha256:2fe113fd0f0e42ec45c383076a5a7d0c861823bbc2663cdb357061a6c0a9b51a",
+    ),
+];
+
+fn reader_image(release: &Release) -> String {
+    let image = release
         .image("docker.io/rancher/hardened-kubernetes:")
-        .expect("every RKE2 release lists hardened-kubernetes")
+        .expect("every RKE2 release lists hardened-kubernetes");
+    let digest = READER_DIGESTS
+        .iter()
+        .find(|(v, _)| *v == release.version)
+        .map(|(_, d)| *d)
+        .expect("every RKE2 release has a reader digest");
+    format!("{image}@{digest}")
 }
 
 /// Removing control-plane nodes: never the last one; several at once must
@@ -1066,11 +1095,17 @@ mod tests {
     fn every_release_has_the_host_key_reader_image() {
         for r in RELEASES {
             let image = reader_image(r);
+            let (tag, digest) = image.split_once('@').unwrap();
             assert!(
-                r.images(kiti_api::v1alpha1::Rke2Cni::None).contains(image),
+                r.images(kiti_api::v1alpha1::Rke2Cni::None).contains(tag),
+                "{image}"
+            );
+            assert!(
+                digest.starts_with("sha256:") && digest.len() == 71,
                 "{image}"
             );
         }
+        assert_eq!(READER_DIGESTS.len(), RELEASES.len());
     }
 
     #[test]

@@ -6,6 +6,7 @@ other node.
 
 ```sh
 kiti init
+kiti os provision --download-only   # cache everything first (optional)
 kiti os provision            # all nodes; --node N to pick some
 kiti cluster build
 # …
@@ -134,7 +135,7 @@ os:
   provider: pxe
   bootMode: uefi            # uefi | uefi-secure-boot | legacy
   rootDevice: /dev/nvme0n1
-  packages: [chrony, jq]    # needs a reachable package repository
+  packages: [chrony, jq]    # from a reachable repository, or packageMirror
   kernelArgs: [isolcpus=2-7, nohz_full=2-7]
   userData:                 # merged into kiti's cloud-config
     write_files: [{path: /etc/motd, content: "edge site\n"}]
@@ -149,11 +150,53 @@ kiti applies `kernelArgs` over SSH after the first boot (with `grubby`, or a
 `/etc/default/grub.d` drop-in plus `update-grub`), reboots once and checks
 `/proc/cmdline`. For real-time kernels, use an RT image plus `kernelArgs`.
 
+### Packages from the Day-0 host
+
+With `packageMirror`, the nodes need no package repository of their own: kiti
+serves `packages` and their dependencies from the Day-0 host (Ubuntu 24.04
+images, amd64).
+
+```yaml
+os:
+  packages: [jq, tree]          # names, optionally `name=version`
+  packageMirror:
+    snapshot: 20261213T000000Z  # snapshot.ubuntu.com; default 20261213T000000Z
+```
+
+kiti downloads the archive's signed `InRelease` files of `noble`,
+`noble-updates` and `noble-security` from that snapshot, and the `Packages`
+indices they list (checked against their SHA256). In a throwaway container of a
+pinned Ubuntu 24.04 image without network or capabilities, it checks each
+`InRelease` with `gpgv` against the distribution keyring and lets apt pick the
+packages and their whole dependency closure (with recommends). Each `.deb` is
+downloaded and checked against the SHA256 of its index entry.
+
+The nodes get a partial archive at
+`https://<address>:6385/images/apt-<snapshot>/`: the `InRelease` files
+unchanged, the indices and only the needed packages. cloud-init makes it the
+node's only apt source, with `Signed-By` the Ubuntu archive keyring, and trusts
+the kiti CA for that host only. apt on the node therefore checks the archive
+signature, the index hashes and the package hashes itself; nothing is
+re-signed and nothing is marked trusted. `spec.host.proxy` is not used for apt
+then.
+
+A snapshot fixes the archive's content, so the same kit always installs the
+same versions; pick one close to the image's build date. Everything is cached:
+`kiti os provision --download-only` downloads the OS images, the deploy
+ramdisk and the package mirror and puts the Ironic and resolver images in the
+Day-0 registry, after which `kiti os provision` works with the Day-0 host
+offline.
+
+Findings: `os.package-mirror.snapshot`, `os.package-mirror.package`,
+`os.package-mirror.unused` (warning), `os.package-mirror.user-data` (warning:
+`userData.apt` is merged over kiti's apt sources). Errors:
+`kiti::os::package_mirror`.
+
 ## Bare-metal lab
 
 ```sh
 cargo xtask bmc up --dir DIR --prefix P --subnet S [--count N] [--memory 3072] [--boot-mode legacy|uefi] \
-    [--disk GiB] [--disk2 GiB [--disk2-bus virtio|nvme]] [--tls]
+    [--disk GiB] [--disk2 GiB [--disk2-bus virtio|nvme]] [--tls] [--isolated]
 cargo xtask bmc down --prefix P
 ```
 
@@ -161,7 +204,9 @@ starts empty QEMU/KVM VMs in a container, each behind a Redfish emulator, on
 the Docker network `P-net` (172.30.S.0/24; the host is 172.30.S.1 on the
 bridge `P-br`). It writes `DIR/nodes.yaml`: the `spec.nodes` fragment and the
 provisioning network values to copy into the kit. Each VM needs about 3 GiB of
-memory. The host's NAT gives the nodes internet access (for `packages`).
+memory. The host's NAT gives the nodes internet access (for `packages`); with
+`--isolated` the network is a Docker `--internal` one and the nodes reach only
+the Day-0 host.
 
 The emulator implements standard Redfish (power, boot override, a virtual CD
 for virtual media), no vendor OEM extensions. `--tls` serves it over HTTPS
@@ -172,7 +217,9 @@ with `--disk2-bus nvme`). SeaBIOS cannot read NVMe disks of VMs with more than
 2 GiB of memory: use NVMe with `--boot-mode uefi`.
 
 Tested end to end on the lab: legacy and UEFI boot, `rootDevice`,
-`kernelArgs`, `packages`, `userData`, `spec.host.ntp`, and the `redfish`,
+`kernelArgs`, `packages`, `packageMirror` (isolated network, nodes offline,
+Day-0 downloads through a dead proxy), `userData`, `spec.host.ntp`, and the
+`redfish`,
 `redfish-virtualmedia`, `idrac-redfish` and `ilo5-redfish` protocols
 (Redfish over HTTPS verified with `caFile`). Not covered: `uefi-secure-boot`
 (the lab firmware is not secure-boot), IPMI, and more than one VM at a time.

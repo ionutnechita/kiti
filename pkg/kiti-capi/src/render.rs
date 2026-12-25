@@ -288,10 +288,15 @@ pub fn host(
         "bmc": {
             "address": bmc_address(bmc),
             "credentialsName": bmc_secret(n),
-            "disableCertificateVerification": bmc.insecure,
         },
         "networkData": {"name": network_secret(n), "namespace": namespace},
     });
+    // Only when set: the operator's own writes drop a `false` (Go
+    // `omitempty`), and applying it again would change the host on every
+    // build after the first.
+    if bmc.insecure {
+        spec["bmc"]["disableCertificateVerification"] = json!(true);
+    }
     if let Some(dev) = &metal3.root_device {
         spec["rootDeviceHints"] = json!({"deviceName": dev});
     }
@@ -750,7 +755,11 @@ mod tests {
             bmh["spec"]["bmc"]["address"],
             "redfish+http://192.168.62.1:8000/redfish/v1/Systems/abc"
         );
-        assert_eq!(bmh["spec"]["bmc"]["disableCertificateVerification"], false);
+        assert!(
+            bmh["spec"]["bmc"]
+                .get("disableCertificateVerification")
+                .is_none()
+        );
         assert_eq!(bmh["spec"]["networkData"]["name"], "cp-1-network");
         let w = host("edge", "edge", &nodes[1], m, &pw);
         assert_eq!(w[2]["metadata"]["labels"][ROLE_LABEL], "worker");

@@ -511,6 +511,26 @@ impl Ironic {
         Ok((self.image_url(name), raw))
     }
 
+    /// Serve the directory tree `src` at `images/<name>/` (files
+    /// hard-linked, or copied), replacing what was served there. Returns
+    /// its base URL, `https://<address>:6385/images/<name>/` (TLS with the
+    /// kiti CA). Symbolic links in `src` are refused.
+    pub fn publish_dir(&self, src: &Path, name: &str) -> Result<Url, IronicError> {
+        check_name(name)?;
+        ensure_dir(&self.images(), MODE_DIR_PRIVATE).map_err(io(&self.images()))?;
+        let dst = self.images().join(name);
+        let tmp = self.images().join(format!(".{name}.tmp"));
+        remove_tree(&tmp)?;
+        link_tree(src, &tmp, name)?;
+        remove_tree(&dst)?;
+        std::fs::rename(&tmp, &dst).map_err(io(&dst))?;
+        Ok(
+            format!("{}/images/{name}/", services::api_url(&self.network))
+                .parse()
+                .expect("valid URL"),
+        )
+    }
+
     fn image_url(&self, name: &str) -> Url {
         format!("{}/images/{name}", services::api_url(&self.network))
             .parse()
@@ -549,6 +569,37 @@ fn check_name(name: &str) -> Result<(), IronicError> {
             reason: "names are [A-Za-z0-9._-], not starting with `.`, `-` or `ironic`".into(),
         })
     }
+}
+
+fn remove_tree(p: &Path) -> Result<(), IronicError> {
+    match std::fs::remove_dir_all(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(p)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Recreate `src` under `dst`: directories private, files hard-linked
+/// (copied across file systems).
+fn link_tree(src: &Path, dst: &Path, name: &str) -> Result<(), IronicError> {
+    ensure_dir(dst, MODE_DIR_PRIVATE).map_err(io(dst))?;
+    for entry in std::fs::read_dir(src).map_err(io(src))? {
+        let entry = entry.map_err(io(src))?;
+        let (from, to) = (entry.path(), dst.join(entry.file_name()));
+        let kind = entry.file_type().map_err(io(&from))?;
+        if kind.is_dir() {
+            link_tree(&from, &to, name)?;
+        } else if kind.is_file() {
+            if std::fs::hard_link(&from, &to).is_err() {
+                std::fs::copy(&from, &to).map_err(io(&to))?;
+            }
+        } else {
+            return Err(IronicError::Publish {
+                name: name.to_owned(),
+                reason: format!("`{}` is not a file or directory", from.display()),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -656,6 +707,20 @@ mod tests {
         let dst = ironic.images().join("x.raw");
         assert!(same_file(&src, &dst));
         assert!(!ironic.place(&src, "x.raw").unwrap(), "unchanged");
+        // A tree replaces the previous one.
+        let tree = d.path().join("tree");
+        std::fs::create_dir_all(tree.join("dists/noble")).unwrap();
+        std::fs::write(tree.join("dists/noble/InRelease"), b"r").unwrap();
+        let base = ironic.publish_dir(&tree, "apt-1").unwrap();
+        assert_eq!(base.as_str(), "https://10.0.0.1:6385/images/apt-1/");
+        let served = ironic.images().join("apt-1/dists/noble/InRelease");
+        assert!(same_file(&tree.join("dists/noble/InRelease"), &served));
+        std::fs::remove_file(tree.join("dists/noble/InRelease")).unwrap();
+        std::fs::write(tree.join("x"), b"x").unwrap();
+        ironic.publish_dir(&tree, "apt-1").unwrap();
+        assert!(!served.exists());
+        assert!(ironic.images().join("apt-1/x").exists());
+        assert!(ironic.publish_dir(&tree, "../x").is_err());
         // Raw input is served as is.
         let (url, raw) = ironic.publish_raw(&src, sha, "y.raw").await.unwrap();
         assert!(url.as_str().ends_with("/images/y.raw"));

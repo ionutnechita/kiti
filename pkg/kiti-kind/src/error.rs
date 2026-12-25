@@ -41,6 +41,13 @@ pub enum KindError {
     )]
     Foreign(String),
 
+    #[error("`{}` cannot be mounted into the nodes: it holds or is inside the workspace state", .0.display())]
+    #[diagnostic(
+        code(kiti::kind::mount),
+        help("mount a directory outside `.kiti` that does not contain it")
+    )]
+    MountWorkspace(PathBuf),
+
     #[error("I/O error on `{}`", path.display())]
     #[diagnostic(code(kiti::kind::io))]
     Io {

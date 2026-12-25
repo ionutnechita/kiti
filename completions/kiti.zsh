@@ -253,6 +253,7 @@ _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
 '--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
+'--download-only[Only download and cache the OS images, the deploy ramdisk and the package mirror, and mirror the service images; touch no node. A later provision then works with the Day-0 host offline]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
