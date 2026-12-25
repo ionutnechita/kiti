@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-25
+
 ### Added
 - `cluster.provider: existing`: services, status and the executor on a cluster kiti did not
   build (kubeconfig as a secret reference, read on use; `cluster remove` only forgets it).
@@ -337,3 +339,6 @@ All notable changes to this project are documented here. The format follows
   newlines as tracing and JSON write them).
 - The reports of `status`, `cluster`, `service`, `os`, `init`, `deinit`, `image` and `pki`
   are redacted (text and `-o json`).
+
+[Unreleased]: https://github.com/ionutnechita/kiti/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ionutnechita/kiti/releases/tag/v0.1.0
