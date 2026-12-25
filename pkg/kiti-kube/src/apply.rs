@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use kube::api::{DynamicObject, Patch, PatchParams};
+use kube::api::{DynamicObject, Patch, PatchParams, ValidationDirective};
 
 use crate::{
     KubeClient, KubeError, ObjectRef, ResolvedKind, WaitOptions,
@@ -28,6 +28,11 @@ pub struct ApplyOptions {
     pub default_namespace: Option<String>,
     /// How long to wait for CRDs of the batch to become `Established`.
     pub crd_wait: WaitOptions,
+    /// Refuse objects with fields their schema does not know (or duplicate
+    /// fields) instead of dropping them: for objects kiti renders itself,
+    /// where a dropped field is a kiti bug (default `false`: charts may
+    /// carry stray fields the API server has always ignored).
+    pub strict: bool,
 }
 
 impl Default for ApplyOptions {
@@ -38,6 +43,7 @@ impl Default for ApplyOptions {
             dry_run: false,
             default_namespace: None,
             crd_wait: WaitOptions::with_timeout(Duration::from_mins(1)),
+            strict: false,
         }
     }
 }
@@ -265,7 +271,7 @@ impl KubeClient {
             dry_run: opts.dry_run,
             force: opts.force_conflicts,
             field_manager: Some(opts.field_manager.clone()),
-            field_validation: None,
+            field_validation: opts.strict.then_some(ValidationDirective::Strict),
         };
         let after = api
             .patch(&r.name, &params, &Patch::Apply(&obj))

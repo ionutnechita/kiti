@@ -245,6 +245,7 @@ pub(crate) async fn issue_certificates(
         .collect();
     let apply = ApplyOptions {
         default_namespace: Some(svc.namespace.clone()),
+        strict: true,
         ..ApplyOptions::default()
     };
     let deadline = tokio::time::Instant::now() + APPLY_RETRY;

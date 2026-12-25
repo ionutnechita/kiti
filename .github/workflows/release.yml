@@ -12,18 +12,36 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            arch: amd64
+            kubectl_sha256: 8f92535a14b567adbda5b48f8192105ad42f53027d9b5f9edb869451809917e6
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            arch: arm64
+            kubectl_sha256: 5b00a68918f73c03b370264504ba5d378b39493d3267130b69f29cab0e019569
     runs-on: ${{ matrix.runner }}
+    env:
+      # kubectl shipped next to kiti: the default Kubernetes version of the
+      # kubeadm provider (pkg/kiti-kubeadm/src/release.rs), so it is within
+      # the supported version skew of the clusters kiti builds. Bump both
+      # together; digests from https://dl.k8s.io/release/<v>/bin/linux/<arch>/kubectl.sha256.
+      KUBECTL_VERSION: v1.35.12
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked -p kiti
+      - name: kubectl (pinned by digest)
+        run: |
+          curl -fsSL --retry 3 -o kubectl \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${{ matrix.arch }}/kubectl"
+          echo "${{ matrix.kubectl_sha256 }}  kubectl" | sha256sum -c -
+          chmod 0755 kubectl
       - name: Package
         run: |
           name="kiti-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp target/release/kiti LICENSE README.md "dist/$name/"
+          cp target/release/kiti kubectl LICENSE README.md "dist/$name/"
           cp -r completions "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4

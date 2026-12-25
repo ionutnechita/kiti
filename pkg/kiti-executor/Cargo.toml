@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 kiti-api.workspace = true
+kiti-container.workspace = true
 kiti-core.workspace = true
 kiti-exec.workspace = true
 kiti-template.workspace = true
@@ -17,12 +18,12 @@ miette.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

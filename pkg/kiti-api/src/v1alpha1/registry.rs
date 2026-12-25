@@ -33,6 +33,10 @@ pub struct Registry {
     /// `$DOCKER_CONFIG/config.json`, `~/.docker/config.json`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstream: Vec<UpstreamLogin>,
+    /// `harbor` only: scan images for vulnerabilities with Trivy (one more
+    /// container; its database is downloaded from the internet).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trivy: bool,
 }
 
 /// A login for one source registry.
@@ -56,6 +60,7 @@ impl Default for Registry {
             password: None,
             ca_file: None,
             upstream: Vec::new(),
+            trivy: false,
         }
     }
 }

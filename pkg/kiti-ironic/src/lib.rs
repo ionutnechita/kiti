@@ -325,6 +325,16 @@ impl Ironic {
         runtime
             .ensure_image(IRONIC_IMAGE, PullPolicy::IfNotPresent, None)
             .await?;
+        // The services listen on the provisioning address: put it on the
+        // interface when it is missing (undone by `down`).
+        kiti_day0::ensure_provisioning_address(
+            &self.ws,
+            &self.network.interface,
+            self.network.address,
+            self.network.prefix(),
+            IRONIC_IMAGE,
+        )
+        .await?;
         let user = owner(&self.ws.state_dir())?;
         let ws_id = self.ws.id();
         let settings = services::Settings {
@@ -370,13 +380,15 @@ impl Ironic {
         Ok(endpoint)
     }
 
-    /// Stop and remove the services and their state. Idempotent. The API
-    /// password stays in `.kiti/secrets`.
+    /// Stop and remove the services and their state, and the provisioning
+    /// address if `up` added it. Idempotent. The API password stays in
+    /// `.kiti/secrets`.
     pub async fn down(&self) -> Result<(), IronicError> {
         let runtime = Runtime::connect(RuntimePreference::Docker).await?;
         for name in container_names(&self.ws.id()) {
             runtime.remove(&name, true).await?;
         }
+        kiti_day0::remove_added_address(&self.ws).await?;
         let dir = self.dir();
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(&dir)(e)),

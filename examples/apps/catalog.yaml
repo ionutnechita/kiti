@@ -1,0 +1,28 @@
+# A tiny service catalog of two sample apps, both answering HTTP with the
+# request they got (traefik/whoami, pinned by digest):
+# - hello: plain manifests, a kiti template (`.j2`) given the kit's context;
+# - hello-helm: a Helm chart in this directory.
+apiVersion: kiti.dev/v1alpha1
+kind: ServiceCatalog
+metadata:
+  name: sample-apps
+  description: Sample applications for the tutorial.
+spec:
+  services:
+    - name: hello
+      version: 1.0.0
+      description: Sample app from plain manifests.
+      namespace: hello
+      manifests:
+        path: hello.yaml.j2
+      timeout: 3m
+
+    - name: hello-helm
+      version: 0.1.0
+      description: Sample app from a local Helm chart.
+      namespace: hello-helm
+      chart:
+        path: charts/hello-helm
+      values:
+        image: docker.io/traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44
+      timeout: 3m

@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 
 use kiti_api::v1alpha1::{Extensions, Node, Rke2Cluster, Rke2Cni, Role};
-use kiti_day0::{MIRRORED_UPSTREAMS, RegistryAccess};
+use kiti_day0::RegistryAccess;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value, json};
 
@@ -160,12 +160,12 @@ pub(crate) fn node_config(
 pub(crate) fn registries(access: &RegistryAccess) -> Vec<u8> {
     let endpoint = format!("https://{}", access.host);
     let mut mirrors = Map::new();
-    for (upstream, _) in MIRRORED_UPSTREAMS {
+    for up in access.mirrored_upstreams() {
         mirrors.insert(
-            (*upstream).to_owned(),
+            up.host,
             json!({
                 "endpoint": [endpoint],
-                "rewrite": { "^(.*)$": format!("{upstream}/$1") },
+                "rewrite": { "^(.*)$": format!("{}/$1", up.prefix) },
             }),
         );
     }
@@ -184,6 +184,44 @@ pub(crate) fn registries(access: &RegistryAccess) -> Vec<u8> {
         "mirrors": mirrors,
         "configs": { access.host.clone(): cfg },
     }))
+}
+
+/// What an agent kiti does not install needs to join `server`
+/// (`https://<first server>:9345`): its `config.yaml` with the token,
+/// `registries.yaml` and the registry CA, then `rke2-agent` started.
+pub(crate) fn join_instructions(
+    server: &str,
+    token: &SecretString,
+    access: &RegistryAccess,
+    node_name: Option<&str>,
+) -> kiti_nodes::JoinInstructions {
+    let mut c = Map::new();
+    c.insert("server".into(), json!(server));
+    c.insert("token".into(), json!(token.expose_secret()));
+    if let Some(n) = node_name {
+        c.insert("node-name".into(), json!(n));
+    }
+    let text = |b: Vec<u8>| String::from_utf8(b).expect("YAML is UTF-8");
+    let file = |path: &str, content: String| kiti_nodes::JoinFile {
+        path: path.to_owned(),
+        mode: "0600".into(),
+        content,
+    };
+    let mut files = vec![
+        file(CONFIG, text(yaml(&Value::Object(c)))),
+        file(REGISTRIES, text(registries(access))),
+    ];
+    if let Some(ca) = &access.ca_pem {
+        files.push(file(REGISTRY_CA, String::from_utf8_lossy(ca).into_owned()));
+    }
+    let argv = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    kiti_nodes::JoinInstructions {
+        provider: "rke2".into(),
+        version: String::new(),
+        files,
+        commands: vec![argv(&["systemctl", "enable", "--now", "rke2-agent"])],
+        expires: None,
+    }
 }
 
 fn yaml(v: &Value) -> Vec<u8> {
@@ -294,6 +332,37 @@ mod tests {
     }
 
     #[test]
+    fn join_instructions_for_a_manual_agent() {
+        let access = RegistryAccess {
+            host: "10.0.0.1:9000".into(),
+            ca_pem: Some(b"PEM".to_vec()),
+            credentials: Credentials {
+                username: "admin".into(),
+                password: "pw".to_owned().into(),
+            },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: kiti_day0::Upstream::default(),
+            mirrors: std::collections::BTreeSet::new(),
+            mirrors_file: None,
+        };
+        let j = join_instructions(
+            "https://10.0.0.11:9345",
+            &"t0k".to_owned().into(),
+            &access,
+            Some("edge-9"),
+        );
+        let c = parse(j.files[0].content.as_bytes());
+        assert_eq!(j.files[0].path, CONFIG);
+        assert_eq!(c["server"], "https://10.0.0.11:9345");
+        assert_eq!(c["token"], "t0k");
+        assert_eq!(c["node-name"], "edge-9");
+        assert_eq!(j.files[1].path, REGISTRIES);
+        assert_eq!(j.files[2].path, REGISTRY_CA);
+        assert!(j.files.iter().all(|f| f.mode == "0600"));
+        assert_eq!(j.commands, [["systemctl", "enable", "--now", "rke2-agent"]]);
+    }
+
+    #[test]
     fn agent_config_joins_init_node() {
         let n = node("w-1", "fd00::12", &[Role::Worker]);
         let init = "fd00::11".parse().unwrap();
@@ -320,6 +389,8 @@ mod tests {
             },
             backend: kiti_api::v1alpha1::RegistryBackend::Zot,
             upstream: kiti_day0::Upstream::default(),
+            mirrors: std::collections::BTreeSet::new(),
+            mirrors_file: None,
         };
         let r = parse(&registries(&access));
         let docker = &r["mirrors"]["docker.io"];
@@ -331,7 +402,7 @@ mod tests {
         );
         assert_eq!(
             r["mirrors"].as_object().unwrap().len(),
-            MIRRORED_UPSTREAMS.len()
+            kiti_day0::MIRRORED_UPSTREAMS.len()
         );
         let cfg = &r["configs"]["10.0.0.1:9000"];
         assert_eq!(cfg["auth"]["username"], "admin");

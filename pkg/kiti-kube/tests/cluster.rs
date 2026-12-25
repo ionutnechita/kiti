@@ -367,3 +367,60 @@ async fn rejects_namespace_on_cluster_scoped_and_reports_timeouts() {
     assert_eq!(deleted.len(), 2);
     assert!(deleted.iter().all(|d| d.action == DeleteAction::Deleted));
 }
+
+#[tokio::test]
+async fn strict_apply_refuses_unknown_fields() {
+    let Some(kube) = client().await else { return };
+    // Built-in kinds refuse unknown fields anyway; for custom resources
+    // only a strict apply is sure to.
+    let crd = parse_manifests(
+        "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n\
+         metadata: {name: strictchecks.kiti.dev}\nspec:\n  group: kiti.dev\n  scope: Cluster\n\
+         \x20 names: {plural: strictchecks, singular: strictcheck, kind: StrictCheck}\n\
+         \x20 versions:\n  - name: v1\n    served: true\n    storage: true\n    schema:\n\
+         \x20     openAPIV3Schema:\n        type: object\n        properties:\n\
+         \x20         spec: {type: object, properties: {a: {type: string}}}\n",
+        "crd",
+    )
+    .unwrap();
+    let cr = || {
+        parse_manifests(
+            "apiVersion: kiti.dev/v1\nkind: StrictCheck\nmetadata: {name: x}\nspec: {a: b, bogus: 1}\n",
+            "cr",
+        )
+        .unwrap()
+    };
+    kube.apply(crd, &ApplyOptions::default()).await.unwrap();
+    // Without `strict` the API server drops the field or, right after the
+    // CRD is created, may refuse it too: only the strict refusal is
+    // guaranteed.
+    let lax = ApplyOptions {
+        dry_run: true,
+        ..ApplyOptions::default()
+    };
+    eprintln!(
+        "lax apply: {:?}",
+        kube.apply(cr(), &lax).await.map(|r| r.len())
+    );
+    let strict = ApplyOptions {
+        strict: true,
+        ..lax
+    };
+    let strict_result = kube.apply(cr(), &strict).await;
+    kube.delete(
+        vec![ObjectRef::new(
+            "apiextensions.k8s.io/v1",
+            "CustomResourceDefinition",
+            None,
+            "strictchecks.kiti.dev",
+        )],
+        &DeleteOptions::default(),
+    )
+    .await
+    .unwrap();
+    let err = strict_result.unwrap_err();
+    assert!(
+        err.to_string().contains("bogus") || format!("{err:?}").contains("bogus"),
+        "{err:?}"
+    );
+}

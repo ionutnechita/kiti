@@ -317,3 +317,36 @@ async fn refuses_unmanaged_containers() {
         "{ensure:?}"
     );
 }
+
+#[tokio::test]
+async fn export_image_writes_a_docker_save_archive() {
+    if !enabled() {
+        return;
+    }
+    let rt = Runtime::connect(RuntimePreference::Auto).await.unwrap();
+    rt.ensure_image(IMAGE, PullPolicy::IfNotPresent, None)
+        .await
+        .unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("image.tar");
+    let size = rt.export_image(IMAGE, &file).await.unwrap();
+    let data = std::fs::read(&file).unwrap();
+    assert_eq!(data.len() as u64, size);
+    assert_eq!(&data[257..262], b"ustar", "a tar archive");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let err = rt
+        .export_image("kiti-test-surely-missing:0", &file)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ContainerError::ImageMissing { .. } | ContainerError::Api { .. }
+        ),
+        "{err}"
+    );
+}

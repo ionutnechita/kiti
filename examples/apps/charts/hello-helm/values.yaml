@@ -1,0 +1,7 @@
+# Set by the catalog entry (pinned by digest).
+image: ""
+replicas: 1
+# Shown in every answer (`Name:`).
+name: hello-helm
+ingress:
+  host: hello-helm.localtest.me

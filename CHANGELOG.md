@@ -113,8 +113,66 @@ All notable changes to this project are documented here. The format follows
   `kiti-kind`, `kiti-service`.
 - Plugins `cluster.build`, `service.build`, `service.deploy`; workflow `data/workflows/kind.yaml`.
 - `cargo xtask nodes up|down`: systemd containers reachable over SSH for multi-node tests.
+- Secrets are redacted from command output, error messages, logs, reports and `-o json`:
+  every secret resolved during the run, plus private keys, `password=`/`token:`-style pairs,
+  `client-key-data`, bearer credentials and passwords in URLs.
+- The log is written to `.kiti/logs/kiti.log` by default once the workspace exists (0600, at
+  least info, rotated at 10 MiB); `--no-log-file` or `KITI_LOG_FILE=off` disables it.
+- `spec.nodeDefaults.ssh`: SSH settings nodes inherit; a node's own values win.
+- Executor: `when` on single commands; `pushImage` with `localImage` pushes an image from the
+  Day-0 host's Docker/Podman (Day-0 steps). `kiti image import --local IMAGE`.
+- Workflow plugins `cluster.kubeconfig`, `image.import`, `pki.list`, `pki.rotate`,
+  `catalog.pin`; `cluster.build` takes `downloadOnly`.
+- Release archives include a pinned, digest-verified `kubectl`.
+- KIND clusters with several control-plane nodes build offline: the load balancer image
+  (`envoyproxy/envoy:v1.36.2`, the one `kind` v0.33.0 uses) is pinned by digest, mirrored by
+  `--download-only` and loaded from the Day-0 registry.
+- Cluster API nodes get a login user: each node's `ssh.user` with the public half of
+  `ssh.key` and passwordless sudo. New warning `capi.login`.
+- `spec.cluster.management`: Cluster API can use your own long-lived management cluster
+  instead of a local KIND cluster; `cluster remove` never deletes it.
+- `kiti cluster join-command`: prints what a worker kiti does not install (another
+  architecture, a hand-prepared board) needs to join a kubeadm cluster (fresh bootstrap token,
+  CA pin) or an RKE2 cluster, with the Day-0 registry configuration.
+- `provider: plugin`: an external plugin executable, pinned by SHA-256, can build and remove
+  the cluster behind `kiti cluster build/join/remove`.
+- Bare-metal nodes without a BMC: `kiti os provision`/`deprovision` drive them through Ironic
+  `manual-management` and tell you when to power the machine on or off.
+- `spec.os.nodeImages` for a per-node OS image.
+- `spec.host.pki.algorithm`; new workspaces use ECDSA P-384 (existing workspaces keep their
+  keys).
+- `spec.registry.trivy`: Harbor with Trivy vulnerability scanning.
+- kiti puts the provisioning address on the interface when it is missing, and removes it
+  again; `ironicApiPort`/`ironicHttpPort` make the Ironic ports configurable.
+- Nodes pull through the Day-0 registry from every registry kiti mirrored images from, not
+  only the five built-in ones.
+- `kiti doctor` checks `node.kvm` (KubeVirt) and `node.iommu` (SR-IOV `vfio-pci`).
+- Values files and local manifests named `*.j2` are rendered with the kit's context (`kit`,
+  `host`, `registry`, `service`, `namespace`; no secret values).
+- The shipped kits serve Prometheus over HTTPS with a `kiti-ca` certificate; Grafana and the
+  self-scrape verify it.
+- Node Feature Discovery is in the shipped common layer; nodes are labelled
+  `kiti.dev/rt-kernel=true` or `=false`.
+- Akri: ONVIF and OPC UA discovery images pinned; new example
+  `examples/services/akri-udev-video.yaml`.
+- The Rook single-node example adds CephFS (`ceph-filesystem` StorageClass).
+- Shipped kits: kind adds Portainer; capi-metal3 adds ingress-nginx and Portainer, with Rook,
+  Akri and GPU ready to enable.
+- Runnable sample app `examples/apps/` (custom catalog with a plain-manifest and a local-chart
+  service) and a tutorial.
 
 ### Changed
+- `--log-file` writes at least `info` and redacts.
+- The plugin namespaces `image`, `pki` and `catalog` are reserved.
+- `-o json` from `exec run`, `workflow run` and `doctor` prints keys in alphabetical order.
+- A missing provisioning address is now a doctor warning (kiti adds it).
+- A `pxe` node without `bmc` is a warning (`os.bmc.manual`) instead of an error.
+- kiti applies the objects it renders (extension objects, `kiti-ca`, service certificates)
+  with strict field validation: unknown fields are refused, not dropped.
+- The GPU NodeFeatureRule also covers processing-accelerator GPUs (`xe`) and labels each GPU
+  model (`gpu.intel.com/device-id.<class>-<device>.present/count`).
+- ingress-nginx restricts key exchange to X25519, P-256 and P-384; SSL passthrough is
+  documented as opt-in.
 - cert-manager runs with `enableCertificateOwnerRef`: Secrets of `tls:` certificates are
   deleted with their Certificate.
 - `service deploy` waits for Rook `CephCluster` and `CephBlockPool` objects to be `Ready`.
@@ -136,6 +194,10 @@ All notable changes to this project are documented here. The format follows
 - cert-manager and metrics-server images are pinned by digest.
 - A step that times out or is cancelled tells its plugin to stop and waits up to 10 s
   for it.
+
+### Removed
+- `extensions.gpu.intel.resourceManager`: the Intel operator dropped its GPU resource
+  manager, and the field was silently ignored.
 
 ### Fixed
 - Services the kit no longer selects are removed dependents first, so operators outlive

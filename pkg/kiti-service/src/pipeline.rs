@@ -20,7 +20,7 @@ use crate::mirror::pull_chart;
 use crate::render::{HookStep, RenderOptions, RenderedService, render_service};
 use crate::values::{with_placeholders, with_secrets};
 use crate::{
-    ResolvedService, ServiceError, fetch_local, images_in, load_catalogs, resolve_for, source, tls,
+    ResolvedService, ServiceError, fetch_local, images_in, load_catalogs, resolve_in, source, tls,
 };
 use kiti_day0::{MirroredImage, mirror_images, oci_client};
 
@@ -42,7 +42,12 @@ fn resolve_selection(
             *f = loaded.base_dir.join(&*f);
         }
     }
-    resolve_for(&selection, catalogs, Some(spec.cluster.provider_name()))
+    resolve_in(
+        &selection,
+        catalogs,
+        Some(spec.cluster.provider_name()),
+        &crate::executor_context(loaded),
+    )
 }
 
 /// Every service name in the kit's catalogs, in the order to remove them:
@@ -214,7 +219,13 @@ pub async fn build(loaded: &LoadedKit) -> Result<Vec<ServiceBuild>, ServiceError
             .await?;
         }
         let rendered = match materialize(loaded, &svc, Some(&oci)).await? {
-            Some(local) => render_service(&svc, &local, values, RenderOptions::default())?,
+            Some(local) => {
+                let ro = RenderOptions {
+                    context: crate::executor_context(loaded),
+                    ..RenderOptions::default()
+                };
+                render_service(&svc, &local, values, ro)?
+            }
             None => RenderedService::default(),
         };
         let mut images = images_in(rendered.all_objects().map(|o| &o.data));
@@ -285,6 +296,7 @@ async fn render_live(
         kube_version: Some(caps.0.clone()),
         api_versions: caps.1.clone(),
         lookup: Some(lookup_fn(client.clone(), tokio::runtime::Handle::current())),
+        context: crate::executor_context(loaded),
     };
     let svc = svc.clone();
     tokio::task::spawn_blocking(move || render_service(&svc, &local, values, ro))

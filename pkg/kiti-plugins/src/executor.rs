@@ -54,6 +54,7 @@ impl TypedPlugin for Run {
             globals: kiti_service::executor_context(kit),
             pusher: kiti_service::image_pusher(kit)
                 .map_err(|e| PluginError::fatal("Day-0 registry").with_source(e))?,
+            exporter: Some(kiti_service::image_exporter(kit)),
             base_dir: spec_dir,
             dry_run: false,
         };
@@ -63,8 +64,9 @@ impl TypedPlugin for Run {
             .map_err(|e| PluginError::fatal("executor").with_source(e))?;
         if !report.success() {
             return Err(PluginError::fatal(format!(
-                "executor spec `{}` failed:\n{report}",
-                spec.metadata.name
+                "executor spec `{}` failed:\n{}",
+                spec.metadata.name,
+                kiti_core::redact::redact(&report.to_string())
             )));
         }
         serde_json::to_value(report).map_err(|e| PluginError::fatal(format!("output: {e}")))

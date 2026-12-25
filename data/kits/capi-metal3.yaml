@@ -13,6 +13,9 @@ spec:
       address: 172.22.0.11
       mac: "52:54:00:aa:00:01"
       roles: [control-plane, etcd]
+      ssh:                       # login user created on the node, with this key's public half
+        user: kiti
+        key: { file: "{{ env('HOME', '/root') }}/.ssh/id_ed25519" }
       bmc:
         address: redfish://172.22.0.101/redfish/v1/Systems/1
         username: admin
@@ -21,6 +24,9 @@ spec:
       address: 172.22.0.12
       mac: "52:54:00:aa:00:02"
       roles: [worker]
+      ssh:                       # login user created on the node, with this key's public half
+        user: kiti
+        key: { file: "{{ env('HOME', '/root') }}/.ssh/id_ed25519" }
       bmc:
         address: redfish://172.22.0.102/redfish/v1/Systems/1
         username: admin
@@ -46,7 +52,26 @@ spec:
         prefixLength: 24
       nodeNetwork:               # each node's `address` on its `mac` interface
         dns: [172.22.0.1]
+  services:
+    selected:
+      - name: ingress-nginx      # a DaemonSet with hostPorts 80/443
+      - name: portainer
+      # These need hardware on the nodes; enable them where it is present.
+      # Rook-Ceph: empty disks (three nodes with the default values, or
+      # examples/services/rook-ceph-single-node.yaml).
+      - name: rook-ceph
+        enabled: false
+      - name: ceph-csi-drivers
+        enabled: false
+      - name: rook-ceph-cluster
+        enabled: false
+      # Akri: leaf devices (cameras, USB); see
+      # examples/services/akri-udev-video.yaml.
+      - name: akri
+        enabled: false
   extensions:
+    # Intel GPU plugin, on nodes Node Feature Discovery finds an Intel GPU on:
+    # gpu: {intel: {sharedDevNum: 2}}
     sriov:
       policies:
         - name: e810

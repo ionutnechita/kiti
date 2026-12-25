@@ -13,6 +13,7 @@ mod host_image;
 mod import;
 mod init;
 mod mirror;
+mod netaddr;
 mod pki;
 mod proxy;
 mod state;
@@ -21,7 +22,9 @@ pub use access::{
     RegistryAccess, Upstream, download_options, existing_registry_access, registry_access,
     upstream_credentials,
 };
-pub use containerd::{CERTS_D, MIRRORED_UPSTREAMS, containerd_hosts};
+pub use containerd::{
+    CERTS_D, MIRRORED_REGISTRIES_FILE, MIRRORED_UPSTREAMS, MirroredUpstream, containerd_hosts,
+};
 pub use error::Day0Error;
 pub use host_image::{HostImageSource, ensure_host_image};
 pub use import::{ImportOptions, ImportedImage, import_archives};
@@ -30,7 +33,10 @@ pub use init::{
     harbor_for, init, registry_container_name, registry_data_dir, remaining_state,
 };
 pub use mirror::{MirroredImage, mirror_images, oci_client};
-pub use pki::{ca_options, read_pair, workspace_ca};
+pub use netaddr::{
+    ADDED_ADDRESS_FILE, AddedAddress, ensure_provisioning_address, remove_added_address,
+};
+pub use pki::{ca_options, key_algorithm, read_pair, workspace_ca};
 pub use proxy::{
     NodeProxyFiles, no_proxy_list, node_proxy_files, proxy_config, proxy_env, resolve_proxy,
 };

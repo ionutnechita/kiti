@@ -31,7 +31,7 @@ pub(crate) struct Generated {
 
 /// Generate a self-signed CA.
 pub(crate) fn new_ca(opts: &CaOptions, now: OffsetDateTime) -> Result<Generated> {
-    let key = generate_key(opts.algorithm)?;
+    let key = generate_key(opts.algorithm.unwrap_or_default())?;
     let mut params = CertificateParams::default();
     params.distinguished_name = subject(&opts.common_name, opts.organization.as_deref());
     params.serial_number = Some(random_serial()?);
@@ -53,9 +53,10 @@ pub(crate) fn new_intermediate(
     issuer: &Issuer<'_, KeyPair>,
     ca_not_after: OffsetDateTime,
     opts: &CaOptions,
+    algorithm: KeyAlgorithm,
     now: OffsetDateTime,
 ) -> Result<Generated> {
-    let key = generate_key(opts.algorithm)?;
+    let key = generate_key(algorithm)?;
     let mut params = CertificateParams::default();
     params.distinguished_name = subject(&opts.common_name, opts.organization.as_deref());
     params.serial_number = Some(random_serial()?);
@@ -79,10 +80,11 @@ pub(crate) fn new_leaf(
     issuer: &Issuer<'_, KeyPair>,
     ca_not_after: OffsetDateTime,
     opts: &LeafOptions,
+    algorithm: KeyAlgorithm,
     sans: &Sans,
     now: OffsetDateTime,
 ) -> Result<Generated> {
-    let key = generate_key(opts.algorithm)?;
+    let key = generate_key(algorithm)?;
     let mut params = CertificateParams::default();
     params.distinguished_name = subject(&opts.common_name, opts.organization.as_deref());
     params.serial_number = Some(random_serial()?);

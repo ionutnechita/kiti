@@ -59,6 +59,25 @@ pub enum Day0Error {
     )]
     HostImageNotLoaded { image: String, digest: String },
 
+    #[error("no interface `{0}` on the Day-0 host")]
+    #[diagnostic(
+        code(kiti::day0::no_interface),
+        help("create it (a bridge or NIC on the provisioning network) or fix `interface`")
+    )]
+    NoInterface(String),
+
+    #[error("cannot {action} `{address}` on `{interface}`: {reason}")]
+    #[diagnostic(
+        code(kiti::day0::address_change),
+        help("add the address yourself (`ip addr add <address>/<prefix> dev <interface>`)")
+    )]
+    AddressChange {
+        action: &'static str,
+        address: String,
+        interface: String,
+        reason: String,
+    },
+
     #[error(transparent)]
     #[diagnostic(transparent)]
     Exec(#[from] kiti_exec::ExecError),

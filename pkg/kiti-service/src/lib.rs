@@ -31,7 +31,7 @@ pub use deploy::{
     DeployOptions, DeployReport, deploy_service, inventory_for, is_installed, remove_service,
 };
 pub use error::ServiceError;
-pub use executor::{executor_context, image_pusher};
+pub use executor::{executor_context, image_exporter, image_pusher};
 pub use fetch::{fetch_local, source};
 pub use images::images_in;
 pub use kiti_day0::{MirroredImage, mirror_images, oci_client};
@@ -41,6 +41,6 @@ pub use pipeline::{
     DeployAllReport, ServiceBuild, ServiceListing, build, deploy, list, remove, selected,
 };
 pub use render::{HookStep, RenderOptions, RenderedService, render_service};
-pub use resolve::{ResolvedService, resolve, resolve_for};
+pub use resolve::{ResolvedService, resolve, resolve_for, resolve_in};
 pub use tls::{ISSUER_BUNDLE, ISSUER_SET, certificate_objects, check_pki, issuer_objects};
 pub use values::{BUILD_PLACEHOLDER, has_secrets, with_placeholders, with_secrets};

@@ -58,6 +58,7 @@ pub async fn mirror_images(
         let dst = mirror.rewrite(&src)?;
         pairs.push((image, src, dst));
     }
+    record_sources(access, pairs.iter().map(|(_, s, _)| s.registry()))?;
     ensure_projects(access, pairs.iter().map(|(_, _, d)| d)).await?;
     let mut out = Vec::with_capacity(pairs.len());
     for (image, src, dst) in pairs {
@@ -76,6 +77,35 @@ pub async fn mirror_images(
         });
     }
     Ok(out)
+}
+
+/// Record the source registries of a mirror run, so nodes pull them
+/// through the Day-0 registry; warn about those nodes set up earlier do
+/// not know yet.
+pub(crate) fn record_sources<'a>(
+    access: &RegistryAccess,
+    sources: impl Iterator<Item = &'a str>,
+) -> Result<(), Day0Error> {
+    let known: BTreeSet<String> = access
+        .mirrored_upstreams()
+        .into_iter()
+        .map(|u| u.host)
+        .collect();
+    let own = access.host.to_ascii_lowercase();
+    let hosts: BTreeSet<String> = sources
+        .map(str::to_ascii_lowercase)
+        .filter(|h| *h != own)
+        .collect();
+    if let Some(file) = &access.mirrors_file {
+        crate::containerd::record_registries(file, &hosts)?;
+    }
+    for h in hosts.difference(&known) {
+        tracing::warn!(
+            registry = %h,
+            "new upstream registry: nodes set up before now pull it from the internet; run `kiti cluster build` again to point them at the Day-0 registry"
+        );
+    }
+    Ok(())
 }
 
 /// For a Harbor registry, create the project (first path segment) of every

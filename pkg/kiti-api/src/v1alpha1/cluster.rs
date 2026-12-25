@@ -24,6 +24,9 @@ pub enum Cluster {
     /// A cluster kiti did not build, reached through a kubeconfig. kiti
     /// deploys services on it and never changes or deletes the cluster.
     Existing(ExistingCluster),
+    /// A cluster built and removed by an external plugin executable,
+    /// pinned by SHA-256 (`doc/plugins.md`).
+    Plugin(PluginCluster),
 }
 
 impl Cluster {
@@ -34,6 +37,7 @@ impl Cluster {
             Self::Kubeadm(_) => "kubeadm",
             Self::Capi(_) => "capi",
             Self::Existing(_) => "existing",
+            Self::Plugin(_) => "plugin",
         }
     }
 
@@ -45,12 +49,14 @@ impl Cluster {
             Self::Kubeadm(c) => c.version.as_deref(),
             Self::Capi(c) => c.version.as_deref(),
             Self::Existing(c) => c.version.as_deref(),
+            Self::Plugin(c) => c.version.as_deref(),
         }
     }
 
-    /// Whether `spec.nodes` are used by this provider.
+    /// Whether `spec.nodes` are used by this provider (a plugin may or
+    /// may not use them: it gets the kit).
     pub fn uses_nodes(&self) -> bool {
-        !matches!(self, Self::Kind(_) | Self::Existing(_))
+        !matches!(self, Self::Kind(_) | Self::Existing(_) | Self::Plugin(_))
     }
 }
 
@@ -73,6 +79,30 @@ pub struct ExistingCluster {
     /// when the server reports another one (a `+suffix` is ignored).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+}
+
+/// A cluster provider outside kiti: an executable speaking the plugin
+/// protocol that provides `<namespace>.build` and `<namespace>.remove`.
+/// `kiti cluster build`, `join` and `remove` call them (with the kit, its
+/// secrets as references); kiti stores the admin kubeconfig `build`
+/// returns, and `cluster kubeconfig`, `status` and services use it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginCluster {
+    /// The executable, relative to the kit file's directory. Never looked
+    /// up in `PATH`.
+    pub path: std::path::PathBuf,
+    /// Its SHA-256 (64 hex digits), checked before every start.
+    pub sha256: String,
+    /// Namespace of its plugins (`acme` for `acme.build`, `acme.remove`).
+    pub namespace: String,
+    /// Expected Kubernetes version, passed on in the kit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Settings for the plugin, passed as its input's `config`. Put
+    /// secrets in references the plugin resolves itself.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, serde_json::Value>,
 }
 
 /// Pod and service networks.
@@ -241,6 +271,28 @@ pub struct CapiCluster {
     /// API server virtual IP (kube-vip), on the nodes' network.
     pub control_plane_endpoint: IpAddr,
     pub infrastructure: CapiInfrastructure,
+    /// Long-lived management cluster for the Cluster API providers and
+    /// the cluster's objects. A local KIND cluster (`<kit>-mgmt`) when
+    /// omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management: Option<Box<CapiManagement>>,
+}
+
+/// An existing management cluster. kiti installs its pinned providers in
+/// it and applies the cluster's objects; `kiti cluster remove` deletes
+/// those objects (and so the workload cluster) but never the management
+/// cluster or its providers. It must reach the Day-0 host (Ironic and its
+/// HTTP server); its nodes pull from wherever they are configured to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CapiManagement {
+    /// The kubeconfig, read on every use (`{file: ~/.kube/mgmt.yaml}`).
+    /// Certificates must be embedded (`*-data`) or referenced by absolute
+    /// path.
+    pub kubeconfig: SecretRef,
+    /// Context to use; the kubeconfig's `current-context` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 /// CAPI infrastructure provider, selected by `provider`.

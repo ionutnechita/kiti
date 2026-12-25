@@ -54,6 +54,7 @@ futures = "0.3"
 hex = "0.4"
 rand = "0.10"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
+regex = "1.12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 russh = "0.67"
 russh-sftp = "4.0"

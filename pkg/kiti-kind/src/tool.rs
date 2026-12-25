@@ -46,6 +46,26 @@ pub const NODE_IMAGES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The load balancer `kind` runs in front of more than one control-plane
+/// node: the image [`KIND_VERSION`] names (`pkg/cluster/internal/loadbalancer`),
+/// pinned. `kind` runs it by tag ([`LOAD_BALANCER_TAG`]), so kiti loads the
+/// pinned digest into the host store and tags it before `kind create`.
+pub const LOAD_BALANCER_IMAGE: &str = "docker.io/envoyproxy/envoy:v1.36.2@sha256:4972515dd9a069b44beb43cebba7851596e72a8c61cd7a7c33d8f48efc5280ba";
+
+/// The reference `kind` runs the load balancer by.
+pub const LOAD_BALANCER_TAG: &str = "docker.io/envoyproxy/envoy:v1.36.2";
+
+/// Every image a cluster of `control_planes` control-plane nodes runs on
+/// the host: the node image, plus the load balancer when there is more
+/// than one control-plane node.
+pub fn host_images(node_image: &str, control_planes: u8) -> Vec<&str> {
+    let mut images = vec![node_image];
+    if control_planes > 1 {
+        images.push(LOAD_BALANCER_IMAGE);
+    }
+    images
+}
+
 /// The node image for a requested Kubernetes version: exact (`v1.36.4`)
 /// or by minor (`1.36`, `v1.36`). `None` selects the default.
 pub fn node_image(version: Option<&str>) -> Result<&'static str, KindError> {
@@ -138,5 +158,16 @@ mod tests {
         assert!(node_image(Some("v1.3")).is_err());
         let e = node_image(Some("1.20")).unwrap_err();
         assert!(matches!(e, KindError::UnsupportedVersion { .. }));
+    }
+
+    #[test]
+    fn load_balancer_only_with_several_control_planes() {
+        let node = NODE_IMAGES[0].1;
+        assert_eq!(host_images(node, 1), [node]);
+        assert_eq!(host_images(node, 3), [node, LOAD_BALANCER_IMAGE]);
+        // The pinned image is the tag `kind` runs, plus its digest.
+        let (tag, digest) = LOAD_BALANCER_IMAGE.split_once('@').unwrap();
+        assert_eq!(tag, LOAD_BALANCER_TAG);
+        assert!(digest.starts_with("sha256:") && digest.len() == 71);
     }
 }

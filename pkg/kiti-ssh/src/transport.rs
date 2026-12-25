@@ -545,7 +545,7 @@ impl Transport for SshTransport {
                     let _ = w.close().await;
                     Err(ExecError::Timeout {
                         target: self.cfg.name.clone(),
-                        argv: cmd.argv.join(" "),
+                        argv: cmd.display_argv(),
                         after: t,
                     })
                 }

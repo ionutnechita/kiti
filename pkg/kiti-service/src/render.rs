@@ -55,6 +55,8 @@ pub struct RenderOptions {
     /// Helm's `lookup`, backed by the cluster; without it `lookup`
     /// returns an empty map (as `helm template` does).
     pub lookup: Option<kiti_helm::LookupFn>,
+    /// Template context of local `.j2` manifests ([`crate::resolve_in`]).
+    pub context: serde_json::Map<String, serde_json::Value>,
 }
 
 impl std::fmt::Debug for RenderOptions {
@@ -64,6 +66,7 @@ impl std::fmt::Debug for RenderOptions {
             .field("kube_version", &self.kube_version)
             .field("api_versions", &self.api_versions.len())
             .field("lookup", &self.lookup.is_some())
+            .field("context", &self.context.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -77,11 +80,24 @@ pub fn render_service(
     ro: RenderOptions,
 ) -> Result<RenderedService, ServiceError> {
     let upgrade = ro.upgrade;
-    if svc.entry.manifests.is_some() {
-        let text = std::fs::read_to_string(local).map_err(|source| ServiceError::Io {
-            path: local.to_owned(),
-            source,
-        })?;
+    if let Some(m) = &svc.entry.manifests {
+        // Only a local `path` may be a template; downloads are used as
+        // pinned.
+        let text = if m
+            .path
+            .as_ref()
+            .is_some_and(|p| p.extension().is_some_and(|e| e == "j2"))
+        {
+            let mut ctx = ro.context.clone();
+            ctx.insert("service".into(), svc.name().into());
+            ctx.insert("namespace".into(), svc.namespace.as_str().into());
+            crate::resolve::template_file(local, &ctx)?
+        } else {
+            std::fs::read_to_string(local).map_err(|source| ServiceError::Io {
+                path: local.to_owned(),
+                source,
+            })?
+        };
         let mut objects = parse_manifests(&text, &local.display().to_string())?;
         crate::patch::apply_patches(svc.name(), &svc.entry.patches, &mut objects)?;
         return Ok(RenderedService {

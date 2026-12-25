@@ -40,6 +40,31 @@ is flagged), and a placeholder must be the only key of its map. Placeholders
 are resolved only by `kiti service deploy`. `service build` renders the string
 `kiti-secret-placeholder` instead, so nothing it caches holds a secret.
 
+A values file whose name ends in `.j2` (`ingress.yaml.j2`) is a kiti template,
+rendered before it is merged. So is a catalog's local `manifests.path` ending
+in `.j2`. The template sees:
+
+- `kit`, the merged kit (secrets stay references: `{env: …}`);
+- `host.address`;
+- `registry.host`, `registry.port` and `registry.caFile`;
+- `workspace`;
+- `service` and `namespace`.
+
+An unknown name is an error. Files without `.j2` are plain YAML, so Helm values
+holding Go templates (`{{ $labels.instance }}`) stay as they are; inside a `.j2`
+file, write such text as `{{ '{{' }} … }}`. Inline `values` cannot use this
+context (the kit file is itself rendered when it is loaded): put such values in
+a `.j2` file.
+
+```yaml
+# values.yaml.j2
+controller:
+  config:
+    proxy-real-ip-cidr: "{{ host.address }}/32"
+extraEnv:
+  - {name: REGISTRY, value: "{{ registry.host }}:{{ registry.port }}"}
+```
+
 A selection can ask for certificates in its namespace (see
 [Service certificates](#service-certificates)):
 
@@ -77,7 +102,11 @@ extension needs.
 | kubevirt-operator, kubevirt | 1.10.0 | virtual machines |
 | akri | 0.14.0 | leaf device discovery |
 
-ingress-nginx is the default IngressClass and accepts only TLS 1.3. On KIND
+ingress-nginx is the default IngressClass and accepts only TLS 1.3, with key
+exchange on X25519, P-256 and P-384 only (`ssl-ecdh-curve`). SSL passthrough
+(TLS ended by the backend, Ingresses annotated
+`nginx.ingress.kubernetes.io/ssl-passthrough: "true"`) is off; turn it on with
+`values: {controller: {extraArgs: {enable-ssl-passthrough: ""}}}`. On KIND
 it binds hostPorts on the node labelled `ingress-ready=true` (the first
 control plane, which kiti labels); map ports with `spec.cluster.portMappings`.
 On RKE2, kubeadm and Cluster API it runs as a DaemonSet with hostPorts 80/443,
@@ -95,14 +124,16 @@ By default Rook uses every empty disk of every node and wants three nodes.
 `service deploy` waits until the `CephCluster` and its pools are `Ready`. On
 a single node, use
 [`examples/services/rook-ceph-single-node.yaml`](https://github.com/ionutnechita/kiti/blob/main/examples/services/rook-ceph-single-node.yaml)
-(one mon, one mgr, pools of size 1, no dashboard, small requests):
+(one mon, one mgr, pools of size 1, no dashboard, small requests). It also
+creates a CephFS filesystem (one MDS, no standby) with the StorageClass
+`ceph-filesystem` (ReadWriteMany); `ceph-block` stays the default. The CSI
+controllers run one replica each, so nothing else changes on one node:
 
 ```yaml
 services:
   selected:
     - name: rook-ceph
     - name: ceph-csi-drivers
-      values: {drivers: {cephfs: {enabled: false}}}   # no CephFS
     - name: rook-ceph-cluster
       valuesFiles: [rook-ceph-single-node.yaml]
 ```
@@ -122,6 +153,50 @@ nodes, delete `/var/lib/rook` and wipe those disks (for example `wipefs -a`
 and zeroing the first 100 MiB). Rook's `cleanupPolicy` does not help: its
 cleanup Jobs start when the `CephCluster` is deleted, and they need the
 cluster service's ServiceAccount, which is removed with it.
+
+### Prometheus over HTTPS
+
+The shipped kits (`layers/common.yaml`) serve Prometheus over HTTPS. A
+`kiti-ca` certificate `prometheus-tls` names
+`kube-prometheus-stack-prometheus[.monitoring[.svc]]`. Prometheus' own scrape
+and Grafana's datasource check it against the issuing CA (`ca.crt`; only the CA
+is mounted into Grafana). A kit that selects `kube-prometheus-stack` itself gets
+plain HTTP unless it copies the `tls:` and `values:` from that layer. To turn
+HTTPS off in a kit based on the layer, set `tls: []` and remove the values.
+
+### Akri
+
+Akri discovers leaf devices (USB cameras, ONVIF cameras, OPC UA servers) and
+offers each one as a cluster resource. As shipped, every discovery handler is
+off. Turn one on with a Configuration, for example video devices through udev
+with
+[`examples/services/akri-udev-video.yaml`](https://github.com/ionutnechita/kiti/blob/main/examples/services/akri-udev-video.yaml):
+
+```yaml
+services:
+  selected:
+    - name: akri
+      valuesFiles: [akri-udev-video.yaml]
+```
+
+Each match becomes an Akri `Instance` (`kubectl get akrii -n akri`) and a node
+resource `akri.sh/akri-udev-video-<id>`. Add a broker image under
+`udev.configuration.brokerPod.image` (repository plus
+`tag: "<version>@sha256:…"`) for the controller to start a pod per device. The
+ONVIF (`onvif.discovery`, `onvif.configuration`) and OPC UA handlers are pinned
+too. Akri's own sample brokers stopped at 0.13.8 (udev) and 0.12.9 (ONVIF).
+
+### KubeVirt
+
+KubeVirt runs VMs with hardware virtualization: Intel VT-x or AMD-V enabled in
+the BIOS, with `/dev/kvm` present on every node that runs `virt-handler`
+(`kvm_intel` or `kvm_amd` loaded). When the nodes are themselves VMs, turn on
+nested virtualization on their hypervisor (`kvm_intel nested=1` or
+`kvm_amd nested=1`, and the CPU passed through to the guest). Without
+`/dev/kvm`, KubeVirt only runs with software emulation
+(`spec.configuration.developerConfiguration.useEmulation: true` on the
+`KubeVirt` resource), which is too slow for real use. `kiti doctor` checks for
+`/dev/kvm` (`node.kvm`).
 
 ## Catalogs
 
@@ -290,6 +365,9 @@ An extension's objects are applied as the apply set `ext-<name>` right after
 the services it needs are ready (retried for a few minutes while operator
 webhooks start). When the extension is removed from the kit, its objects are
 pruned before those services are uninstalled. `--dry-run` skips them.
+kiti applies the objects it renders (extension objects, `kiti-ca`,
+certificates) with strict field validation: a field the operator's CRD does not
+know is an error, never dropped silently.
 
 **SR-IOV.** The SR-IOV Network Operator creates the VFs and runs the SR-IOV
 device plugin and CNI; nothing is scripted on the nodes. Its config daemon
@@ -298,12 +376,29 @@ and the policies run on nodes that Node Feature Discovery labels
 through Multus (thick plugin), deployed the same way on every provider. The
 networks' target namespaces must exist.
 
+SR-IOV needs, on each node:
+
+- SR-IOV and VT-d (Intel) or AMD-Vi/IOMMU enabled in the BIOS, and SR-IOV
+  enabled on the NIC (firmware setting);
+- the IOMMU on in the kernel: `intel_iommu=on iommu=pt` (or
+  `amd_iommu=on iommu=pt`), set with `spec.os.kernelArgs` when kiti provisions
+  the OS;
+- for `deviceType: vfio-pci` (DPDK, VMs), the `vfio-pci` module loaded
+  (`modprobe vfio-pci`, made persistent in `/etc/modules-load.d/`).
+
+Check with `ls /sys/kernel/iommu_groups` (not empty) and
+`cat /sys/class/net/<pf>/device/sriov_totalvfs` (> 0). `kiti doctor` checks the
+IOMMU when a `vfio-pci` policy exists (`node.iommu`).
+
 **Intel GPU.** The Intel device plugins operator (webhooks certified by
 cert-manager) runs the GPU plugin on nodes that kiti's `NodeFeatureRule`
 labels `intel.feature.node.kubernetes.io/gpu=true` (Intel display-class GPU
-with `i915` or `xe`), or on `nodeSelector`. With the GPU extension on, NFD
-also accepts labels in `gpu.intel.com`; `gpu.intel.resourceManager: true`
-turns on the plugin's resource manager (for the GPU scheduler extension).
+with `i915` or `xe`, display or processing-accelerator class), or on
+`nodeSelector`. The same rule labels each GPU model, for example
+`gpu.intel.com/device-id.0300-9a49.present=true` and `.count=1`, and NFD
+accepts labels in `gpu.intel.com`: select a GPU model with a `nodeSelector` on
+those labels. The operator dropped its GPU resource manager, so there is no
+option for it.
 
 **SR-IOV networks** also take `ipam`:
 
@@ -317,8 +412,10 @@ They also take `vlan` (0–4094), `vlanQos` (0–7, needs `vlan`), `spoofChk`,
 `ips`).
 
 **Real-time kernels.** `nodeFeatureDiscovery.rtKernel` (default true) labels
-nodes running a PREEMPT_RT kernel `kiti.dev/rt-kernel=true`, through a
-`NodeFeatureRule` applied after NFD.
+nodes running a PREEMPT_RT kernel `kiti.dev/rt-kernel=true`, and all other
+nodes `=false`, through a `NodeFeatureRule` applied after NFD. The shipped kits
+select `node-feature-discovery` in `layers/common.yaml`, so every node is
+labelled.
 
 **CPU manager.** `cpuManager` reaches every kubelet:
 `cpuManagerPolicy`/`reservedSystemCPUs` in the `KubeletConfiguration` on

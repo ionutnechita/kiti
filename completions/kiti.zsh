@@ -17,11 +17,12 @@ _kiti() {
     _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
@@ -41,11 +42,12 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -58,13 +60,14 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--purge[Also delete the workspace state (PKI, registry data, secrets). Refused while a cluster, a management cluster or provisioned nodes are recorded]' \
 '--force[Purge even then (their kubeconfigs, tokens and keys are lost)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -75,11 +78,12 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -98,14 +102,16 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-k+[Path to the kit file]:FILE:_files' \
 '--kit=[Path to the kit file]:FILE:_files' \
+'*--local=[Image of the local Docker or Podman store to import, e.g. \`sensor\:1.4.0\` (repeatable)]:IMAGE:_default' \
 '--name=[Image name (\`nginx\:1.27\`) for an archive holding one image whose archive does not name it fully]:IMAGE:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
@@ -145,11 +151,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -171,13 +178,14 @@ _arguments "${_arguments_options[@]}" : \
 '*--var=[Template variable, \`name=value\` (repeatable). Available as \`vars.name\`]:NAME=VALUE:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--dry-run[Render and show the commands without running anything or connecting]' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -217,11 +225,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -243,11 +252,12 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to act on (repeatable), as named in \`spec.nodes\`; default\: all]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -261,11 +271,12 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to act on (repeatable), as named in \`spec.nodes\`; default\: all]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -308,11 +319,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -333,13 +345,14 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '--download-only[Only download and cache the provider'\''s artifacts and mirror its images (the KIND node image too); touch no node. A later build then works with the Day-0 host offline]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -353,12 +366,13 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to join (repeatable), as named in \`spec.nodes\`]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -372,12 +386,13 @@ _arguments "${_arguments_options[@]}" : \
 '*--node=[Node to remove (repeatable); it must still be listed in \`spec.nodes\`]:NAME:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -391,12 +406,33 @@ _arguments "${_arguments_options[@]}" : \
 '(--merge)--export=[Write the kubeconfig to PATH (replaced, mode 0600)]:PATH:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--merge[Merge it into the first file of \`\$KUBECONFIG\`, else \`~/.kube/config\`, and make it the current context; other contexts are kept]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+;;
+(join-command)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'--node=[Name the node registers with; its host name when omitted]:NAME:_default' \
+'--ttl-hours=[Hours the kubeadm bootstrap token stays valid]:HOURS:_default' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
@@ -431,6 +467,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(join-command)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -447,11 +487,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -472,11 +513,12 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -489,11 +531,12 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -506,12 +549,13 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--dry-run[Validate against the cluster (server-side dry run); change nothing]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -524,11 +568,12 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -580,11 +625,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -603,11 +649,12 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
@@ -649,11 +696,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -675,13 +723,14 @@ _arguments "${_arguments_options[@]}" : \
 '*--var=[Workflow input, \`name=value\` (repeatable). Available as \`vars.name\`]:NAME=VALUE:_default' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--dry-run[Show the plan (order, parallel groups, reusable steps) and stop]' \
 '--fresh[Ignore results of earlier runs and run every step]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -693,11 +742,12 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -741,11 +791,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -766,11 +817,12 @@ _arguments "${_arguments_options[@]}" : \
 '--workflow=[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -783,11 +835,12 @@ _arguments "${_arguments_options[@]}" : \
 '--workflow=[Also load the external plugins declared in this workflow]:WORKFLOW:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -831,11 +884,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -854,12 +908,13 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--strict[Treat warnings as errors]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -871,12 +926,13 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '--strict[Treat warnings as errors]' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -888,11 +944,12 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -941,11 +998,12 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Kit to check as well; without it only the host is checked]:KIT:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
@@ -958,11 +1016,12 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -973,11 +1032,12 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -998,11 +1058,12 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -1015,7 +1076,7 @@ _arguments "${_arguments_options[@]}" : \
 '--kit=[Path to the kit file]:FILE:_files' \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '(--finish)--ca[Replace the CA\: with the kit'\''s \`spec.host.pki.ca\` when set, else a newly generated one]' \
 '--finish[End the rotation\: drop the previous generation and stop trusting the previous CA. Refused while a certificate still needs it]' \
 '--force[With \`--finish\`\: even when certificates still need the previous CA]' \
@@ -1023,6 +1084,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
@@ -1065,11 +1127,12 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -1080,11 +1143,12 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
 '--output=[Output format for command results]:OUTPUT:(text json)' \
-'--log-file=[Also append the log to this file (mode 0600, no colours, with timestamps), at the same level as stderr]:PATH:_files' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
 '*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
 '(-v --verbose)-q[Only log errors]' \
 '(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -1201,6 +1265,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (kubeconfig)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(join-command)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1450,6 +1518,7 @@ _kiti__subcmd__cluster_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
+'join-command:Print what a worker kiti does not install needs to join the cluster' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti cluster commands' commands "$@"
@@ -1466,6 +1535,7 @@ _kiti__subcmd__cluster__subcmd__help_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
+'join-command:Print what a worker kiti does not install needs to join the cluster' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti cluster help commands' commands "$@"
@@ -1485,6 +1555,11 @@ _kiti__subcmd__cluster__subcmd__help__subcmd__join_commands() {
     local commands; commands=()
     _describe -t commands 'kiti cluster help join commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__join-command_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help__subcmd__join-command_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster help join-command commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig_commands] )) ||
 _kiti__subcmd__cluster__subcmd__help__subcmd__kubeconfig_commands() {
     local commands; commands=()
@@ -1499,6 +1574,11 @@ _kiti__subcmd__cluster__subcmd__help__subcmd__remove_commands() {
 _kiti__subcmd__cluster__subcmd__join_commands() {
     local commands; commands=()
     _describe -t commands 'kiti cluster join commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__join-command_commands] )) ||
+_kiti__subcmd__cluster__subcmd__join-command_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster join-command commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__cluster__subcmd__kubeconfig_commands] )) ||
 _kiti__subcmd__cluster__subcmd__kubeconfig_commands() {
@@ -1598,6 +1678,7 @@ _kiti__subcmd__help__subcmd__cluster_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
+'join-command:Print what a worker kiti does not install needs to join the cluster' \
     )
     _describe -t commands 'kiti help cluster commands' commands "$@"
 }
@@ -1610,6 +1691,11 @@ _kiti__subcmd__help__subcmd__cluster__subcmd__build_commands() {
 _kiti__subcmd__help__subcmd__cluster__subcmd__join_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help cluster join commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__join-command_commands] )) ||
+_kiti__subcmd__help__subcmd__cluster__subcmd__join-command_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help cluster join-command commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig_commands] )) ||
 _kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig_commands() {
@@ -1656,7 +1742,7 @@ _kiti__subcmd__help__subcmd__help_commands() {
 (( $+functions[_kiti__subcmd__help__subcmd__image_commands] )) ||
 _kiti__subcmd__help__subcmd__image_commands() {
     local commands; commands=(
-'import:Import \`docker save\` tarballs and OCI layouts (directories or tarballs) into the Day-0 registry, where nodes pull them from' \
+'import:Import \`docker save\` tarballs, OCI layouts (directories or tarballs) and images of the local Docker or Podman into the Day-0 registry, where nodes pull them from' \
     )
     _describe -t commands 'kiti help image commands' commands "$@"
 }
@@ -1809,7 +1895,7 @@ _kiti__subcmd__help__subcmd__workflow__subcmd__validate_commands() {
 (( $+functions[_kiti__subcmd__image_commands] )) ||
 _kiti__subcmd__image_commands() {
     local commands; commands=(
-'import:Import \`docker save\` tarballs and OCI layouts (directories or tarballs) into the Day-0 registry, where nodes pull them from' \
+'import:Import \`docker save\` tarballs, OCI layouts (directories or tarballs) and images of the local Docker or Podman into the Day-0 registry, where nodes pull them from' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti image commands' commands "$@"
@@ -1817,7 +1903,7 @@ _kiti__subcmd__image_commands() {
 (( $+functions[_kiti__subcmd__image__subcmd__help_commands] )) ||
 _kiti__subcmd__image__subcmd__help_commands() {
     local commands; commands=(
-'import:Import \`docker save\` tarballs and OCI layouts (directories or tarballs) into the Day-0 registry, where nodes pull them from' \
+'import:Import \`docker save\` tarballs, OCI layouts (directories or tarballs) and images of the local Docker or Podman into the Day-0 registry, where nodes pull them from' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti image help commands' commands "$@"

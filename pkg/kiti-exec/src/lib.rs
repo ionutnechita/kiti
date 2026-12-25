@@ -69,6 +69,11 @@ impl Cmd {
         self
     }
 
+    /// The argv joined by spaces for messages, secrets redacted.
+    pub fn display_argv(&self) -> String {
+        kiti_core::redact::redact_owned(self.argv.join(" "))
+    }
+
     /// The argv actually executed, with the sudo prefix applied.
     pub fn effective_argv(&self) -> Vec<String> {
         if self.sudo {
@@ -87,7 +92,7 @@ impl Cmd {
 impl fmt::Debug for Cmd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cmd")
-            .field("argv", &self.argv)
+            .field("argv", &self.display_argv())
             .field("env", &self.env.iter().map(|(k, _)| k).collect::<Vec<_>>())
             .field("stdin", &self.stdin.as_ref().map(Vec::len))
             .field("timeout", &self.timeout)
@@ -121,7 +126,7 @@ impl Output {
         } else {
             Err(ExecError::Failed {
                 target: target.to_owned(),
-                argv: cmd.argv.join(" "),
+                argv: cmd.display_argv(),
                 code: self.code,
                 stderr: tail(&self.stderr, 2048),
             })
@@ -129,11 +134,16 @@ impl Output {
     }
 }
 
+/// The last `max` bytes of `bytes`, secrets redacted (before cutting, so
+/// a key block cut in half is still recognised).
 fn tail(bytes: &[u8], max: usize) -> String {
-    let start = bytes.len().saturating_sub(max);
-    String::from_utf8_lossy(&bytes[start..])
-        .trim_end()
-        .to_owned()
+    let text = kiti_core::redact::redact_owned(String::from_utf8_lossy(bytes).into_owned());
+    let text = text.trim_end();
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
 }
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]

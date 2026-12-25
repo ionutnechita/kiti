@@ -22,10 +22,17 @@ pub(crate) struct Cli {
     #[arg(short, long, value_enum, default_value_t = Output::Text, global = true)]
     pub output: Output,
 
-    /// Also append the log to this file (mode 0600, no colours, with
-    /// timestamps), at the same level as stderr.
+    /// Append the log to this file (mode 0600, no colours, with
+    /// timestamps, secrets redacted) at the stderr level but at least
+    /// info. Default: `.kiti/logs/kiti.log` of the kit's workspace when it
+    /// exists; `off` disables it.
     #[arg(long, value_name = "PATH", env = "KITI_LOG_FILE", global = true)]
     pub log_file: Option<PathBuf>,
+
+    /// Write no log file, not even the workspace's (wins over
+    /// `--log-file`).
+    #[arg(long, global = true)]
+    pub no_log_file: bool,
 
     #[command(subcommand)]
     pub command: Command,
@@ -118,6 +125,55 @@ pub(crate) enum Command {
     },
 }
 
+/// Where a command's workspace is, for the default log file.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceHint<'a> {
+    /// The directory of this kit file.
+    Kit(&'a std::path::Path),
+    /// The current directory (`workflow run` without `--kit`).
+    CurrentDir,
+}
+
+impl Command {
+    /// The workspace a command acts in; `None` for commands that only
+    /// read files or print.
+    pub(crate) fn workspace_hint(&self) -> Option<WorkspaceHint<'_>> {
+        use WorkspaceHint::Kit;
+        Some(match self {
+            Self::Init(k) | Self::Status(k) | Self::Deinit { kit: k, .. } => Kit(&k.file),
+            Self::Exec(ExecCommand::Run(r)) => Kit(&r.kit.file),
+            Self::Os(OsCommand::Provision(a) | OsCommand::Deprovision(a)) => Kit(&a.kit.file),
+            Self::Cluster(
+                ClusterCommand::Build { args, .. }
+                | ClusterCommand::Join { args, .. }
+                | ClusterCommand::Remove { args, .. },
+            ) => Kit(&args.kit.file),
+            Self::Cluster(ClusterCommand::Kubeconfig(a)) => Kit(&a.kit.file),
+            Self::Cluster(ClusterCommand::JoinCommand(a)) => Kit(&a.kit.file),
+            Self::Image(ImageCommand::Import { kit, .. })
+            | Self::Service(
+                ServiceCommand::List(kit)
+                | ServiceCommand::Build(kit)
+                | ServiceCommand::Deploy { kit, .. }
+                | ServiceCommand::Remove { kit, .. },
+            )
+            | Self::Pki(PkiCommand::List(kit) | PkiCommand::Rotate { kit, .. }) => Kit(&kit.file),
+            Self::Workflow(WorkflowCommand::Run(r)) => match &r.kit {
+                Some(f) => Kit(f),
+                None => WorkspaceHint::CurrentDir,
+            },
+            Self::Doctor { kit: Some(f) } => Kit(f),
+            Self::Doctor { kit: None }
+            | Self::Workflow(WorkflowCommand::Validate { .. })
+            | Self::Catalog(_)
+            | Self::Plugin(_)
+            | Self::Kit(_)
+            | Self::Version
+            | Self::Completion { .. } => return None,
+        })
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum PkiCommand {
     /// List the CA and every certificate bundle with its expiry and the CA
@@ -163,8 +219,9 @@ pub(crate) enum KitCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ImageCommand {
-    /// Import `docker save` tarballs and OCI layouts (directories or
-    /// tarballs) into the Day-0 registry, where nodes pull them from.
+    /// Import `docker save` tarballs, OCI layouts (directories or
+    /// tarballs) and images of the local Docker or Podman into the Day-0
+    /// registry, where nodes pull them from.
     ///
     /// Each image lands at `<registry>/<source-host>/<repository>`, like a
     /// mirrored image; blobs and manifests are verified against their
@@ -173,8 +230,12 @@ pub(crate) enum ImageCommand {
         #[command(flatten)]
         kit: KitArg,
         /// Archives to import.
-        #[arg(required = true, value_name = "FILE")]
+        #[arg(required_unless_present = "local", value_name = "FILE")]
         files: Vec<PathBuf>,
+        /// Image of the local Docker or Podman store to import, e.g.
+        /// `sensor:1.4.0` (repeatable).
+        #[arg(long = "local", value_name = "IMAGE")]
+        local: Vec<String>,
         /// Image name (`nginx:1.27`) for an archive holding one image whose
         /// archive does not name it fully.
         #[arg(long, value_name = "IMAGE")]
@@ -252,6 +313,30 @@ pub(crate) enum ClusterCommand {
     ///
     /// The exported cluster, user and context are named `kiti-<kit>`.
     Kubeconfig(KubeconfigArgs),
+
+    /// Print what a worker kiti does not install needs to join the cluster.
+    ///
+    /// For machines kiti cannot install itself (another architecture, a
+    /// board prepared by hand): a `sh` script (`-o json`: files and
+    /// commands) writing the node's configuration and joining it, kubeadm
+    /// with a fresh bootstrap token, RKE2 with the cluster's join token.
+    /// It holds secrets: printed to stdout only, never logged.
+    JoinCommand(JoinCommandArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct JoinCommandArgs {
+    #[command(flatten)]
+    pub kit: KitArg,
+
+    /// Name the node registers with; its host name when omitted.
+    #[arg(long = "node", value_name = "NAME")]
+    pub node: Option<String>,
+
+    /// Hours the kubeadm bootstrap token stays valid.
+    #[arg(long, value_name = "HOURS", default_value_t = 24,
+          value_parser = clap::value_parser!(u32).range(1..=720))]
+    pub ttl_hours: u32,
 }
 
 #[derive(Debug, Args)]
@@ -424,5 +509,29 @@ mod tests {
     #[test]
     fn cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn workspace_hints() {
+        use std::path::Path;
+
+        use clap::Parser as _;
+
+        use super::WorkspaceHint;
+        let hint = |args: &[&str]| {
+            let cli = Cli::try_parse_from(args).unwrap();
+            format!("{:?}", cli.command.workspace_hint())
+        };
+        assert_eq!(
+            hint(&["kiti", "cluster", "build", "-k", "w/kit.yaml"]),
+            format!("{:?}", Some(WorkspaceHint::Kit(Path::new("w/kit.yaml"))))
+        );
+        assert_eq!(
+            hint(&["kiti", "workflow", "run", "wf.yaml"]),
+            format!("{:?}", Some(WorkspaceHint::CurrentDir))
+        );
+        assert_eq!(hint(&["kiti", "kit", "validate"]), "None");
+        let cli = Cli::try_parse_from(["kiti", "--no-log-file", "status"]).unwrap();
+        assert!(cli.no_log_file);
     }
 }

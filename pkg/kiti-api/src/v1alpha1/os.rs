@@ -21,6 +21,10 @@ pub enum Os {
 pub struct Pxe {
     /// OS image written to the nodes.
     pub image: OsImage,
+    /// Per-node image overrides, by node name: these nodes get their own
+    /// image instead of `image`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_images: BTreeMap<String, OsImage>,
     pub network: ProvisioningNetwork,
     /// Firmware boot mode of the machines.
     #[serde(default)]
@@ -45,6 +49,14 @@ pub struct Pxe {
     pub user_data: BTreeMap<String, serde_json::Value>,
 }
 
+impl Pxe {
+    /// The image written to node `name`: its entry in `nodeImages`, else
+    /// `image`.
+    pub fn image_for(&self, name: &str) -> &OsImage {
+        self.node_images.get(name).unwrap_or(&self.image)
+    }
+}
+
 /// Network the Day-0 host serves DHCP and network boot on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -62,9 +74,32 @@ pub struct ProvisioningNetwork {
     /// Provisioned nodes get their `address` with it on the provisioning NIC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix_length: Option<u8>,
+    /// Port of the Ironic API (HTTPS) and the OS images it serves
+    /// (default 6385).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ironic_api_port: Option<u16>,
+    /// Port of the plain-HTTP server network boot fetches from (default
+    /// 6180).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ironic_http_port: Option<u16>,
 }
 
+/// Default of [`ProvisioningNetwork::ironic_api_port`].
+pub const DEFAULT_IRONIC_API_PORT: u16 = 6385;
+/// Default of [`ProvisioningNetwork::ironic_http_port`].
+pub const DEFAULT_IRONIC_HTTP_PORT: u16 = 6180;
+
 impl ProvisioningNetwork {
+    /// [`Self::ironic_api_port`] or its default.
+    pub fn api_port(&self) -> u16 {
+        self.ironic_api_port.unwrap_or(DEFAULT_IRONIC_API_PORT)
+    }
+
+    /// [`Self::ironic_http_port`] or its default.
+    pub fn http_port(&self) -> u16 {
+        self.ironic_http_port.unwrap_or(DEFAULT_IRONIC_HTTP_PORT)
+    }
+
     /// [`Self::prefix_length`] or the family default.
     pub fn prefix(&self) -> u8 {
         self.prefix_length
@@ -100,6 +135,8 @@ mod tests {
             range_end: addr.parse().unwrap(),
             gateway: None,
             prefix_length: prefix,
+            ironic_api_port: None,
+            ironic_http_port: None,
         }
     }
 

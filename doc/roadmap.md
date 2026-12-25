@@ -11,6 +11,7 @@
 | **6 — Bare metal** ✅ (QEMU lab with Redfish BMCs) | Cluster API + Metal3 (RKE2 bootstrap), PXE OS provider, SR-IOV/GPU extensions | bare-metal install from empty machines |
 | **7 — Extensibility** ✅ | external plugin protocol, `doctor`, `status`, docs site | third-party plugin example |
 | **8 — Completion** ✅ | gaps found by a feature audit: service TLS and a cluster CA issuer, storage and monitoring, existing clusters, kubeconfig export, proxy and upstream credentials, offline image intake, bring-your-own CA, SSH jump hosts, NTP, PXE OS customisation, release pipeline | every shipped kit validates strictly and deploys; end-to-end in CI |
+| **9 — Coverage** ✅ | offline intake for every image (KIND HA, Ironic), PKI rotation and intermediates, BMC drivers and nodes without a BMC, management clusters and cluster plugins, hand-joined nodes, output redaction and a default log, Prometheus over HTTPS, sample app, error-code reference | a second feature audit finds no gap |
 
 ## Decisions
 

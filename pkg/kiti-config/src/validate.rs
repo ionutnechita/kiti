@@ -120,6 +120,27 @@ impl Validator {
         self.host(kit);
         self.node_access(kit);
         self.outbound(kit);
+        self.ironic_network(kit);
+        self.day0_options(kit);
+    }
+
+    /// `spec.host.pki.algorithm` and `spec.registry.trivy`.
+    fn day0_options(&mut self, kit: &Kit) {
+        if kit.spec.registry.trivy && kit.spec.registry.backend != RegistryBackend::Harbor {
+            self.warn(
+                "registry.trivy",
+                "spec.registry.trivy",
+                "ignored: only the `harbor` backend scans images",
+            );
+        }
+        let pki = &kit.spec.host.pki;
+        if pki.algorithm.is_some() && pki.ca.is_some() {
+            self.warn(
+                "pki.algorithm",
+                "spec.host.pki.algorithm",
+                "ignored for the kit's own CA: certificates follow its key (or P-384 for RSA)",
+            );
+        }
     }
 
     fn registry(&mut self, kit: &Kit) {
@@ -229,7 +250,7 @@ impl Validator {
                 "expected `vMAJOR.MINOR.PATCH[+suffix]`",
             );
         }
-        if !c.uses_nodes() && !nodes.is_empty() {
+        if !c.uses_nodes() && !matches!(c, Cluster::Plugin(_)) && !nodes.is_empty() {
             self.warn(
                 "nodes.ignored",
                 "spec.nodes",
@@ -370,6 +391,27 @@ impl Validator {
             }
             Cluster::Capi(capi) => self.capi(kit, capi),
             Cluster::Existing(e) => self.secret("spec.cluster.kubeconfig", Some(&e.kubeconfig)),
+            Cluster::Plugin(p) => {
+                if p.sha256.len() != 64 || !p.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    self.error(
+                        "plugin.sha256",
+                        "spec.cluster.sha256",
+                        "expected 64 hex digits (`sha256sum FILE`)",
+                    );
+                }
+                let ns = p.namespace.as_bytes();
+                if ns.is_empty()
+                    || !ns.iter().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_'
+                    })
+                {
+                    self.error(
+                        "plugin.namespace",
+                        "spec.cluster.namespace",
+                        "lowercase letters, digits, `-` and `_`",
+                    );
+                }
+            }
         }
     }
 
@@ -409,6 +451,9 @@ impl Validator {
                 "spec.os",
                 "Metal3 provisions the OS itself; remove `spec.os`",
             );
+        }
+        if let Some(m) = &capi.management {
+            self.secret("spec.cluster.management.kubeconfig", Some(&m.kubeconfig));
         }
         let vip = capi.control_plane_endpoint;
         if nodes.iter().any(|n| n.address == vip) {
@@ -503,6 +548,15 @@ impl Validator {
                     "RKE2 servers need both `control-plane` and `etcd`",
                 );
             }
+            // The login user is created from `ssh.user` and the public
+            // half of `ssh.key`; without both the node has no login.
+            if n.ssh.as_ref().is_none_or(|s| s.key.is_none()) {
+                self.warn(
+                    "capi.login",
+                    format!("{path}.ssh"),
+                    "no `ssh.user` with `ssh.key`: the node gets no login user, so `kiti exec` and debugging cannot reach it",
+                );
+            }
         }
     }
 
@@ -544,10 +598,10 @@ impl Validator {
                 self.error("os.mac", format!("{p}.mac"), "required for OS provisioning");
             }
             match &n.bmc {
-                None => self.error(
-                    "os.bmc",
+                None => self.warn(
+                    "os.bmc.manual",
                     format!("{p}.bmc"),
-                    "required: kiti network-boots machines through their BMC",
+                    "no BMC: `kiti os provision` asks you to power the machine on (network boot) and off by hand",
                 ),
                 Some(b) => {
                     let scheme = b.address.split_once("://").map_or("", |(s, _)| s);
@@ -623,6 +677,56 @@ impl Validator {
                     "os.address.range",
                     format!("{p}.address"),
                     "inside the DHCP range of the provisioning network",
+                );
+            }
+        }
+    }
+
+    /// `spec.os.nodeImages` and the Ironic ports of the provisioning
+    /// network (OS provisioning or Metal3).
+    fn ironic_network(&mut self, kit: &Kit) {
+        let mut nets = Vec::new();
+        if let Some(Os::Pxe(pxe)) = &kit.spec.os {
+            nets.push(("spec.os.network", &pxe.network));
+            for (name, image) in &pxe.node_images {
+                let p = format!("spec.os.nodeImages.{name}");
+                if !kit.spec.nodes.iter().any(|n| &n.name == name) {
+                    self.error("os.node-images", p.clone(), "not a node of `spec.nodes`");
+                }
+                if !is_sha256_digest(&image.checksum) {
+                    self.error(
+                        "image.checksum",
+                        format!("{p}.checksum"),
+                        "expected `sha256:<64 hex>`",
+                    );
+                }
+            }
+        }
+        if let Cluster::Capi(c) = &kit.spec.cluster {
+            let CapiInfrastructure::Metal3(m3) = &c.infrastructure;
+            nets.push(("spec.cluster.infrastructure.provisioning", &m3.provisioning));
+        }
+        for (path, net) in nets {
+            let (api, http) = (net.api_port(), net.http_port());
+            for (field, port) in [("ironicApiPort", api), ("ironicHttpPort", http)] {
+                if port == 0 {
+                    self.error("ironic.ports", format!("{path}.{field}"), "must not be 0");
+                }
+            }
+            if api == http {
+                self.error(
+                    "ironic.ports",
+                    format!("{path}.ironicHttpPort"),
+                    "must differ from `ironicApiPort`",
+                );
+            }
+            let registry_local = kit.spec.registry.backend != RegistryBackend::External;
+            let same_host = kit.spec.host.address.is_none_or(|a| a == net.address);
+            if registry_local && same_host && [api, http].contains(&kit.spec.registry.port) {
+                self.warn(
+                    "ironic.ports",
+                    path,
+                    "an Ironic port is the registry port: they collide when the registry listens on the provisioning address",
                 );
             }
         }

@@ -12,6 +12,7 @@ authors.workspace = true
 bollard.workspace = true
 futures.workspace = true
 hex.workspace = true
+kiti-core.workspace = true
 miette.workspace = true
 secrecy.workspace = true
 serde.workspace = true

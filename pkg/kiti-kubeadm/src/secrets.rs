@@ -41,6 +41,11 @@ fn random_chars(n: usize) -> String {
     out
 }
 
+/// A new random bootstrap token (`id.secret`).
+pub(crate) fn new_token() -> String {
+    format!("{}.{}", random_chars(6), random_chars(16))
+}
+
 pub(crate) fn is_token(s: &str) -> bool {
     let ok = |p: &str, n: usize| p.len() == n && p.bytes().all(|c| ALPHABET.contains(&c));
     s.split_once('.')
@@ -89,9 +94,7 @@ pub(crate) fn join_secrets(
             .map_err(KubeadmError::Secret)?
             .expose_secret()
             .to_owned(),
-        None => load_or_generate(&token_file(ws), || {
-            format!("{}.{}", random_chars(6), random_chars(16))
-        })?,
+        None => load_or_generate(&token_file(ws), new_token)?,
     };
     if !is_token(&token) {
         return Err(KubeadmError::BadToken);

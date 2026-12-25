@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kiti_api::v1alpha1::{CatalogService, ServiceCertificate, ServiceSelection};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{Catalog, ServiceError};
 
@@ -57,6 +57,19 @@ pub fn resolve_for(
     catalogs: &[Catalog],
     provider: Option<&str>,
 ) -> Result<Vec<ResolvedService>, ServiceError> {
+    resolve_in(selected, catalogs, provider, &Map::new())
+}
+
+/// [`resolve_for`] with the template context of values files whose name
+/// ends in `.j2` (rendered with kiti's template engine): the kit, the
+/// Day-0 host and registry
+/// ([`crate::executor_context`]), plus `service` and `namespace`.
+pub fn resolve_in(
+    selected: &[ServiceSelection],
+    catalogs: &[Catalog],
+    provider: Option<&str>,
+    context: &Map<String, Value>,
+) -> Result<Vec<ResolvedService>, ServiceError> {
     // name -> versions (later catalogs override same name+version).
     let mut index: BTreeMap<&str, Vec<(&CatalogService, Option<&PathBuf>)>> = BTreeMap::new();
     for c in catalogs {
@@ -106,8 +119,15 @@ pub fn resolve_for(
         if let Some(v) = provider.and_then(|p| entry.provider_values.get(p)) {
             merge_values(&mut values, v);
         }
+        let namespace = sel
+            .namespace
+            .clone()
+            .unwrap_or_else(|| entry.namespace.clone());
+        let mut ctx = context.clone();
+        ctx.insert("service".into(), Value::from(sel.name.as_str()));
+        ctx.insert("namespace".into(), Value::from(namespace.as_str()));
         for f in &sel.values_files {
-            merge_values(&mut values, &read_values_file(f)?);
+            merge_values(&mut values, &read_values_file(f, &ctx)?);
         }
         if let Some(v) = &sel.values {
             merge_values(&mut values, v);
@@ -115,10 +135,7 @@ pub fn resolve_for(
         out.push(ResolvedService {
             entry: entry.clone(),
             base_dir: base.cloned(),
-            namespace: sel
-                .namespace
-                .clone()
-                .unwrap_or_else(|| entry.namespace.clone()),
+            namespace,
             values,
             timeout: sel.timeout.or(entry.timeout).unwrap_or(DEFAULT_TIMEOUT),
             tls: sel.tls.clone(),
@@ -127,13 +144,31 @@ pub fn resolve_for(
     order(out)
 }
 
-/// A YAML values file (`valuesFiles` entries are made absolute by the
-/// caller, against the kit's directory).
-fn read_values_file(path: &Path) -> Result<Value, ServiceError> {
+/// The text of a kiti-side file: as is, or rendered with `context` when
+/// its name ends in `.j2` (values files, local manifests). The context
+/// holds no secret values (secrets stay `SecretRef`s in `kit`).
+pub(crate) fn template_file(
+    path: &Path,
+    context: &Map<String, Value>,
+) -> Result<String, ServiceError> {
     let text = std::fs::read_to_string(path).map_err(|source| ServiceError::Io {
         path: path.to_owned(),
         source,
     })?;
+    if path.extension().is_some_and(|e| e == "j2") {
+        return Ok(kiti_template::Engine::new().render(
+            &path.display().to_string(),
+            &text,
+            context,
+        )?);
+    }
+    Ok(text)
+}
+
+/// A YAML values file (`valuesFiles` entries are made absolute by the
+/// caller, against the kit's directory), templated when it ends in `.j2`.
+fn read_values_file(path: &Path, context: &Map<String, Value>) -> Result<Value, ServiceError> {
+    let text = template_file(path, context)?;
     let v: Value = serde_norway::from_str(&text).map_err(|e| ServiceError::ValuesFile {
         path: path.to_owned(),
         message: e.to_string(),
@@ -274,6 +309,48 @@ spec:
         assert!(matches!(
             resolve(&s, &cats),
             Err(ServiceError::ValuesFile { .. })
+        ));
+    }
+
+    #[test]
+    fn j2_values_files_see_the_kit_context() {
+        let cats = [parse_for_test(CAT).unwrap()];
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("v.yaml.j2");
+        std::fs::write(
+            &f,
+            "registry: \"{{ registry.host }}:{{ registry.port }}\"\nns: {{ namespace }}\n\
+             nodes: [{% for n in kit.spec.nodes %}{{ n.address | tojson }}{% if not loop.last %}, {% endif %}{% endfor %}]\n\
+             raw: '{{ \"{{\" }} .Values.x }}'\n",
+        )
+        .unwrap();
+        // Without `.j2` the same text is plain YAML (Go templates stay).
+        let plain = d.path().join("plain.yaml");
+        std::fs::write(&plain, "alert: '{{ $labels.instance }}'\n").unwrap();
+        let mut s = sel(json!([{"name": "db", "namespace": "store"}]));
+        s[0].values_files = vec![f.clone(), plain];
+        let ctx = Map::from_iter([
+            (
+                "registry".to_owned(),
+                json!({"host": "10.0.0.1", "port": 9000}),
+            ),
+            (
+                "kit".to_owned(),
+                json!({"spec": {"nodes": [{"address": "10.0.0.11"}, {"address": "10.0.0.12"}]}}),
+            ),
+        ]);
+        let r = resolve_in(&s, &cats, None, &ctx).unwrap();
+        assert_eq!(
+            r[0].values,
+            json!({"registry": "10.0.0.1:9000", "ns": "store", "nodes": ["10.0.0.11", "10.0.0.12"],
+                   "raw": "{{ .Values.x }}", "alert": "{{ $labels.instance }}"})
+        );
+        // Strict: an unknown name is an error, not an empty string.
+        std::fs::write(&f, "a: {{ nope.x }}\n").unwrap();
+        s[0].values_files = vec![f];
+        assert!(matches!(
+            resolve_in(&s, &cats, None, &ctx),
+            Err(ServiceError::Template(_))
         ));
     }
 

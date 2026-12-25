@@ -37,7 +37,8 @@ impl Loader {
     pub fn load(&self, path: &Path) -> Result<LoadedKit, ConfigError> {
         let mut stack = Vec::new();
         let mut sources = Vec::new();
-        let merged = self.load_layer(path, &mut stack, &mut sources)?;
+        let mut merged = self.load_layer(path, &mut stack, &mut sources)?;
+        merge::apply_node_defaults(&mut merged);
         let kit: Kit = serde_path_to_error::deserialize(merged).map_err(|e| {
             let field = e.path().to_string();
             ConfigError::Schema {

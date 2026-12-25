@@ -81,6 +81,7 @@ pub async fn import_archives(
                 .into());
             }
             let dst = mirror.rewrite(&src)?;
+            crate::mirror::record_sources(access, std::iter::once(src.registry()))?;
             crate::mirror::ensure_projects(access, std::iter::once(&dst)).await?;
             tracing::info!(file = %file.display(), %src, %dst, "importing image");
             let r = client.push_archive_image(&archive, image, &dst).await?;

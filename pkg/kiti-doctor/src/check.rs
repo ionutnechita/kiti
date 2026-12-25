@@ -34,6 +34,8 @@ pub mod ids {
     pub const NODE_JUMP: &str = "node.jump";
     pub const NODE_SWAP: &str = "node.swap";
     pub const NODE_PREREQ: &str = "node.prereq";
+    pub const NODE_KVM: &str = "node.kvm";
+    pub const NODE_IOMMU: &str = "node.iommu";
 }
 
 /// Outcome of one check, ordered by severity.
@@ -399,10 +401,12 @@ pub(crate) fn interface(net: &ProvisioningNetwork, found: Option<&Interface>) ->
             "create it (bridge or NIC on the provisioning network) or fix `interface`",
         ),
         Some(i) => match i.addresses.iter().find(|(a, _)| *a == net.address) {
-            None => Check::fail(
+            None => Check::warn(
                 ids::PROVISIONING_INTERFACE,
                 format!("`{name}` does not carry {}", net.address),
-                format!("`ip addr add {want} dev {name}`, persistently"),
+                format!(
+                    "kiti adds {want} when Ironic starts and removes it when Ironic stops; to keep it, `ip addr add {want} dev {name}` persistently"
+                ),
             ),
             Some((_, len)) if *len != net.prefix() => Check::warn(
                 ids::PROVISIONING_INTERFACE,
@@ -578,6 +582,67 @@ pub(crate) fn prereq(node: &str, probe_out: &str) -> Check {
     c.on(node)
 }
 
+/// Shell probe printing what [`kvm`] grades: `kvm` (the device exists),
+/// `cpu` (the CPU has VT-x/AMD-V, no device) or `none`.
+pub(crate) const KVM_SCRIPT: &str = r"if [ -c /dev/kvm ]; then echo kvm
+elif grep -qwE 'vmx|svm' /proc/cpuinfo 2>/dev/null; then echo cpu
+else echo none; fi";
+
+/// Hardware virtualization for `KubeVirt`, from [`KVM_SCRIPT`]'s answer.
+pub(crate) fn kvm(target: &str, probe: &str) -> Check {
+    let c = match probe.trim() {
+        "kvm" => Check::ok(
+            ids::NODE_KVM,
+            "/dev/kvm present: KubeVirt runs VMs with KVM",
+        ),
+        "cpu" => Check::warn(
+            ids::NODE_KVM,
+            "the CPU supports virtualization but there is no /dev/kvm",
+            "load the KVM module (`modprobe kvm_intel` or `kvm_amd`); KubeVirt otherwise only runs VMs with software emulation (`useEmulation`)",
+        ),
+        _ => Check::warn(
+            ids::NODE_KVM,
+            "no hardware virtualization (no /dev/kvm, no vmx/svm CPU flag)",
+            "enable VT-x/AMD-V in the firmware (or nested virtualization on a VM node); KubeVirt otherwise needs `useEmulation` (slow)",
+        ),
+    };
+    c.on(target)
+}
+
+/// Shell probe for [`iommu`]: the number of IOMMU groups, then the
+/// kernel command line.
+pub(crate) const IOMMU_SCRIPT: &str =
+    r"ls /sys/kernel/iommu_groups 2>/dev/null | wc -l; cat /proc/cmdline";
+
+/// IOMMU for SR-IOV `vfio-pci` policies, from [`IOMMU_SCRIPT`]'s output.
+pub(crate) fn iommu(node: &str, probe: &str) -> Check {
+    let mut lines = probe.lines();
+    let groups: usize = lines
+        .next()
+        .and_then(|l| l.trim().parse().ok())
+        .unwrap_or(0);
+    let cmdline = lines.next().unwrap_or_default();
+    let c = if groups > 0 {
+        Check::ok(ids::NODE_IOMMU, format!("IOMMU on ({groups} groups)"))
+    } else {
+        let args = ["intel_iommu=on", "amd_iommu=on"];
+        let detail = if args
+            .iter()
+            .any(|a| cmdline.split_whitespace().any(|w| w == *a))
+        {
+            "no IOMMU groups although the kernel was asked for an IOMMU"
+        } else {
+            "IOMMU off: SR-IOV `vfio-pci` VFs cannot be handed to pods"
+        };
+        Check::fail(
+            ids::NODE_IOMMU,
+            detail,
+            "enable VT-d/AMD-Vi in the firmware and boot with `intel_iommu=on iommu=pt` (or `amd_iommu=on`); PXE nodes take them in `spec.os.kernelArgs`",
+        )
+    };
+    c.on(node)
+}
+
 /// Shell probe printing what [`prereq`] grades. Constant text: the
 /// groups and modules come as positional arguments (`--` separates).
 pub(crate) const PREREQ_SCRIPT: &str = r#"mods=0
@@ -597,6 +662,29 @@ mod tests {
     use super::*;
 
     const DAY: time::Duration = time::Duration::days(1);
+
+    #[test]
+    fn virtualization_and_iommu() {
+        assert_eq!(kvm("n1", "kvm\n").status, CheckStatus::Ok);
+        let c = kvm("n1", "cpu");
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.hint.unwrap().contains("modprobe"));
+        let c = kvm("host", "none\n");
+        assert_eq!(
+            (c.status, c.target.as_deref()),
+            (CheckStatus::Warn, Some("host"))
+        );
+        assert_eq!(iommu("n1", "12\nBOOT_IMAGE=x ro\n").status, CheckStatus::Ok);
+        let c = iommu("n1", "0\nBOOT_IMAGE=x ro\n");
+        assert_eq!(c.status, CheckStatus::Fail);
+        assert!(c.hint.as_deref().unwrap().contains("intel_iommu=on"));
+        assert!(
+            iommu("n1", "0\nBOOT_IMAGE=x intel_iommu=on\n")
+                .detail
+                .contains("asked")
+        );
+        assert_eq!(iommu("n1", "").status, CheckStatus::Fail);
+    }
 
     #[test]
     fn thresholds() {
@@ -699,6 +787,8 @@ mod tests {
             range_end: end.parse().unwrap(),
             gateway: None,
             prefix_length: None,
+            ironic_api_port: None,
+            ironic_http_port: None,
         }
     }
 
@@ -722,7 +812,7 @@ mod tests {
             addresses,
         };
         assert_eq!(interface(&n, None).status, CheckStatus::Fail);
-        assert_eq!(interface(&n, Some(&up(vec![]))).status, CheckStatus::Fail);
+        assert_eq!(interface(&n, Some(&up(vec![]))).status, CheckStatus::Warn);
         assert_eq!(
             interface(&n, Some(&up(vec![(a, 16)]))).status,
             CheckStatus::Warn

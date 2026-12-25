@@ -90,7 +90,8 @@ impl SecretRef {
     }
 
     /// Resolve the reference. `base` is the directory relative file paths
-    /// are resolved against.
+    /// are resolved against. The value is added to the
+    /// [redaction set](crate::redact) of this process.
     pub fn resolve(&self, base: &Path) -> Result<SecretString, SecretError> {
         let raw = match self {
             Self::Env(name) => {
@@ -119,7 +120,9 @@ impl SecretRef {
         if raw.is_empty() {
             return Err(SecretError::Empty(self.to_string()));
         }
-        Ok(SecretString::from(raw))
+        let secret = SecretString::from(raw);
+        crate::redact::register(&secret);
+        Ok(secret)
     }
 }
 

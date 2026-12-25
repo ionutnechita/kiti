@@ -70,6 +70,7 @@ pub async fn deploy_service(
         &svc.namespace,
         objects,
         Some(svc.timeout),
+        false,
         opts,
     )
     .await?;
@@ -82,18 +83,22 @@ pub async fn deploy_service(
 
 /// Apply `objects` as the set `inventory` (default namespace `namespace`),
 /// prune, then wait up to `timeout` for every object to be ready (no wait
-/// without one). `service` and `version` of the report are left empty.
+/// without one). `strict`: refuse fields the objects' schemas do not know
+/// (objects kiti renders). `service` and `version` of the report are left
+/// empty.
 pub(crate) async fn apply_inventory(
     client: &KubeClient,
     inventory: &Inventory,
     namespace: &str,
     objects: Vec<DynamicObject>,
     timeout: Option<std::time::Duration>,
+    strict: bool,
     opts: &DeployOptions,
 ) -> Result<DeployReport, ServiceError> {
     let set_opts = ApplySetOptions {
         apply: ApplyOptions {
             dry_run: opts.dry_run,
+            strict,
             default_namespace: Some(namespace.to_owned()),
             ..ApplyOptions::default()
         },

@@ -50,6 +50,8 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Ssh {
+    /// Login user. May be left to `spec.nodeDefaults.ssh.user`.
+    #[schemars(default)]
     pub user: String,
     #[serde(default = "default_ssh_port")]
     pub port: u16,
@@ -93,6 +95,36 @@ pub struct SshJump {
     /// `known_hosts` must already contain it (never trusted on first use).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_key: Option<String>,
+}
+
+/// `spec.nodeDefaults`: what nodes inherit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeDefaults {
+    /// Default `ssh` of every node. A node without `ssh` gets it whole; a
+    /// node with `ssh` gets the fields it leaves out, where `key` and
+    /// `password` count as one setting (a node setting either inherits
+    /// neither) and `jump` is taken whole. `ssh: null` on a node opts out.
+    /// The jump host itself (`jump.node`) does not inherit `jump`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshDefaults>,
+}
+
+/// [`Ssh`] with every field optional. Host keys are per node and have no
+/// default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<SecretRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<SecretRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<SshJump>,
 }
 
 fn default_ssh_port() -> u16 {

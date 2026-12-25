@@ -23,10 +23,12 @@ use kiti_container::{BindMount, ContainerSpec, Network, Relabel};
 
 use crate::release::IRONIC_IMAGE;
 
-/// Ironic API port (TLS, basic auth), also serving `/images/` over TLS.
-pub const API_PORT: u16 = 6385;
-/// Plain HTTP port for iPXE: boot scripts, deploy kernel and ramdisk.
-pub const HTTP_PORT: u16 = 6180;
+/// Default Ironic API port (TLS, basic auth), also serving `/images/` over
+/// TLS; the kit may change it (`ironicApiPort`).
+pub const API_PORT: u16 = kiti_api::v1alpha1::DEFAULT_IRONIC_API_PORT;
+/// Default plain HTTP port for iPXE: boot scripts, deploy kernel and
+/// ramdisk (`ironicHttpPort`).
+pub const HTTP_PORT: u16 = kiti_api::v1alpha1::DEFAULT_IRONIC_HTTP_PORT;
 
 /// Kernel arguments for the deploy ramdisk: logs on the serial console too.
 const KERNEL_PARAMS: &str = "console=tty0 console=ttyS0,115200n8";
@@ -75,14 +77,22 @@ fn url_host(a: IpAddr) -> String {
     }
 }
 
-/// `https://<address>:6385`.
+/// `https://<address>:<api port>`.
 pub(crate) fn api_url(network: &ProvisioningNetwork) -> String {
-    format!("https://{}:{API_PORT}", url_host(network.address))
+    format!(
+        "https://{}:{}",
+        url_host(network.address),
+        network.api_port()
+    )
 }
 
-/// `http://<address>:6180`.
+/// `http://<address>:<http port>`.
 pub(crate) fn http_url(network: &ProvisioningNetwork) -> String {
-    format!("http://{}:{HTTP_PORT}", url_host(network.address))
+    format!(
+        "http://{}:{}",
+        url_host(network.address),
+        network.http_port()
+    )
 }
 
 fn base(name: &str, entrypoint: &str, s: &Settings<'_>) -> ContainerSpec {
@@ -92,9 +102,9 @@ fn base(name: &str, entrypoint: &str, s: &Settings<'_>) -> ContainerSpec {
         .env("PROVISIONING_INTERFACE", &s.network.interface)
         .env("IRONIC_IP", s.network.address.to_string())
         .env("LISTEN_ALL_INTERFACES", "false")
-        .env("HTTP_PORT", HTTP_PORT.to_string())
-        .env("IRONIC_LISTEN_PORT", API_PORT.to_string())
-        .env("IRONIC_ACCESS_PORT", API_PORT.to_string())
+        .env("HTTP_PORT", s.network.http_port().to_string())
+        .env("IRONIC_LISTEN_PORT", s.network.api_port().to_string())
+        .env("IRONIC_ACCESS_PORT", s.network.api_port().to_string())
         .env("IRONIC_REVERSE_PROXY_SETUP", "true")
         .env("IRONIC_PRIVATE_PORT", "unix")
         .env("IRONIC_FAST_TRACK", "false")
@@ -173,6 +183,8 @@ mod tests {
             range_end: "172.30.61.199".parse().unwrap(),
             gateway: Some("172.30.61.1".parse().unwrap()),
             prefix_length: None,
+            ironic_api_port: None,
+            ironic_http_port: None,
         }
     }
 
@@ -207,6 +219,10 @@ mod tests {
         let mut v6 = n;
         v6.address = "fd00::1".parse().unwrap();
         assert_eq!(api_url(&v6), "https://[fd00::1]:6385");
+        v6.ironic_api_port = Some(16385);
+        v6.ironic_http_port = Some(8080);
+        assert_eq!(api_url(&v6), "https://[fd00::1]:16385");
+        assert_eq!(http_url(&v6), "http://[fd00::1]:8080");
     }
 
     #[test]

@@ -133,6 +133,10 @@ pub enum ServiceError {
 
     #[error(transparent)]
     #[diagnostic(transparent)]
+    Template(#[from] kiti_template::TemplateError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
     Day0(#[from] kiti_day0::Day0Error),
 
     #[error(transparent)]

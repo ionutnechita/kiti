@@ -87,7 +87,9 @@ impl Capi {
         let mut images = self.release.images(self.spec.cni);
         images.insert(providers::KUBE_VIP_IMAGE.to_owned());
         images.insert(kiti_ironic::IRONIC_IMAGE.to_owned());
-        images.insert(kiti_kind::node_image(None)?.to_owned());
+        if self.spec.management.is_none() {
+            images.insert(kiti_kind::node_image(None)?.to_owned());
+        }
         Ok(FetchPlan { files, images })
     }
 
@@ -107,8 +109,7 @@ impl Capi {
         }
         let bmo = placeholder_bmo();
         let mut images = plan.images;
-        let kind_node = kiti_kind::node_image(None)?;
-        images.remove(kind_node);
+        images.remove(kiti_kind::node_image(None)?);
         for p in PROVIDERS {
             let text = p.fetch(&self.ws, &access.downloader_options()).await?;
             images.extend(providers::images(&providers::prepare(p, &text, &bmo)?));
@@ -116,8 +117,10 @@ impl Capi {
         tracing::info!(count = images.len(), "mirroring Cluster API images");
         let client = kiti_day0::oci_client(access)?;
         let mut mirrored = kiti_day0::mirror_images(&client, access, &images).await?;
-        // The management cluster: `kind` and its node image.
-        mirrored.extend(self.mgmt()?.fetch(access).await?);
+        // The local management cluster: `kind` and its node image.
+        if self.spec.management.is_none() {
+            mirrored.extend(self.mgmt()?.fetch(access).await?);
+        }
         Ok(mirrored)
     }
 }
@@ -184,5 +187,22 @@ mod tests {
             assert!(plan.images.contains(i) && i.contains("@sha256:"), "{i}");
         }
         assert_eq!(plan.images.len(), rke2.len() + own.len());
+    }
+
+    #[test]
+    fn external_management_needs_no_kind() {
+        let mut loaded = kit();
+        let kiti_api::v1alpha1::Cluster::Capi(c) = &mut loaded.kit.spec.cluster else {
+            unreachable!()
+        };
+        c.management = Some(
+            serde_json::from_value(serde_json::json!({
+                "kubeconfig": {"file": "/etc/kiti/mgmt.yaml"}, "context": "mgmt",
+            }))
+            .unwrap(),
+        );
+        let plan = Capi::for_kit(&loaded).unwrap().fetch_plan().unwrap();
+        assert!(!plan.images.contains(kiti_kind::node_image(None).unwrap()));
+        assert!(plan.images.contains(kiti_ironic::IRONIC_IMAGE));
     }
 }

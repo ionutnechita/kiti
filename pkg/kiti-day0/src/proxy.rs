@@ -44,7 +44,7 @@ pub fn no_proxy_list(kit: &Kit, host: Option<IpAddr>, registry: Option<&str>) ->
         Cluster::Rke2(c) => Some(&c.network),
         Cluster::Kubeadm(c) => Some(&c.network),
         Cluster::Capi(c) => Some(&c.network),
-        Cluster::Existing(_) => None,
+        Cluster::Existing(_) | Cluster::Plugin(_) => None,
     };
     if let Some(n) = net {
         push(n.pod_cidr.clone());

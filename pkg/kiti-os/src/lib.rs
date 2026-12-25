@@ -2,13 +2,20 @@
 //! OS provisioning of bare-metal nodes (`spec.os`).
 //!
 //! Provider `pxe`: Ironic (standalone, on the Day-0 host) network-boots each
-//! node with a BMC and writes `spec.os.image` to its disk, with a config
+//! node and writes `spec.os.image` (or its `nodeImages` entry) to its disk,
+//! with a config
 //! drive that creates the node's SSH user (key derived from `ssh.key`),
 //! installs a host key kiti generated and gives the node its static
 //! `address`. The host key is kept in `.kiti/os/<node>/` and is the only
 //! key SSH accepts for the node afterwards. A provisioned node is left
 //! alone; `deprovision` undeploys it (no disk cleaning) and stops Ironic
 //! when no provisioned node is left.
+//!
+//! A node with a `bmc` is powered and network-booted through it. A node
+//! without one is enrolled with Ironic's `manual-management` hardware type:
+//! kiti asks a person (through [`OsOptions::operator`]) to power it on
+//! with network boot, again from its disk once the image is written, and
+//! off after an undeploy.
 
 mod config;
 mod keys;
@@ -36,6 +43,8 @@ pub use config::{
 const DEPLOY_TIMEOUT: Duration = Duration::from_mins(40);
 /// How long a deployed node may take to answer SSH.
 const SSH_TIMEOUT: Duration = Duration::from_mins(15);
+/// How long kiti waits for a person to power a machine without a BMC.
+const MANUAL_TIMEOUT: Duration = Duration::from_hours(2);
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum OsError {
@@ -48,7 +57,7 @@ pub enum OsError {
     #[error("node `{node}`: {reason}")]
     #[diagnostic(
         code(kiti::os::unsupported_node),
-        help("PXE provisioning needs `bmc`, `mac` and `ssh` with `user` and `key`")
+        help("PXE provisioning needs `mac` and `ssh` with `user` and `key`")
     )]
     Unsupported { node: String, reason: String },
     #[error("node `{0}` was provisioned but does not answer SSH with its pinned host key")]
@@ -177,6 +186,79 @@ impl OsReport {
     }
 }
 
+/// Something only a person can do, for a node without a BMC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ManualStep {
+    /// Power the machine on with network boot (PXE): Ironic waits for its
+    /// deploy ramdisk.
+    PowerOnNetworkBoot,
+    /// The image is written and the machine powered itself off: power it
+    /// on again, booting from its disk.
+    PowerOnFromDisk,
+    /// Undeployed: power the machine off (its disk still holds the OS).
+    PowerOff,
+}
+
+/// A [`ManualStep`] for one node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualRequest {
+    pub node: String,
+    pub step: ManualStep,
+}
+
+impl ManualRequest {
+    /// The request in one sentence, for a person.
+    pub fn message(&self) -> String {
+        let n = &self.node;
+        match self.step {
+            ManualStep::PowerOnNetworkBoot => {
+                format!("power on `{n}` and boot it from the network (PXE); kiti is waiting for it")
+            }
+            ManualStep::PowerOnFromDisk => format!(
+                "the OS is written to `{n}` and the machine powered off: power it on again, from its disk"
+            ),
+            ManualStep::PowerOff => {
+                format!("`{n}` is undeployed: power the machine off")
+            }
+        }
+    }
+}
+
+/// Receives the [`ManualRequest`]s of a run (the CLI shows them).
+pub type Operator = Arc<dyn Fn(&ManualRequest) + Send + Sync>;
+
+/// Options of [`provision_with`] and [`deprovision_with`].
+#[derive(Clone, Default)]
+pub struct OsOptions {
+    /// Told what to do by hand for nodes without a BMC; without one the
+    /// requests are logged (warning).
+    pub operator: Option<Operator>,
+}
+
+impl std::fmt::Debug for OsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OsOptions")
+            .field("operator", &self.operator.is_some())
+            .finish()
+    }
+}
+
+impl OsOptions {
+    fn ask(&self, node: &str, step: ManualStep) {
+        let r = ManualRequest {
+            node: node.to_owned(),
+            step,
+        };
+        if let Some(op) = &self.operator {
+            op(&r);
+        } else {
+            tracing::warn!(node, "{}", r.message());
+        }
+    }
+}
+
 /// Per-node state directory (`.kiti/os/<node>`).
 fn node_dir(ws: &Workspace, node: &str) -> PathBuf {
     ws.state_dir().join("os").join(node)
@@ -246,11 +328,6 @@ fn select<'a>(loaded: &'a LoadedKit, names: &[String]) -> Result<Vec<&'a Node>, 
             node: n.name.clone(),
             reason: reason.into(),
         };
-        if n.bmc.is_none() {
-            return Err(unsupported(
-                "no `bmc`: kiti can only network-boot machines it can power-cycle",
-            ));
-        }
         if n.mac.is_none() {
             return Err(unsupported("no `mac` of the provisioning NIC"));
         }
@@ -272,7 +349,18 @@ fn cpu_arch() -> &'static str {
 
 /// Install `spec.os.image` on the selected nodes (all when `names` is
 /// empty) and wait until they answer SSH with their pinned host key.
+/// Requests for nodes without a BMC are logged: see [`provision_with`].
 pub async fn provision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport, OsError> {
+    Box::pin(provision_with(loaded, names, &OsOptions::default())).await
+}
+
+/// [`provision`], telling `opts.operator` what to do by hand for nodes
+/// without a BMC.
+pub async fn provision_with(
+    loaded: &LoadedKit,
+    names: &[String],
+    opts: &OsOptions,
+) -> Result<OsReport, OsError> {
     let pxe = pxe(loaded)?;
     let nodes = select(loaded, names)?;
     let ws = Workspace::new(&loaded.base_dir);
@@ -306,23 +394,38 @@ pub async fn provision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport,
     let endpoint = ironic.up(&access).await?;
     let client = IronicClient::new(&endpoint)?;
 
-    // The image: verified into the cache, served raw over TLS.
-    let digest: Digest = pxe.image.checksum.parse()?;
+    // The images: verified into the cache, served raw over TLS.
     let downloader = Downloader::new(access.downloader_options())?;
-    let cached = Cache::new(ws.cache_dir())
-        .get_or_fetch(&downloader, &pxe.image.url, &digest)
-        .await?;
-    let name = format!("os-{}.raw", &digest.hex()[..16]);
-    let (url, raw_sha) = ironic.publish_raw(&cached, digest.hex(), &name).await?;
-    let image = Image {
-        url: url.to_string(),
-        sha256: raw_sha,
-        source: digest.to_string(),
+    let cache = Cache::new(ws.cache_dir());
+    let mut images: Vec<(String, Image)> = Vec::new();
+    for n in &todo {
+        let wanted = pxe.image_for(&n.name);
+        if images.iter().any(|(c, _)| *c == wanted.checksum) {
+            continue;
+        }
+        let digest: Digest = wanted.checksum.parse()?;
+        let cached = cache
+            .get_or_fetch(&downloader, &wanted.url, &digest)
+            .await?;
+        let name = format!("os-{}.raw", &digest.hex()[..16]);
+        let (url, raw_sha) = ironic.publish_raw(&cached, digest.hex(), &name).await?;
+        images.push((
+            wanted.checksum.clone(),
+            Image {
+                url: url.to_string(),
+                sha256: raw_sha,
+                source: digest.to_string(),
+            },
+        ));
+    }
+    let image_of = |n: &Node| {
+        let c = &pxe.image_for(&n.name).checksum;
+        &images.iter().find(|(x, _)| x == c).expect("published").1
     };
 
     let done = try_join_all(
         todo.iter()
-            .map(|n| provision_node(loaded, pxe, &ws, &client, &image, n)),
+            .map(|n| provision_node(loaded, pxe, &ws, &client, image_of(n), n, opts)),
     )
     .await?;
     reports.extend(done);
@@ -344,15 +447,7 @@ fn ironic_for(loaded: &LoadedKit, pxe: &Pxe, ws: &Workspace) -> Result<Ironic, O
         }
     }
     Ok(Ironic::new(ws, &pxe.network)
-        .with_macs(
-            loaded
-                .kit
-                .spec
-                .nodes
-                .iter()
-                .filter(|n| n.bmc.is_some())
-                .filter_map(|n| n.mac.clone()),
-        )
+        .with_macs(loaded.kit.spec.nodes.iter().filter_map(|n| n.mac.clone()))
         .with_bmc_cas(cas))
 }
 
@@ -385,6 +480,7 @@ async fn provision_node(
     c: &IronicClient,
     image: &Image,
     n: &Node,
+    opts: &OsOptions,
 ) -> Result<OsNodeReport, OsError> {
     let ssh = n.ssh.as_ref().expect("selected");
     let mac = n.mac.as_deref().expect("selected");
@@ -427,9 +523,22 @@ async fn provision_node(
             Some(serde_json::json!({ "configdrive": drive })),
         )
         .await?;
-        c.wait_provision(&n.name, "active", DEPLOY_TIMEOUT).await?;
+        if n.bmc.is_none() {
+            c.wait_state(&n.name, "wait call-back", Duration::from_mins(10))
+                .await?;
+            opts.ask(&n.name, ManualStep::PowerOnNetworkBoot);
+            c.wait_provision(&n.name, "active", MANUAL_TIMEOUT).await?;
+            opts.ask(&n.name, ManualStep::PowerOnFromDisk);
+        } else {
+            c.wait_provision(&n.name, "active", DEPLOY_TIMEOUT).await?;
+        }
     }
-    let remote = ssh_ready(loaded, n, SSH_TIMEOUT).await?;
+    let wait = if n.bmc.is_none() {
+        MANUAL_TIMEOUT
+    } else {
+        SSH_TIMEOUT
+    };
+    let remote = ssh_ready(loaded, n, wait).await?;
     kernel_args(loaded, &remote, n, &pxe.kernel_args).await?;
     let doc = serde_json::json!({ "image": image.source, "ironicUuid": node.uuid });
     let m = marker(ws, &n.name);
@@ -449,12 +558,17 @@ async fn enrolled(
     if let Some(node) = c.node(&n.name).await? {
         return Ok(node);
     }
-    let bmc = n.bmc.as_ref().expect("selected");
-    let password = bmc.password.resolve(&loaded.base_dir)?;
-    let mut cfg = kiti_ironic::driver_config(bmc, &password)?;
-    if bmc.ca_file.is_some() {
-        cfg.set_ca_file(&Ironic::bmc_ca_path(&n.name));
-    }
+    let cfg = match &n.bmc {
+        Some(bmc) => {
+            let password = bmc.password.resolve(&loaded.base_dir)?;
+            let mut cfg = kiti_ironic::driver_config(bmc, &password)?;
+            if bmc.ca_file.is_some() {
+                cfg.set_ca_file(&Ironic::bmc_ca_path(&n.name));
+            }
+            cfg
+        }
+        None => kiti_ironic::DriverConfig::manual(),
+    };
     tracing::info!(node = %n.name, driver = cfg.driver, "enrolling");
     let node = c.create_node(&ironic_node(n, &cfg, cpu_arch())).await?;
     c.create_port(&node.uuid, n.mac.as_deref().expect("selected"))
@@ -611,7 +725,12 @@ async fn kernel_args(
 
 /// Undeploy one node (enrolled again if Ironic lost it) and delete it
 /// from Ironic.
-async fn undeploy(loaded: &LoadedKit, c: &IronicClient, n: &Node) -> Result<(), OsError> {
+async fn undeploy(
+    loaded: &LoadedKit,
+    c: &IronicClient,
+    n: &Node,
+    opts: &OsOptions,
+) -> Result<(), OsError> {
     let node = enrolled(loaded, c, n).await?;
     let t = Duration::from_mins(15);
     let mut node = c.wait_settled(&n.name, t).await.unwrap_or(node);
@@ -624,6 +743,9 @@ async fn undeploy(loaded: &LoadedKit, c: &IronicClient, n: &Node) -> Result<(), 
             tracing::info!(node = %n.name, "undeploying");
             c.provision(&n.name, "deleted", None).await?;
             c.wait_provision(&n.name, "available", t).await?;
+            if n.bmc.is_none() {
+                opts.ask(&n.name, ManualStep::PowerOff);
+            }
         }
         // `manage` failed: the BMC cannot be reached, so the machine
         // cannot be powered off either.
@@ -632,15 +754,31 @@ async fn undeploy(loaded: &LoadedKit, c: &IronicClient, n: &Node) -> Result<(), 
             error = node.last_error.as_deref().unwrap_or_default(),
             "BMC not usable: the machine was not powered off"
         ),
-        _ => c.power(&n.name, "power off").await?,
+        _ => {
+            c.power(&n.name, "power off").await?;
+            if n.bmc.is_none() {
+                opts.ask(&n.name, ManualStep::PowerOff);
+            }
+        }
     }
     c.delete_node(&n.name).await?;
     Ok(())
 }
 
 /// Undeploy the selected nodes (all when `names` is empty) and remove them
-/// from Ironic; stops Ironic when no provisioned node is left.
+/// from Ironic; stops Ironic when no provisioned node is left. Requests
+/// for nodes without a BMC are logged: see [`deprovision_with`].
 pub async fn deprovision(loaded: &LoadedKit, names: &[String]) -> Result<OsReport, OsError> {
+    Box::pin(deprovision_with(loaded, names, &OsOptions::default())).await
+}
+
+/// [`deprovision`], telling `opts.operator` to power off nodes without a
+/// BMC.
+pub async fn deprovision_with(
+    loaded: &LoadedKit,
+    names: &[String],
+    opts: &OsOptions,
+) -> Result<OsReport, OsError> {
     let pxe = pxe(loaded)?;
     let nodes = select(loaded, names)?;
     let ws = Workspace::new(&loaded.base_dir);
@@ -654,7 +792,7 @@ pub async fn deprovision(loaded: &LoadedKit, names: &[String]) -> Result<OsRepor
         // nothing to undo, and its BMC may not even be usable.
         let known = c.node(&n.name).await?.is_some();
         if known || marker(&ws, &n.name).exists() {
-            undeploy(loaded, &c, n).await?;
+            undeploy(loaded, &c, n, opts).await?;
         }
         let dir = node_dir(&ws, &n.name);
         match std::fs::remove_dir_all(&dir) {
@@ -705,7 +843,8 @@ mod tests {
         nodes:\n    \
         - {name: a, address: 10.0.0.11, mac: '52:54:00:00:00:01', roles: [control-plane], \
            ssh: {user: kiti, key: {file: k}}, bmc: {address: 'redfish://b/redfish/v1/Systems/1', username: u, password: {env: P}}}\n    \
-        - {name: b, address: 10.0.0.12, roles: [worker], ssh: {user: kiti}}\n";
+        - {name: b, address: 10.0.0.12, roles: [worker], ssh: {user: kiti}}\n    \
+        - {name: c, address: 10.0.0.13, mac: '52:54:00:00:00:03', roles: [worker], ssh: {user: kiti, key: {file: k}}}\n";
 
     #[test]
     fn provisioned_nodes_are_read_from_markers() {
@@ -732,6 +871,8 @@ mod tests {
     fn selection_checks_nodes() {
         let (_d, l) = loaded(KIT);
         assert_eq!(select(&l, &["a".into()]).unwrap().len(), 1);
+        // No BMC: provisioned by hand (manual management).
+        assert_eq!(select(&l, &["c".into()]).unwrap().len(), 1);
         assert!(matches!(
             select(&l, &["zz".into()]),
             Err(OsError::UnknownNode(_))
@@ -741,6 +882,49 @@ mod tests {
             matches!(e, OsError::Unsupported { ref node, .. } if node == "b"),
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn manual_requests_reach_the_operator() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let opts = OsOptions {
+            operator: Some(Arc::new(move |r: &ManualRequest| {
+                s.lock().unwrap().push(r.clone());
+            })),
+        };
+        opts.ask("bm-1", ManualStep::PowerOnNetworkBoot);
+        opts.ask("bm-1", ManualStep::PowerOff);
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(got.len(), 2);
+        assert!(
+            got[0].message().contains("boot it from the network"),
+            "{got:?}"
+        );
+        assert!(got[1].message().contains("power the machine off"));
+        let r = ManualRequest {
+            node: "bm-1".into(),
+            step: ManualStep::PowerOnFromDisk,
+        };
+        assert!(r.message().contains("from its disk"));
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({"node": "bm-1", "step": "powerOnFromDisk"})
+        );
+        // Without an operator: logged only.
+        OsOptions::default().ask("bm-1", ManualStep::PowerOff);
+    }
+
+    #[test]
+    fn per_node_images() {
+        let kit = KIT.replace(
+            "    network:",
+            "    nodeImages: {c: {url: 'https://example.com/rt.img', checksum: 'sha256:11'}}\n    network:",
+        );
+        let (_d, l) = loaded(&kit);
+        let p = pxe(&l).unwrap();
+        assert_eq!(p.image_for("a").url.as_str(), "https://example.com/i.img");
+        assert_eq!(p.image_for("c").url.as_str(), "https://example.com/rt.img");
     }
 
     #[test]

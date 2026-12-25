@@ -85,6 +85,22 @@ const SERVICES: [(&str, &str, &str); 9] = [
     ),
 ];
 
+/// The Trivy scanner adapter, added with [`Harbor::with_trivy`].
+const TRIVY: (&str, &str, &str) = (
+    "trivy-adapter",
+    "trivy-adapter-photon",
+    "b074ef1da4e69bb1d5bb489db36dabea96c57fdac71e689078e9589847f869ae",
+);
+
+/// The Compose services of a project with or without Trivy.
+fn project_services(trivy: bool) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut v = SERVICES.to_vec();
+    if trivy {
+        v.push(TRIVY);
+    }
+    v
+}
+
 const TIMEOUT_SHORT: Duration = Duration::from_mins(1);
 const TIMEOUT_PREPARE: Duration = Duration::from_mins(10);
 const TIMEOUT_UP: Duration = Duration::from_mins(30);
@@ -153,6 +169,9 @@ pub struct HarborSettings {
     pub admin_password: SecretString,
     /// Password of Harbor's internal database.
     pub db_password: SecretString,
+    /// Vulnerability scanning with Trivy (its `harbor.yml` section; the
+    /// adapter needs [`Harbor::with_trivy`]).
+    pub trivy: bool,
 }
 
 impl fmt::Debug for HarborSettings {
@@ -162,6 +181,7 @@ impl fmt::Debug for HarborSettings {
             .field("port", &self.port)
             .field("tls_cert", &self.tls_cert)
             .field("tls_key", &self.tls_key)
+            .field("trivy", &self.trivy)
             .finish_non_exhaustive()
     }
 }
@@ -181,7 +201,7 @@ pub fn harbor_hostname(ip: IpAddr) -> String {
 /// Harbor's HTTP listener is required by its configuration but only
 /// redirects to HTTPS; [`harbor_compose_override`] does not publish it.
 pub fn harbor_config(layout: &HarborLayout, s: &HarborSettings) -> Result<String, RegistryError> {
-    let doc = json!({
+    let mut doc = json!({
         "hostname": s.hostname,
         "http": { "port": 80 },
         "https": {
@@ -220,16 +240,29 @@ pub fn harbor_config(layout: &HarborLayout, s: &HarborSettings) -> Result<String
         "upload_purging": { "enabled": true, "age": "168h", "interval": "24h", "dryrun": false },
         "cache": { "enabled": false, "expire_hours": 24 },
     });
+    if s.trivy {
+        // Trivy downloads its vulnerability database from the internet
+        // (honouring the Day-0 host's proxy environment of the adapter).
+        doc["trivy"] = json!({
+            "ignore_unfixed": false,
+            "skip_update": false,
+            "skip_java_db_update": false,
+            "offline_scan": false,
+            "security_check": "vuln",
+            "insecure": false,
+            "timeout": "5m0s",
+        });
+    }
     Ok(serde_norway::to_string(&doc).expect("harbor.yml serializes"))
 }
 
 /// Compose override for the project `project`: images pinned by digest,
 /// container names prefixed with `project`, logs to the `local` driver
 /// (instead of a fixed syslog port on the host), and only HTTPS published,
-/// on `listen:port`.
-pub fn harbor_compose_override(project: &str, listen: IpAddr, port: u16) -> String {
+/// on `listen:port`. `trivy`: the project includes the Trivy adapter.
+pub fn harbor_compose_override(project: &str, listen: IpAddr, port: u16, trivy: bool) -> String {
     let mut services = Mapping::new();
-    for (service, repo, digest) in SERVICES {
+    for (service, repo, digest) in project_services(trivy) {
         let mut svc = Mapping::new();
         svc.insert(
             "container_name".into(),
@@ -356,6 +389,7 @@ pub struct Harbor {
     layout: HarborLayout,
     project: String,
     local: Local,
+    trivy: bool,
 }
 
 impl Harbor {
@@ -366,7 +400,16 @@ impl Harbor {
             layout,
             project: format!("kiti-harbor-{workspace_id}"),
             local: Local::default(),
+            trivy: false,
         }
+    }
+
+    /// Deploy Harbor with the Trivy vulnerability scanner (`prepare
+    /// --with-trivy`, one more service).
+    #[must_use]
+    pub fn with_trivy(mut self, trivy: bool) -> Self {
+        self.trivy = trivy;
+        self
     }
 
     pub fn layout(&self) -> &HarborLayout {
@@ -398,6 +441,9 @@ impl Harbor {
             argv.extend(["-v".to_owned(), v]);
         }
         argv.extend(strings(&[HARBOR_PREPARE_IMAGE, "prepare"]));
+        if self.trivy {
+            argv.push("--with-trivy".into());
+        }
         Ok(argv)
     }
 
@@ -541,7 +587,7 @@ impl Harbor {
     /// True when every Harbor service has a running container.
     pub async fn running(&self) -> Result<bool, RegistryError> {
         let cs = self.containers().await?;
-        Ok(SERVICES
+        Ok(project_services(self.trivy)
             .iter()
             .all(|(svc, _, _)| cs.iter().any(|c| c.service == *svc && c.state == "running")))
     }
@@ -553,7 +599,7 @@ impl Harbor {
         let start = std::time::Instant::now();
         loop {
             let cs = self.containers().await?;
-            let pending: Vec<_> = SERVICES
+            let pending: Vec<_> = project_services(self.trivy)
                 .iter()
                 .filter(|(svc, _, _)| !cs.iter().any(|c| c.service == *svc && c.ready()))
                 .map(|(svc, _, _)| *svc)
@@ -639,6 +685,7 @@ mod tests {
             tls_key: "/w/.kiti/pki/registry/tls.key".into(),
             admin_password: SecretString::from("admin-secret".to_owned()),
             db_password: SecretString::from("db-secret".to_owned()),
+            trivy: false,
         }
     }
 
@@ -658,8 +705,48 @@ mod tests {
             "/w/.kiti/registry/harbor/logs"
         );
         assert_eq!(v["_version"], "2.16.0");
+        assert!(v.get("trivy").is_none());
         // Deterministic, so re-runs can compare bytes.
         assert_eq!(text, harbor_config(&layout(), &settings()).unwrap());
+    }
+
+    #[test]
+    fn trivy_section_service_and_flag() {
+        let with = HarborSettings {
+            trivy: true,
+            ..settings()
+        };
+        let v: serde_json::Value =
+            serde_norway::from_str(&harbor_config(&layout(), &with).unwrap()).unwrap();
+        assert_eq!(v["trivy"]["security_check"], "vuln");
+        assert_eq!(v["trivy"]["skip_update"], false);
+
+        let text =
+            harbor_compose_override("kiti-harbor-abc", "10.0.0.5".parse().unwrap(), 9443, true);
+        let rendered: Value = serde_norway::from_str(&text).unwrap();
+        let adapter = &rendered["services"]["trivy-adapter"];
+        assert_eq!(
+            adapter["image"].as_str().unwrap(),
+            format!(
+                "docker.io/goharbor/trivy-adapter-photon:v2.16.0@sha256:{}",
+                TRIVY.2
+            )
+        );
+        assert_eq!(
+            adapter["container_name"].as_str(),
+            Some("kiti-harbor-abc-trivy-adapter")
+        );
+        assert!(adapter.get("ports").is_none(), "not published");
+
+        let h = Harbor::new(layout(), "abc").with_trivy(true);
+        let argv = h
+            .prepare_argv(Path::new("/w/.kiti/pki/registry"), PullPolicy::Never)
+            .unwrap();
+        assert_eq!(
+            &argv[argv.len() - 3..],
+            [HARBOR_PREPARE_IMAGE, "prepare", "--with-trivy"]
+        );
+        assert_eq!(project_services(true).len(), SERVICES.len() + 1);
     }
 
     #[test]
@@ -679,7 +766,8 @@ mod tests {
 
     #[test]
     fn override_pins_images_and_publishes_https_only() {
-        let text = harbor_compose_override("kiti-harbor-abc", "10.0.0.5".parse().unwrap(), 9443);
+        let text =
+            harbor_compose_override("kiti-harbor-abc", "10.0.0.5".parse().unwrap(), 9443, false);
         assert!(text.contains("ports: !override"), "{text}");
         assert!(text.contains("ports: !reset []"), "{text}");
         let v: Value = serde_norway::from_str(&text).unwrap();

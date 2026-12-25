@@ -12,12 +12,13 @@ more:
 | Port | Protocol | Service | When |
 |---|---|---|---|
 | `spec.registry.port` (9000) | HTTPS | local registry (zot, or Harbor on 8443) | after `kiti init` |
-| 6385 | HTTPS | Ironic API | `os: pxe`, `cluster: capi` |
-| 6180 | HTTPS | Ironic image server (IPA, OS images) | `os: pxe`, `cluster: capi` |
+| 6385 (`ironicApiPort`) | HTTPS | Ironic API and OS images | `os: pxe`, `cluster: capi` |
+| 6180 (`ironicHttpPort`) | **HTTP** | iPXE scripts, deploy kernel and ramdisk | `os: pxe`, `cluster: capi` |
 | 67, 69 | UDP | DHCP and TFTP, on the provisioning interface only | `os: pxe`, `cluster: capi` |
 | `portMappings` | TCP | KIND node ports, on loopback unless the kit says otherwise | `cluster: kind` |
 
-Every TCP service uses TLS with a certificate from the workspace CA. The
+Every TCP service except the iPXE server (6180) uses TLS with a certificate from the
+workspace CA. The
 registry refuses anonymous access. DHCP and TFTP are unauthenticated by
 nature: keep the provisioning network isolated.
 

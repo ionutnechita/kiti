@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use kiti_api::v1alpha1::{Executor, Node};
 use kiti_exec::Local;
-use kiti_executor::{ExecutorError, ImagePusher, Inventory, RunOptions, Runner, Status, Target};
+use kiti_executor::{
+    ExecutorError, ImageExporter, ImagePusher, Inventory, RunOptions, Runner, Status, Target,
+};
 use serde_json::json;
 
 fn node(name: &str, ip: &str, roles: &str, labels: &str) -> Node {
@@ -351,4 +353,125 @@ async fn push_image_fetches_the_archive_and_hands_it_to_the_pusher() {
         panic!("{rep}");
     };
     assert!(cmds[0].starts_with("push image"), "{cmds:?}");
+}
+
+#[tokio::test]
+async fn push_image_from_the_local_store() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: push
+      targets: { day0: true }
+      commands:
+        - { type: pushImage, localImage: "sensor:{{ vars.v }}", image: "apps/sensor:{{ vars.v }}" }
+"#,
+    );
+    let pushed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = pushed.clone();
+    let mut o = opts(d.path());
+    o.vars.insert("v".into(), json!("1.4.0"));
+    o.pusher = Some(ImagePusher(Arc::new(move |data, image| {
+        log.lock().unwrap().push((data, image.clone()));
+        Box::pin(async move { Ok(format!("reg/{image}")) })
+    })));
+    // No runtime: the command fails.
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    assert!(!rep.success());
+    o.exporter = Some(ImageExporter(Arc::new(|image| {
+        Box::pin(async move { Ok(format!("tar of {image}").into_bytes()) })
+    })));
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    assert_eq!(
+        *pushed.lock().unwrap(),
+        [(
+            b"tar of sensor:1.4.0".to_vec(),
+            "apps/sensor:1.4.0".to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn push_image_needs_one_source_and_local_needs_day0() {
+    for (cmd, targets) in [
+        (r#"{ type: pushImage, image: "a:1" }"#, "{ day0: true }"),
+        (
+            r#"{ type: pushImage, archive: x.tar, localImage: a, image: "a:1" }"#,
+            "{ day0: true }",
+        ),
+        (
+            r#"{ type: pushImage, localImage: a, image: "a:1" }"#,
+            "{ roles: [worker] }",
+        ),
+    ] {
+        let s = spec(&format!(
+            "  steps:\n    - name: p\n      targets: {targets}\n      commands: [{cmd}]\n"
+        ));
+        let err = kiti_executor::validate_spec(&s.spec).unwrap_err();
+        assert!(matches!(err, ExecutorError::Invalid(_)), "{cmd}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn command_when_skips_single_commands() {
+    let d = tempfile::tempdir().unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: mark
+      targets: { roles: [worker] }
+      commands:
+        - { type: run, argv: [touch, "{{ vars.dir }}/all-{{ target }}"] }
+        - type: run
+          when: node.labels.gpu is defined
+          argv: [touch, "{{ vars.dir }}/gpu-{{ target }}"]
+        - type: put
+          when: target == "w-2"
+          dst: "{{ vars.dir }}/put-{{ target }}"
+          content: x
+"#,
+    );
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    for (f, want) in [
+        ("all-w-1", true),
+        ("all-w-2", true),
+        ("gpu-w-1", true),
+        ("gpu-w-2", false),
+        ("put-w-1", false),
+        ("put-w-2", true),
+    ] {
+        assert_eq!(exists(d.path(), f), want, "{f}");
+    }
+    // Dry run shows what is skipped; a bad expression fails the target.
+    let dry = RunOptions {
+        dry_run: true,
+        ..opts(d.path())
+    };
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &dry)
+        .await
+        .unwrap();
+    let Status::Planned(cmds) = &rep.steps[0].results[1].status else {
+        panic!("{rep}");
+    };
+    assert_eq!(cmds[1], "skipped command 2 (when)", "{cmds:?}");
+    let bad = spec(
+        "  steps:\n    - name: b\n      targets: { day0: true }\n      commands: [{ type: run, when: 'node.', argv: ['true'] }]\n",
+    );
+    let rep = Runner::default()
+        .run(&bad.spec, &inventory(), &opts(d.path()))
+        .await
+        .unwrap();
+    assert!(!rep.success(), "{rep}");
 }

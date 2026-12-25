@@ -205,15 +205,15 @@ async fn port_checks(l: &LoadedKit) -> Vec<Check> {
     let tcp = proc_net(&["tcp", "tcp6"], false);
     let udp = proc_net(&["udp", "udp6"], true);
     let mut out = Vec::new();
-    if network_of(l).is_some() {
+    if let Some(net) = network_of(l) {
         let wanted = [
             check::WantedPort {
-                port: kiti_ironic::API_PORT,
+                port: net.api_port(),
                 udp: false,
                 what: "Ironic API",
             },
             check::WantedPort {
-                port: kiti_ironic::HTTP_PORT,
+                port: net.http_port(),
                 udp: false,
                 what: "Ironic HTTP (iPXE)",
             },
@@ -318,7 +318,39 @@ fn kit_checks(l: &LoadedKit) -> Vec<Check> {
     if let Some(net) = &network_of(l) {
         out.push(check::dhcp_range(net));
     }
+    // KIND nodes are containers: `KubeVirt` uses the host's /dev/kvm.
+    if matches!(l.kit.spec.cluster, Cluster::Kind(_)) && wants_kvm(l) {
+        let probe = if Path::new("/dev/kvm").exists() {
+            "kvm"
+        } else if std::fs::read_to_string("/proc/cpuinfo")
+            .is_ok_and(|c| c.split_whitespace().any(|w| w == "vmx" || w == "svm"))
+        {
+            "cpu"
+        } else {
+            "none"
+        };
+        out.push(check::kvm("host", probe));
+    }
     out
+}
+
+/// A `KubeVirt` service is selected.
+fn wants_kvm(l: &LoadedKit) -> bool {
+    l.kit
+        .spec
+        .services
+        .selected
+        .iter()
+        .any(|s| s.enabled && matches!(s.name.as_str(), "kubevirt" | "kubevirt-operator"))
+}
+
+/// An SR-IOV policy hands VFs to pods through `vfio-pci`.
+fn wants_iommu(l: &LoadedKit) -> bool {
+    l.kit.spec.extensions.sriov.as_ref().is_some_and(|s| {
+        s.policies
+            .iter()
+            .any(|p| p.device_type == kiti_api::v1alpha1::SriovDeviceType::VfioPci)
+    })
 }
 
 fn validation(l: &LoadedKit) -> Check {
@@ -886,6 +918,29 @@ async fn node_checks(kit: &LoadedKit, node: &Node) -> Vec<Check> {
     let provider = kit.kit.spec.cluster.provider_name();
     if matches!(provider, "kubeadm" | "rke2") {
         out.extend(provider_checks(kit, &session, name, provider).await);
+    }
+    let probes = [
+        (wants_kvm(kit), ids::NODE_KVM, check::KVM_SCRIPT),
+        (wants_iommu(kit), ids::NODE_IOMMU, check::IOMMU_SCRIPT),
+    ];
+    for (wanted, id, script) in probes {
+        if !wanted {
+            continue;
+        }
+        let probe = session
+            .exec(&Cmd::new(["sh", "-c", script]).timeout(COMMAND_TIMEOUT))
+            .await;
+        out.push(match probe {
+            Ok(o) if o.success() && id == ids::NODE_KVM => check::kvm(name, &o.stdout_str()),
+            Ok(o) if o.success() => check::iommu(name, &o.stdout_str()),
+            Ok(o) => Check::warn(
+                id,
+                format!("probe exited {:?}", o.code),
+                "check `sh` on the node",
+            )
+            .on(name),
+            Err(e) => Check::fail(id, one_line(&e), "check the SSH session").on(name),
+        });
     }
     out
 }

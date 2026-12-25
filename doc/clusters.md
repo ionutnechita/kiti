@@ -65,8 +65,17 @@ spec:
 - Every node's containerd trusts the Day-0 registry (kiti CA, registry
   login) and mirrors `docker.io`, `registry.k8s.io`, `quay.io`, `ghcr.io`
   and `gcr.io` through it (`<registry>/<upstream>/<repository>`), falling
-  back to the upstream for images not mirrored. After `kiti service build`
-  the cluster deploys without internet access.
+  back to the upstream for images not mirrored. Every other registry kiti mirrored images from (recorded in
+  `.kiti/run/mirrored-registries.json`) or has a login for (`spec.registry.upstream`) is
+  mirrored too; a registry first seen after the cluster was built triggers a warning: run
+  `kiti cluster build` again, or run `kiti service build` before `cluster build`. After
+  `kiti service build` the cluster deploys without internet access.
+- With more than one control-plane node, `kind` runs a load balancer in front
+  of them (`docker.io/envoyproxy/envoy:v1.36.2`, the image the pinned `kind`
+  names). kiti pins it by digest and treats it like the node image:
+  `--download-only` mirrors it, and `cluster build` loads it from the host store
+  or the Day-0 registry and tags it for `kind`, so an HA KIND cluster also
+  builds offline.
 - KIND clusters cannot change in place: a changed topology is reported;
   remove and build again.
 - Podman is used when it is the selected container runtime.
@@ -128,7 +137,8 @@ spec:
   `labels`; on servers also `tls-san`, `cni`, `cluster-cidr`, `service-cidr`)
   and `/etc/rancher/rke2/registries.yaml`: `docker.io`, `registry.k8s.io`,
   `quay.io`, `ghcr.io` and `gcr.io` are pulled through the Day-0 registry
-  (`<registry>/<upstream>/<repository>`, kiti CA, registry login).
+  (`<registry>/<upstream>/<repository>`, kiti CA, registry login), and so is
+  every other registry kiti mirrored images from (see KIND above).
 - Nodes with `control-plane` and `etcd` run `rke2-server`; RKE2 always runs
   both together, so a node with only one of them is rejected. Other nodes run
   `rke2-agent`. The first control-plane node creates the cluster; the other
@@ -250,6 +260,14 @@ node: CAPM3 keeps prefixed labels in sync, and kiti also sets every label on
 the Node once it is Ready. The number of control-plane nodes (`control-plane` + `etcd`) must be
 odd.
 
+Every node's `ssh.user` is created on the machine with the public half of its
+`ssh.key` (kiti reads the private key at build time and never stores it),
+passwordless `sudo` and a locked password; the nodes of one role share their
+bootstrap data, so each of them accepts every key of that role. Without
+`ssh.key` a node gets no login (`capi.login` warning) and `kiti exec` cannot
+reach it. Host keys are not pinned for these nodes: add them to `known_hosts`,
+or pass `--accept-new-host-keys` once.
+
 `kiti cluster build`:
 
 1. starts a local management cluster (`<kit>-mgmt`, KIND); its kubeconfig
@@ -285,6 +303,24 @@ VIP). With the bare-metal lab (`cargo xtask bmc`, see [os.md](os.md)) the
 KIND node container is attached to the lab network by hand:
 `docker network connect <prefix>-net <kit>-mgmt-control-plane`.
 
+### Your own management cluster
+
+```yaml
+cluster:
+  provider: capi
+  management:
+    kubeconfig: {file: /home/me/.kube/mgmt.yaml}   # read on every use; certificates embedded
+    context: mgmt                                   # optional
+```
+
+With `management`, kiti starts no local KIND cluster: it installs its pinned
+providers into that cluster and applies the hosts and cluster objects there.
+`kiti cluster remove` deletes the workload cluster's objects (and so
+deprovisions the hosts) but never the management cluster or its providers. The
+cluster must reach the Day-0 host (Ironic on its API and HTTP ports, 6385 and
+6180 by default); its own nodes pull images from wherever they are configured
+to. Use a cluster with no other Cluster API providers installed.
+
 ## Existing clusters (`provider: existing`)
 
 Deploys services on a cluster kiti did not build:
@@ -310,6 +346,51 @@ cluster pulls from wherever its container runtime is configured to. Point it
 at the Day-0 registry yourself for offline operation. There is deliberately no
 global `--kubeconfig` flag: the provider is the one way to name a foreign
 cluster.
+
+## Cluster plugins (`provider: plugin`)
+
+```yaml
+cluster:
+  provider: plugin
+  path: plugins/acme-cluster      # relative to the kit file
+  sha256: 3f5c…                   # sha256sum FILE; checked before every start
+  namespace: acme                 # provides acme.build and acme.remove
+  version: v1.35.1                # optional, passed on in the kit
+  config: {region: edge-1, token: {env: ACME_TOKEN}}
+```
+
+`kiti cluster build` and `join` call `<namespace>.build`; `remove` calls
+`<namespace>.remove`, over the protocol in [plugins.md](plugins.md). Both get
+`{"config": …, "nodes": [names]}` (no names means the whole cluster) and the
+kit in `context.kit`, with secrets as references. `build` answers
+`{"kubeconfig": "<YAML>", "version"?: "…", "outcome"?: "created|changed|unchanged"}`;
+kiti stores the kubeconfig (0600) like every provider, so `cluster kubeconfig`,
+`status` and `service *` work as usual. `remove` answers `{"removed"?: bool}`;
+after removing the whole cluster kiti deletes the stored kubeconfig.
+`--download-only` is not supported.
+
+## Nodes kiti does not install (e.g. armv7)
+
+```sh
+kiti cluster join-command -k kit.yaml --node arm-1 > join.sh   # kubeadm or rke2 clusters
+kiti -o json cluster join-command -k kit.yaml                   # files and commands as JSON
+```
+
+For a worker kiti cannot install itself (another architecture, a board
+prepared by hand), kiti prints a `sh` script to run as root on it. For kubeadm
+it holds a fresh bootstrap token (valid `--ttl-hours`, default 24), the CA pin
+(`--discovery-token-ca-cert-hash`), containerd's configuration with the Day-0
+registry mirrors, CA and login, the kernel modules and sysctls, and
+`kubeadm join`. For RKE2 it holds `/etc/rancher/rke2/config.yaml` (first
+server on port 9345, the join token), `registries.yaml` and the registry CA,
+then starts `rke2-agent`. Only workers join this way.
+
+The node must already run containerd plus this release's kubeadm and kubelet
+(or this RKE2 release). The script holds secrets: it goes to stdout only and is
+never logged; keep it private and delete it after use. Upstream Kubernetes
+publishes no 32-bit ARM (`linux/arm`) binaries for the releases kiti pins, and
+RKE2 has no armv7 build either: an armv7 board needs a kubelet and containerd
+built for it at the cluster's version, and can join only a kubeadm cluster.
 
 ## End to end
 

@@ -3,7 +3,9 @@
 Workflow steps can use plugins that are separate executables, written in any
 language. kiti runs a plugin only when the workflow declares it and its
 SHA-256 matches. A step then uses it exactly like a built-in plugin: templated
-inputs, `needs`, retries, timeouts and resume all work the same way.
+inputs, `needs`, retries, timeouts and resume all work the same way. The same
+protocol also builds clusters: see
+[Cluster plugins](clusters.md#cluster-plugins-provider-plugin).
 
 ```yaml
 spec:

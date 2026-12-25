@@ -141,7 +141,38 @@ file. `kiti kit validate` checks the chain (error `pki.issuer`). It also warns
 no issuer is given. `issuer` requires `ca`, and is ignored without
 cert-manager.
 
+`algorithm: ecdsa-p256 | ecdsa-p384` sets the key algorithm of a CA kiti
+generates (at `kiti init`, or by `kiti pki rotate --ca`); the default is
+ECDSA P-384. Certificates kiti issues follow the CA's key algorithm. An existing
+CA keeps its key until it is rotated (a different `algorithm` is a warning), and
+`algorithm` is ignored when the kit brings its own `ca` (warning
+`pki.algorithm`).
+
 ## Nodes
+
+### Node defaults
+
+`spec.nodeDefaults.ssh` (`user`, `port`, `key`, `password`, `jump`) is
+inherited by every node:
+
+```yaml
+spec:
+  nodeDefaults:
+    ssh: {user: kiti, key: {file: ~/.ssh/kiti_ed25519}, jump: {node: bastion}}
+  nodes:
+    - {name: bastion, address: 203.0.113.10, roles: [control-plane, etcd]}
+    - {name: w-1, address: 10.0.0.21, roles: [worker], ssh: {port: 2222}}
+    - {name: lab, address: 10.0.0.99, roles: [worker], ssh: {user: root, password: {env: LAB_PW}}}
+```
+
+A node without `ssh` gets the defaults whole; a node with `ssh` gets the fields
+it leaves out. `key` and `password` count as one setting (a node that sets
+either inherits neither), `jump` is taken whole, and the node a default
+`jump.node` names does not jump through itself. `ssh: null` opts a node out.
+Host keys (`hostKey`) are per node and have no default. `kit render` shows the
+merged nodes.
+
+### Node fields
 
 - `ssh.jump`: `{node: <name>}` or `{address, port, user, key|password,
   hostKey}`. One hop. The jump host's key must be pinned or already in
@@ -206,6 +237,11 @@ Mirroring also reads static logins from `$REGISTRY_AUTH_FILE`, else
 With `backend: harbor`, kiti creates a private project per source registry
 (`docker.io`, `registry.k8s.io`, …) before pushing.
 
+`registry: {backend: harbor, trivy: true}` adds Trivy vulnerability scanning
+(the `trivy-adapter` service, pinned by digest, becomes Harbor's default
+scanner). Trivy downloads its vulnerability database from the internet.
+`trivy` is a warning (`registry.trivy`) with other backends.
+
 ## Validation codes
 
 `kiti kit validate` reports every finding at once; `--strict` makes warnings fatal;
@@ -244,7 +280,14 @@ With `backend: harbor`, kiti creates a private project per source registry
 | `rke2.version`, `rke2.roles`, `rke2.config-reserved`, `kubeadm.token`, `kubeadm.etcd`, `kubeadm.reserved`, `kubeadm.preflight` | error | provider settings: pinned version, roles, keys kiti owns, token format, etcd topology, preflight names |
 | `capi.version`, `capi.control-planes`, `capi.roles`, `capi.os` | error | Cluster API: pinned RKE2 version, odd number of control planes, roles, no `spec.os` with `capi` |
 | `metal3.address-range`, `metal3.network`, `metal3.duplicate-mac`, `metal3.root-device` | error | Metal3: node addresses in the network and outside the DHCP range, unique MACs, root device path |
-| `os.ssh`, `os.ssh.key`, `os.ssh.user`, `os.bmc`, `os.bmc.address`, `os.address`, `os.address.range`, `os.network.prefix`, `os.network.range` | error | PXE: SSH access, BMC address per protocol, static address in the network and outside the DHCP range |
+| `os.bmc.manual` | warning | a PXE node without `bmc` is powered on and off by hand |
+| `os.node-images` | error | `spec.os.nodeImages` names an unknown node |
+| `ironic.ports` | error / warning | error: an Ironic port is 0, or both are equal; warning: one equals the registry port |
+| `capi.login` | warning | a Cluster API node without `ssh.user` and `ssh.key` gets no login |
+| `plugin.sha256`, `plugin.namespace` | error | cluster plugin: a SHA-256 pin and a valid namespace |
+| `pki.algorithm` | warning | `algorithm` is ignored with your own `ca` |
+| `registry.trivy` | warning | `trivy` needs `backend: harbor` |
+| `os.ssh`, `os.ssh.key`, `os.ssh.user`, `os.bmc.address`, `os.address`, `os.address.range`, `os.network.prefix`, `os.network.range` | error | PXE: SSH access, BMC address per protocol, static address in the network and outside the DHCP range |
 | `os.ssh.host-key` | error | PXE nodes must not pin `ssh.hostKey`: kiti generates and pins it |
 | `os.root-device`, `os.kernel-args`, `os.packages`, `os.user-data` | error | PXE customisation: device path, argument and package syntax, `userData` must not set keys kiti owns |
 | `node.labels` | error | node labels must not override kiti's own labels |

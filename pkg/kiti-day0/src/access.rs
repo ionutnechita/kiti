@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! How later phases reach the registry `init` set up (or the external one).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kiti_api::v1alpha1::{Kit, RegistryBackend};
 use kiti_artifact::{DownloaderOptions, ExplicitProxy};
@@ -28,6 +28,13 @@ pub struct RegistryAccess {
     pub backend: RegistryBackend,
     /// How kiti reaches the internet from the Day-0 host.
     pub upstream: Upstream,
+    /// Upstream registries nodes pull through this registry besides
+    /// [`crate::MIRRORED_UPSTREAMS`]: those kiti mirrored images from and
+    /// those of `spec.registry.upstream`.
+    pub mirrors: BTreeSet<String>,
+    /// Where [`crate::mirror_images`] records the registries it copies
+    /// from (`.kiti/run/mirrored-registries.json`); `None`: nowhere.
+    pub mirrors_file: Option<PathBuf>,
 }
 
 impl fmt::Debug for RegistryAccess {
@@ -38,7 +45,8 @@ impl fmt::Debug for RegistryAccess {
             .field("credentials", &self.credentials)
             .field("backend", &self.backend)
             .field("upstream", &self.upstream)
-            .finish()
+            .field("mirrors", &self.mirrors)
+            .finish_non_exhaustive()
     }
 }
 
@@ -65,6 +73,23 @@ impl fmt::Debug for Upstream {
 }
 
 impl RegistryAccess {
+    /// Every upstream registry nodes pull through this registry: the
+    /// built-in ones and [`Self::mirrors`], sorted, without the registry
+    /// itself.
+    pub fn mirrored_upstreams(&self) -> Vec<crate::MirroredUpstream> {
+        let own = self.host.to_ascii_lowercase();
+        let mut hosts: BTreeSet<String> = crate::MIRRORED_UPSTREAMS
+            .iter()
+            .map(|(h, _)| (*h).to_owned())
+            .collect();
+        hosts.extend(self.mirrors.iter().map(|h| h.to_ascii_lowercase()));
+        hosts
+            .iter()
+            .filter(|h| **h != own)
+            .map(|h| crate::MirroredUpstream::new(h))
+            .collect()
+    }
+
     /// Download options honouring the kit's proxy; the registry is always
     /// reached directly.
     pub fn downloader_options(&self) -> DownloaderOptions {
@@ -164,12 +189,15 @@ pub fn registry_access(loaded: &LoadedKit) -> Result<RegistryAccess, Day0Error> 
             None => None,
         };
         let upstream = upstream(loaded, loaded.kit.spec.host.address, &host)?;
+        let (mirrors, mirrors_file) = mirrors(loaded, &ws);
         return Ok(RegistryAccess {
             host,
             ca_pem,
             credentials,
             backend: reg.backend,
             upstream,
+            mirrors,
+            mirrors_file,
         });
     }
     let state = Day0State::load(&ws.run_dir())?.ok_or(Day0Error::NotInitialized)?;
@@ -179,13 +207,34 @@ pub fn registry_access(loaded: &LoadedKit) -> Result<RegistryAccess, Day0Error> 
         .trust_bundle()?
         .ok_or(Day0Error::NotInitialized)?;
     let upstream = upstream(loaded, Some(state.host_address), &state.registry)?;
+    let (mirrors, mirrors_file) = mirrors(loaded, &ws);
     Ok(RegistryAccess {
         host: state.registry,
         ca_pem: Some(ca.into_bytes()),
         credentials,
         backend: reg.backend,
         upstream,
+        mirrors,
+        mirrors_file,
     })
+}
+
+/// Recorded registries plus those the kit has logins for.
+fn mirrors(loaded: &LoadedKit, ws: &Workspace) -> (BTreeSet<String>, Option<PathBuf>) {
+    let file = ws
+        .run_dir()
+        .join(crate::containerd::MIRRORED_REGISTRIES_FILE);
+    let mut hosts = crate::containerd::recorded_registries(&file);
+    hosts.extend(
+        loaded
+            .kit
+            .spec
+            .registry
+            .upstream
+            .iter()
+            .map(|u| u.host.to_ascii_lowercase()),
+    );
+    (hosts, Some(file))
 }
 
 /// Like [`registry_access`], but read-only: `None` when `kiti init` has not

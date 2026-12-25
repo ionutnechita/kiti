@@ -30,6 +30,7 @@ fn cluster(extra: &str) -> String {
 fn node(i: u8, roles: &str, mac: &str) -> String {
     format!(
         "    - {{name: n{i}, address: 10.0.0.{i}, roles: [{roles}], mac: '{mac}', \
+         ssh: {{user: kiti, key: {{env: K}}}}, \
          bmc: {{address: 'redfish+http://10.0.0.1:8000/redfish/v1/Systems/{i}', username: admin, password: {{env: P}}}}}}\n"
     )
 }
@@ -71,6 +72,16 @@ fn hosts_need_bmc_mac_and_static_addresses() {
     ] {
         assert!(c.contains(&code), "{code}: {c:?}");
     }
+}
+
+#[test]
+fn nodes_without_a_login_key_are_flagged() {
+    let with_key = node(1, "control-plane, etcd", "52:54:00:00:00:01");
+    let no_key = node(2, "worker", "52:54:00:00:00:02").replace(", key: {env: K}", "");
+    let no_ssh =
+        node(3, "worker", "52:54:00:00:00:03").replace("ssh: {user: kiti, key: {env: K}}, ", "");
+    let c = codes(&cluster(""), &(with_key + &no_key + &no_ssh), "");
+    assert_eq!(c.iter().filter(|c| **c == "capi.login").count(), 2, "{c:?}");
 }
 
 #[test]

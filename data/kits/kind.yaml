@@ -26,6 +26,7 @@ spec:
         enabled: false   # too heavy for a laptop
       - name: local-path-provisioner
         enabled: false   # KIND ships its own default StorageClass
+      - name: portainer   # web UI: kubectl -n portainer port-forward svc/portainer 9443
   extensions:
     cpuManager:
       policy: static

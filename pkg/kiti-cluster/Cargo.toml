@@ -18,16 +18,23 @@ kiti-kind.workspace = true
 kiti-kube.workspace = true
 kiti-kubeadm.workspace = true
 kiti-nodes.workspace = true
+kiti-plugin.workspace = true
 kiti-rke2.workspace = true
 kiti-service.workspace = true
 miette.workspace = true
 secrecy.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 serde_norway.workspace = true
 thiserror.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+hex.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

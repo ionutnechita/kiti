@@ -92,11 +92,34 @@ BMC addresses: `redfish://`, `redfish+https://` (TLS verified against
 | `irmc` | — | — | refused (`os.bmc.protocol`, `metal3.bmc.protocol`): the bundled Ironic has no iRMC driver; iRMC S5 and later speak Redfish, use `redfish` |
 | `ipmi` | `ipmi` | iPXE | no |
 
-Nodes without a BMC are rejected (`os.bmc`). If Ironic cannot verify a BMC
-(address, credentials or certificate), `kiti os provision` stops with
-`kiti::os::bmc` and Ironic's reason.
+If Ironic cannot verify a BMC (address, credentials or certificate),
+`kiti os provision` stops with `kiti::os::bmc` and Ironic's reason.
 
-Findings: `os.bmc`, `os.bmc.address`, `os.bmc.protocol`, `os.ssh`, `os.ssh.key`, `os.ssh.user`,
+### Machines without a BMC
+
+A node without `bmc` is provisioned by hand (Ironic `manual-management`):
+`kiti os provision` prints `ACTION REQUIRED: power on <node> and boot it from
+the network (PXE)` once Ironic waits for it, then, when the image is written and
+the machine powered itself off, `power it on again, from its disk`. kiti waits
+up to two hours for each step. `kiti os deprovision` asks you to power it off.
+`kit validate` warns (`os.bmc.manual`). In workflows (`os.provision`) the
+requests are logged as warnings.
+
+### Per-node images
+
+`nodeImages: {bm-2: {url: …, checksum: sha256:…}}` under `spec.os` gives a node
+its own image instead of `image` (`os.node-images` if the node is unknown).
+Each distinct image is downloaded and served once.
+
+### Provisioning network
+
+If `interface` does not carry `address`, kiti adds it (a short-lived container
+with only `NET_ADMIN` in the host network) and removes it when Ironic stops or
+at `kiti deinit`; an address you configured is never touched.
+`ironicApiPort` (default 6385, HTTPS API and OS images) and `ironicHttpPort`
+(default 6180, plain HTTP for iPXE) change the ports (`ironic.ports`).
+
+Findings: `os.bmc.manual`, `os.node-images`, `ironic.ports`, `os.bmc.address`, `os.bmc.protocol`, `os.ssh`, `os.ssh.key`, `os.ssh.user`,
 `os.ssh.host-key`, `os.address`, `os.address.range`, `os.network.prefix`,
 `os.network.range`, `os.mac`, `image.checksum`.
 

@@ -168,7 +168,8 @@ impl Pki {
         };
 
         tracing::info!(bundle = name, %reason, "issuing certificate");
-        let generated = cert::new_leaf(&ca.issuer, ca.not_after, opts, &sans, now)?;
+        let alg = ca.algorithm_for(opts.algorithm);
+        let generated = cert::new_leaf(&ca.issuer, ca.not_after, opts, alg, &sans, now)?;
         make_private_dir(&self.root)?;
         make_private_dir(&dir)?;
         write(&paths.key, &generated.key_pem, MODE_SECRET)?;
@@ -211,7 +212,8 @@ impl Pki {
             }
         };
         tracing::info!(bundle = name, %reason, "issuing intermediate CA");
-        let generated = cert::new_intermediate(&ca.issuer, ca.not_after, opts, now)?;
+        let alg = ca.algorithm_for(opts.algorithm);
+        let generated = cert::new_intermediate(&ca.issuer, ca.not_after, opts, alg, now)?;
         make_private_dir(&self.root)?;
         make_private_dir(&dir)?;
         write(&paths.key, &generated.key_pem, MODE_SECRET)?;
@@ -232,6 +234,8 @@ pub struct Ca {
     not_after: OffsetDateTime,
     /// `pathLenConstraint`; `None` when unconstrained.
     path_len: Option<u32>,
+    /// Algorithm of the CA key, when it is one kiti generates.
+    algorithm: Option<KeyAlgorithm>,
     issuer: Issuer<'static, KeyPair>,
 }
 
@@ -280,6 +284,7 @@ impl Ca {
         if not_after - now < lifetime / 10 {
             tracing::warn!(%not_after, "workspace CA expires soon; plan a rotation");
         }
+        let algorithm = KeyAlgorithm::of_key(&key);
         let issuer = Issuer::from_ca_cert_der(&cert_der, key)
             .map_err(|e| e.to_string())
             .map_err(corrupt(&cert_path))?;
@@ -292,8 +297,36 @@ impl Ca {
             key_path,
             not_after,
             path_len,
+            algorithm,
             issuer,
         })
+    }
+
+    /// Algorithm of the CA key; `None` for kinds kiti does not generate
+    /// (an imported RSA CA).
+    pub fn key_algorithm(&self) -> Option<KeyAlgorithm> {
+        self.algorithm
+    }
+
+    /// The algorithm of certificates it issues: `requested`, else its own,
+    /// else the default.
+    pub(crate) fn algorithm_for(&self, requested: Option<KeyAlgorithm>) -> KeyAlgorithm {
+        requested.or(self.algorithm).unwrap_or_default()
+    }
+
+    /// Whether a certificate with a key of algorithm `have` still fits
+    /// `requested`. Without a request, under a CA of a kind kiti does not
+    /// generate, any key kiti generates is kept: a new default never
+    /// reissues existing certificates.
+    pub(crate) fn keeps(
+        &self,
+        requested: Option<KeyAlgorithm>,
+        have: Option<KeyAlgorithm>,
+    ) -> bool {
+        match requested.or(self.algorithm) {
+            Some(want) => have == Some(want),
+            None => have.is_some(),
+        }
     }
 
     pub fn cert_pem(&self) -> &str {
@@ -523,7 +556,7 @@ fn check_leaf(
     if !cert::key_matches(&key, &x509) {
         return Err(IssueReason::KeyMismatch);
     }
-    if KeyAlgorithm::of_key(&key) != Some(opts.algorithm) {
+    if !ca.keeps(opts.algorithm, KeyAlgorithm::of_key(&key)) {
         return Err(IssueReason::AlgorithmChanged);
     }
 
@@ -584,7 +617,7 @@ fn check_intermediate(
     if !cert::key_matches(&key, &x509) {
         return Err(IssueReason::KeyMismatch);
     }
-    if KeyAlgorithm::of_key(&key) != Some(opts.algorithm) {
+    if !ca.keeps(opts.algorithm, KeyAlgorithm::of_key(&key)) {
         return Err(IssueReason::AlgorithmChanged);
     }
     let ca_x509 = cert::parse_der(&ca.cert_der).map_err(IssueReason::Unreadable)?;

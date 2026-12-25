@@ -58,6 +58,13 @@
             "type": {
               "type": "string",
               "const": "run"
+            },
+            "when": {
+              "description": "minijinja expression, like a step's `when`: the command is skipped\non targets where it is false.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false,
@@ -93,6 +100,13 @@
             "type": {
               "type": "string",
               "const": "script"
+            },
+            "when": {
+              "description": "minijinja expression, like a step's `when`: the command is skipped\non targets where it is false.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false,
@@ -135,6 +149,13 @@
             "type": {
               "type": "string",
               "const": "put"
+            },
+            "when": {
+              "description": "minijinja expression, like a step's `when`: the command is skipped\non targets where it is false.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false,
@@ -162,6 +183,13 @@
             "type": {
               "type": "string",
               "const": "fetch"
+            },
+            "when": {
+              "description": "minijinja expression, like a step's `when`: the command is skipped\non targets where it is false.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false,
@@ -176,12 +204,22 @@
           "type": "object",
           "properties": {
             "archive": {
-              "description": "Archive path on the target (templated). It must hold one image.",
-              "type": "string"
+              "description": "Archive path on the target (templated). It must hold one image.\nExactly one of `archive` / `localImage`.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "image": {
               "description": "Repository and tag in the Day-0 registry (templated), e.g.\n`apps/sensor:1.4.0`.",
               "type": "string"
+            },
+            "localImage": {
+              "description": "Image in the Day-0 host's container runtime (templated), e.g.\n`sensor:1.4.0` after a local `docker build`. Only in steps that\ntarget `day0`.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "sudo": {
               "description": "Read the archive as root.",
@@ -191,12 +229,18 @@
             "type": {
               "type": "string",
               "const": "pushImage"
+            },
+            "when": {
+              "description": "minijinja expression, like a step's `when`: the command is skipped\non targets where it is false.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false,
           "required": [
             "type",
-            "archive",
             "image"
           ]
         }

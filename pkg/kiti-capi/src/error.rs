@@ -19,6 +19,13 @@ pub enum CapiError {
     #[diagnostic(code(kiti::capi::node))]
     NodeField { node: String, field: &'static str },
 
+    #[error("node `{node}`: `ssh.key`: {reason}")]
+    #[diagnostic(
+        code(kiti::capi::login_key),
+        help("the node's login user is created with this key's public half")
+    )]
+    LoginKey { node: String, reason: String },
+
     #[error("no node has role `control-plane`")]
     #[diagnostic(code(kiti::capi::no_control_plane))]
     NoControlPlane,

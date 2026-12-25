@@ -29,18 +29,20 @@ failed.
 | `registry.port` | local registry | `spec.registry.port` on the host address is free, or held by this workspace's own registry; fail if another process holds it |
 | `registry.reachable` | initialized | `/v2/` over TLS verified against the workspace CA, anonymous access refused, credentials accepted (external registries: not probed) |
 | `provisioning.range` (target: interface) | `os: pxe`, `capi` | DHCP range ascending, inside the subnet, not covering the host's address; gateway inside the subnet |
-| `provisioning.interface` (target: interface) | `os: pxe`, `capi` | the interface exists and carries `address`; warn on a prefix mismatch or a down link |
+| `provisioning.interface` (target: interface) | `os: pxe`, `capi` | the interface exists; warn when it lacks `address` (kiti adds it), on a prefix mismatch or a down link |
 | `node.bmc` (target: node) | nodes with `bmc` on bare metal | the Redfish service root answers (TLS verified unless `bmc.insecure`) and the system resource accepts the credentials (reports the power state); IPMI is not probed |
 | `node.tcp` (target: node) | nodes with `ssh`\* | the SSH port accepts connections |
 | `node.ssh` (target: node) | nodes with `ssh`\* | login with the pinned or known host key; **unknown host key** and **host key mismatch** fail with a hint |
 | `node.sudo` (target: node) | nodes with `ssh`\* | `sudo -n true` succeeds |
 | `node.arch` (target: node) | nodes with `ssh`\* | `uname -m` is amd64 or arm64 |
 | `host.cpu` | always | CPU count (warn below 2) and architecture (fail unless x86-64 or arm64) |
-| `host.ports` | `os: pxe`, `capi`, `kind` | Ironic 6385/6180 (TCP), DHCP 67 and TFTP 69 (UDP), KIND `portMappings`: free, or held by kiti |
+| `host.ports` | `os: pxe`, `capi`, `kind` | Ironic `ironicApiPort`/`ironicHttpPort` (6385/6180 by default, TCP), DHCP 67 and TFTP 69 (UDP), KIND `portMappings`: free, or held by kiti |
 | `node.jump` (target: node) | nodes with `ssh.jump` | the jump host accepts TCP |
 | `node.swap` (target: node) | rke2, kubeadm | swap active: warn (kubeadm passes with `disableSwap`, or `failSwapOn: false` plus the ignored `Swap` preflight check) |
 | `node.prereq` (target: node) | rke2, kubeadm | commands and kernel modules the provider needs (iptables or nft, conntrack, socat, ip, mount; overlay, br_netfilter) |
 | `node.time` (target: node) | nodes with `ssh`\* | clock skew against the Day-0 host: warn ≥ 3 s, fail ≥ 60 s |
+| `node.kvm` (target: node) | `kubevirt` selected; nodes with `ssh`\*, or the host for KIND | `/dev/kvm` present; warn with a hint (load `kvm_intel`/`kvm_amd`, enable VT-x/AMD-V, or KubeVirt `useEmulation`) |
+| `node.iommu` (target: node) | a `vfio-pci` SR-IOV policy | IOMMU groups exist; fail with a hint (`intel_iommu=on iommu=pt` or `amd_iommu=on`, through `spec.os.kernelArgs`) |
 
 \* Not for `capi` nodes (empty machines), and for `os: pxe` kits only for
 nodes that are already provisioned.
@@ -169,6 +171,21 @@ are then lost.
 
 ## Log file
 
-`--log-file PATH` (or `KITI_LOG_FILE`) also appends the log to a file, at the
-same level as stderr, with timestamps, no colours and mode 0600. Secrets are
-typed references resolved at use time and are never logged.
+Commands that act on a workspace (`init`, `cluster …`, `service …`, `exec run`,
+`workflow run`, `status`, `pki …`, …) append their log to `.kiti/logs/kiti.log`
+once the workspace exists: mode 0600, timestamps, no colours, at the stderr
+level but at least `info`. A file larger than 10 MiB is moved to `kiti.log.1`
+when kiti starts. `--log-file PATH` (or `KITI_LOG_FILE`) writes elsewhere;
+`--no-log-file`, `--log-file off` or `KITI_LOG_FILE=off` writes none. A failed
+command's error is recorded there as well.
+
+### Redaction
+
+Secrets are typed references resolved at use time and are never logged. Text
+kiti did not write itself (command output, stderr tails, `core.exec` output,
+other programs' errors) is redacted before it reaches the terminal, the log
+file, reports or `-o json`: every secret resolved during the run (and the
+registry password, registry tokens) is replaced by `***`, and so are private
+key blocks, `password=` / `token:` / `client-key-data:`-style pairs,
+`Bearer`/`Basic` credentials and passwords in URLs. This is defence in depth: a
+secret kiti never saw and that has no recognisable shape cannot be recognised.

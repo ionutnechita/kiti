@@ -74,7 +74,8 @@ fn inventory(set: &str) -> Result<Inventory, ServiceError> {
 }
 
 /// Apply one extension's objects (no readiness wait: they describe
-/// hardware the operators configure in their own time).
+/// hardware the operators configure in their own time). kiti renders them,
+/// so a field the operator's CRD does not know is refused, not dropped.
 pub(crate) async fn apply_set(
     client: &KubeClient,
     set: &ObjectSet,
@@ -89,7 +90,7 @@ pub(crate) async fn apply_set(
             .iter()
             .map(|o| serde_json::from_value(o.clone()).expect("rendered objects are objects"))
             .collect();
-        match apply_inventory(client, &inv, namespace, objects, None, opts).await {
+        match apply_inventory(client, &inv, namespace, objects, None, true, opts).await {
             Ok(r) => {
                 return Ok(DeployReport {
                     service: inv.name().to_owned(),

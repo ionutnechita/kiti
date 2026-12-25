@@ -10,7 +10,7 @@ use kiti_config::LoadedKit;
 use kiti_container::{Runtime, RuntimeKind, RuntimePreference};
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
-use kiti_day0::{MirroredImage, RegistryAccess};
+use kiti_day0::{HostImageSource, MirroredImage, RegistryAccess};
 use kiti_exec::{Cmd, Local, Transport};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::KindError;
 use crate::config::kind_config;
 use crate::error::io;
-use crate::tool::{ensure_kind, node_image};
+use crate::tool::{LOAD_BALANCER_IMAGE, LOAD_BALANCER_TAG, ensure_kind, host_images, node_image};
 use kiti_day0::containerd_hosts;
 
 /// Longest a cluster build may take, node image pull included.
@@ -135,6 +135,40 @@ impl Kind {
         Ok(root)
     }
 
+    /// Put every image `kind create` runs into the host store from the
+    /// Day-0 registry when the store lacks it. The load balancer, which
+    /// `kind` runs by tag, is also pulled by digest when the registry lacks
+    /// it, then tagged, so `kind` never resolves the tag upstream.
+    async fn ensure_images(&self, access: &RegistryAccess, image: &str) -> Result<(), KindError> {
+        let runtime = self.runtime_kind().await?;
+        let cli = match runtime {
+            RuntimeKind::Docker => "docker",
+            RuntimeKind::Podman => "podman",
+        };
+        for img in host_images(image, self.spec.control_planes) {
+            let source = kiti_day0::ensure_host_image(&self.ws, runtime, access, img).await?;
+            if img != LOAD_BALANCER_IMAGE {
+                continue;
+            }
+            let by_digest = load_balancer_by_digest();
+            if source == HostImageSource::Upstream {
+                tracing::info!(image = %img, "pulling the KIND load balancer by digest");
+                Local::default()
+                    .run(&Cmd::new([cli, "pull", by_digest.as_str()]).timeout(CREATE_TIMEOUT))
+                    .await?;
+            }
+            Local::default()
+                .run(&Cmd::new([
+                    cli,
+                    "tag",
+                    by_digest.as_str(),
+                    LOAD_BALANCER_TAG,
+                ]))
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Create the cluster, or confirm the existing one matches the kit.
     /// Nodes pull through the registry described by `access`.
     pub async fn build(&self, access: &RegistryAccess) -> Result<BuildReport, KindError> {
@@ -184,8 +218,7 @@ impl Kind {
                 Err(_) => return Err(KindError::Foreign(self.name.clone())),
             }
         } else {
-            kiti_day0::ensure_host_image(&self.ws, self.runtime_kind().await?, access, image)
-                .await?;
+            self.ensure_images(access, image).await?;
             write_atomic(&config_path, config.as_bytes(), MODE_SECRET).map_err(io(&config_path))?;
             let cp = config_path.to_string_lossy().into_owned();
             let mut cmd = self
@@ -236,14 +269,18 @@ impl Kind {
     }
 
     /// Download only: the `kind` binary into the workspace and the node
-    /// image into the Day-0 registry, which [`Kind::build`] loads it from
+    /// image (and the load balancer, with several control-plane nodes)
+    /// into the Day-0 registry, which [`Kind::build`] loads it from
     /// when the host's image store lacks it, so a later build needs no
     /// internet.
     pub async fn fetch(&self, access: &RegistryAccess) -> Result<Vec<MirroredImage>, KindError> {
         let image = node_image(self.spec.version.as_deref())?;
         ensure_kind(&self.ws, &access.downloader_options()).await?;
         let client = kiti_day0::oci_client(access)?;
-        let images = std::collections::BTreeSet::from([image.to_owned()]);
+        let images = host_images(image, self.spec.control_planes)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         Ok(kiti_day0::mirror_images(&client, access, &images).await?)
     }
 
@@ -283,5 +320,27 @@ impl Kind {
             std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
         }
         Ok(existed)
+    }
+}
+
+/// The load balancer as `<repo>@<digest>`, the name it has once loaded.
+fn load_balancer_by_digest() -> String {
+    let (tag, digest) = LOAD_BALANCER_IMAGE
+        .split_once('@')
+        .expect("pinned by digest");
+    let repo = tag.rsplit_once(':').map_or(tag, |(r, _)| r);
+    format!("{repo}@{digest}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_balancer_is_named_by_digest() {
+        assert_eq!(
+            load_balancer_by_digest(),
+            "docker.io/envoyproxy/envoy@sha256:4972515dd9a069b44beb43cebba7851596e72a8c61cd7a7c33d8f48efc5280ba"
+        );
     }
 }

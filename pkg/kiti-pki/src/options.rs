@@ -26,9 +26,10 @@ pub const DEFAULT_CA_COMMON_NAME: &str = "kiti root CA";
 #[non_exhaustive]
 pub enum KeyAlgorithm {
     /// ECDSA on NIST P-256 with SHA-256. Universally supported.
-    #[default]
     EcdsaP256,
-    /// ECDSA on NIST P-384 with SHA-384.
+    /// ECDSA on NIST P-384 with SHA-384. Accepted by every client kiti
+    /// talks to (Go, rustls, OpenSSL, browsers); the default.
+    #[default]
     EcdsaP384,
     /// Ed25519. Not accepted by every TLS client.
     Ed25519,
@@ -92,8 +93,9 @@ pub struct CaOptions {
     pub organization: Option<String>,
     /// Lifetime from issuance. Default: [`DEFAULT_CA_VALIDITY`].
     pub validity: Duration,
-    /// Key algorithm. Default: ECDSA P-256.
-    pub algorithm: KeyAlgorithm,
+    /// Key algorithm. `None`: [`KeyAlgorithm::default`] for a new CA, the
+    /// CA's own for an intermediate.
+    pub algorithm: Option<KeyAlgorithm>,
 }
 
 impl Default for CaOptions {
@@ -102,7 +104,7 @@ impl Default for CaOptions {
             common_name: DEFAULT_CA_COMMON_NAME.to_owned(),
             organization: None,
             validity: DEFAULT_CA_VALIDITY,
-            algorithm: KeyAlgorithm::default(),
+            algorithm: None,
         }
     }
 }
@@ -131,8 +133,10 @@ pub struct LeafOptions {
     pub usage: Usage,
     /// Lifetime from issuance, capped at the CA's expiry. Default: [`DEFAULT_LEAF_VALIDITY`].
     pub validity: Duration,
-    /// Key algorithm. Default: ECDSA P-256.
-    pub algorithm: KeyAlgorithm,
+    /// Key algorithm. `None`: the CA's (or [`KeyAlgorithm::default`] when
+    /// the CA key is of another kind, such as an imported RSA CA), so a
+    /// workspace keeps the algorithm its CA was made with.
+    pub algorithm: Option<KeyAlgorithm>,
     /// Reissue when less than this remains. `None` means the smaller of
     /// [`DEFAULT_RENEW_BEFORE`] and a third of the certificate's lifetime.
     pub renew_before: Option<Duration>,
@@ -147,7 +151,7 @@ impl Default for LeafOptions {
             ip_addresses: Vec::new(),
             usage: Usage::default(),
             validity: DEFAULT_LEAF_VALIDITY,
-            algorithm: KeyAlgorithm::default(),
+            algorithm: None,
             renew_before: None,
         }
     }

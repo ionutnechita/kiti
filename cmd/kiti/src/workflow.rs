@@ -5,6 +5,7 @@ use std::sync::Arc;
 use kiti_api::v1alpha1::Workflow;
 use kiti_config::{Finding, Severity};
 use kiti_core::Workspace;
+use kiti_core::redact::redact;
 use kiti_plugin::Registry;
 use kiti_workflow::{Event, RunOptions, StepStatus, WorkflowError};
 use miette::IntoDiagnostic;
@@ -76,7 +77,8 @@ fn progress(e: &Event) {
             delay,
             error,
         } => eprintln!(
-            "  ↻  {step}: attempt {attempt} failed ({error}); retrying in {}s",
+            "  ↻  {step}: attempt {attempt} failed ({}); retrying in {}s",
+            redact(error),
             delay.as_secs_f32()
         ),
         Event::Finished { step, status } => match status {
@@ -130,11 +132,8 @@ async fn run_workflow(args: &WorkflowRun, output: Output) -> miette::Result<Exit
     });
     let report = kiti_workflow::run(&lw, &registry, &opts).await?;
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&report).into_diagnostic()?
-        ),
-        Output::Text => println!("\n{report}"),
+        Output::Json => println!("{}", crate::redacted_json(&report)?),
+        Output::Text => println!("\n{}", redact(&report.to_string())),
     }
     Ok(if report.success() {
         ExitCode::SUCCESS

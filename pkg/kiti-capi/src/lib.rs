@@ -4,7 +4,8 @@
 //!
 //! - **Management cluster**: a KIND cluster on the Day-0 host
 //!   (`<kit>-mgmt`, through [`kiti_kind`], pulling through the Day-0
-//!   registry); its kubeconfig is kept below `.kiti/run/capi/`.
+//!   registry); its kubeconfig is kept below `.kiti/run/capi/`. Or an
+//!   existing cluster (`spec.cluster.management`), never created or deleted.
 //! - **Providers** ([`providers`]): cert-manager, Cluster API core, the RKE2
 //!   bootstrap and control-plane providers, Metal3 IPAM, CAPM3 and the Bare
 //!   Metal Operator, from pinned release manifests; BMO talks to kiti's
@@ -130,6 +131,27 @@ impl Capi {
             .map(|p| kiti_day0::node_proxy_files(&p).systemd_dropin))
     }
 
+    /// Login users of the nodes of role `r`, from their `ssh.user` and the
+    /// public half of their `ssh.key` (read now, never stored).
+    fn logins(&self, r: Role) -> Result<Vec<render::Login>, CapiError> {
+        let mut keys = std::collections::BTreeMap::new();
+        for n in self.nodes().iter().filter(|n| render::role(n) == r) {
+            let Some(key) = n.ssh.as_ref().and_then(|s| s.key.as_ref()) else {
+                tracing::warn!(node = %n.name, "no `ssh.key`: the node gets no login user");
+                continue;
+            };
+            let private = key.resolve(self.ws.root())?;
+            let public = public_key(&private).map_err(|reason| CapiError::LoginKey {
+                node: n.name.clone(),
+                reason,
+            })?;
+            keys.insert(n.name.clone(), public);
+        }
+        Ok(render::logins(self.nodes(), r, |n| {
+            keys.get(&n.name).cloned()
+        }))
+    }
+
     /// Workload admin kubeconfig (`.kiti/run/kubeconfig`).
     fn kubeconfig(&self) -> PathBuf {
         kiti_nodes::kubeconfig::path(&self.ws)
@@ -204,8 +226,23 @@ impl Capi {
         }))
     }
 
+    /// The kit's own management cluster (`spec.cluster.management`), when
+    /// set: reached through its kubeconfig, never created or deleted.
+    async fn external_mgmt(&self) -> Result<Option<KubeClient>, CapiError> {
+        let Some(m) = &self.spec.management else {
+            return Ok(None);
+        };
+        let yaml = m.kubeconfig.resolve(self.ws.root())?;
+        Ok(Some(
+            KubeClient::from_kubeconfig_yaml(yaml.expose_secret(), m.context.as_deref()).await?,
+        ))
+    }
+
     /// The management cluster's client when it exists, without creating it.
     async fn existing_mgmt(&self) -> Result<Option<KubeClient>, CapiError> {
+        if self.spec.management.is_some() {
+            return self.external_mgmt().await;
+        }
         let kc = self.mgmt()?.kubeconfig();
         if !kc.exists() {
             return Ok(None);
@@ -242,10 +279,14 @@ impl Capi {
             return Err(CapiError::NoCluster(self.name.clone()));
         }
 
-        // Management cluster.
-        let mgmt = self.mgmt()?.build(access).await?;
-        let mut changed = mgmt.outcome == BuildOutcome::Created;
-        let kube = KubeClient::from_kubeconfig_file(&mgmt.kubeconfig, None).await?;
+        // Management cluster: the kit's own, or a local KIND cluster.
+        let (kube, mut changed) = if let Some(kube) = self.external_mgmt().await? {
+            (kube, false)
+        } else {
+            let mgmt = self.mgmt()?.build(access).await?;
+            let kube = KubeClient::from_kubeconfig_file(&mgmt.kubeconfig, None).await?;
+            (kube, mgmt.outcome == BuildOutcome::Created)
+        };
 
         // Ironic and what it serves.
         let ironic = self.ironic();
@@ -321,6 +362,8 @@ impl Capi {
             disabled_charts: self.kit.spec.services.rke2_disabled_charts(),
             label_sync_prefixes: render::label_sync_prefixes(self.nodes()),
             proxy_dropin: self.node_proxy(access)?,
+            cp_logins: self.logins(Role::ControlPlane)?,
+            worker_logins: self.logins(Role::Worker)?,
         };
         objects.extend(render::cluster(&w));
         changed |= self.apply_workload(&kube, objects).await?;
@@ -682,7 +725,8 @@ impl Capi {
 
     /// Delete the whole cluster: the `Cluster` (machines deprovisioned),
     /// the hosts and the rest of kiti's objects, Ironic, the management
-    /// cluster and the workload kubeconfig. Idempotent.
+    /// cluster (unless it is the kit's own, `spec.cluster.management`) and
+    /// the workload kubeconfig. Idempotent.
     pub async fn remove(&self) -> Result<ClusterReport, CapiError> {
         let mut existed = false;
         if let Some(kube) = self.existing_mgmt().await? {
@@ -696,7 +740,10 @@ impl Capi {
                 .is_empty();
         }
         self.ironic().down().await?;
-        existed |= self.mgmt()?.remove().await?;
+        // An external management cluster is never deleted.
+        if self.spec.management.is_none() {
+            existed |= self.mgmt()?.remove().await?;
+        }
         for p in [self.kubeconfig(), self.mgmt_dir()] {
             let res = if p.is_dir() {
                 std::fs::remove_dir_all(&p)
@@ -975,9 +1022,35 @@ async fn merge_patch(kube: &KubeClient, r: &ObjectRef, patch: Value) -> Result<(
     Ok(())
 }
 
+/// `ssh-<type> AAAA…` (no comment) of an unencrypted OpenSSH or PEM
+/// private key.
+fn public_key(private: &SecretString) -> Result<String, String> {
+    let key = russh::keys::decode_secret_key(private.expose_secret(), None).map_err(|e| {
+        format!("cannot read the private key (encrypted keys are not supported): {e}")
+    })?;
+    let mut public = key.public_key().clone();
+    public.set_comment("");
+    public.to_openssh().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_public_key() {
+        use russh::keys::ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+        let mut key = PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
+        key.set_comment("test@local");
+        let pem = key.to_openssh(LineEnding::LF).unwrap().to_string();
+        let public = public_key(&pem.into()).unwrap();
+        let mut want = key.public_key().clone();
+        want.set_comment("");
+        assert_eq!(public, want.to_openssh().unwrap());
+        assert!(public.starts_with("ssh-ed25519 AAAA"), "{public}");
+        assert!(!public.contains("test@local"), "comment dropped");
+        assert!(public_key(&"not a key".to_owned().into()).is_err());
+    }
 
     #[test]
     fn quorum() {

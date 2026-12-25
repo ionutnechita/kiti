@@ -39,7 +39,9 @@ pub fn load_or_generate_password(
     }
     match std::fs::read_to_string(store) {
         Ok(s) if !s.trim().is_empty() => {
-            return Ok((SecretString::from(s.trim().to_owned()), false));
+            let pw = SecretString::from(s.trim().to_owned());
+            kiti_core::redact::register(&pw);
+            return Ok((pw, false));
         }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -56,7 +58,9 @@ pub fn load_or_generate_password(
         path: store.to_owned(),
         source,
     })?;
-    Ok((SecretString::from(password), true))
+    let pw = SecretString::from(password);
+    kiti_core::redact::register(&pw);
+    Ok((pw, true))
 }
 
 /// One `htpasswd` line (`user:$2y$…`, bcrypt cost 10).

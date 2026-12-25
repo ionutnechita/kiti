@@ -329,11 +329,6 @@ pub struct IntelGpu {
     /// labels `intel.feature.node.kubernetes.io/gpu=true`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_selector: BTreeMap<String, String>,
-    /// Let the plugin's resource manager place shared GPUs by memory and
-    /// millicores (needs the GPU Aware Scheduling extender). Node Feature
-    /// Discovery then publishes the `gpu.intel.com/` resource labels.
-    #[serde(default)]
-    pub resource_manager: bool,
 }
 
 impl Default for IntelGpu {
@@ -342,7 +337,6 @@ impl Default for IntelGpu {
             shared_dev_num: 1,
             enable_monitoring: false,
             node_selector: BTreeMap::new(),
-            resource_manager: false,
         }
     }
 }
@@ -356,7 +350,7 @@ fn one() -> u16 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeFeatureDiscovery {
     /// Label nodes running a real-time kernel (`PREEMPT_RT`, or `-rt` in
-    /// the release) `kiti.dev/rt-kernel=true`.
+    /// the release) `kiti.dev/rt-kernel=true`, and the others `=false`.
     #[serde(default = "yes")]
     pub rt_kernel: bool,
 }

@@ -97,12 +97,12 @@ Only one run per workflow and workspace at a time (file lock).
 |---|---|---|
 | `core.echo` | anything | the input |
 | `core.assert` | `that` (bool), `message` | — |
-| `core.exec` | `argv`, `env`, `stdin`, `sudo`, `timeout` (s), `allowFailure` | `code`, `stdout`, `stderr` |
+| `core.exec` | `argv`, `env`, `stdin`, `sudo`, `timeout` (s), `allowFailure` | `code`, `stdout`, `stderr` (redacted: a secret cannot pass to the next step through them) |
 | `core.download` | `url`, `digest` | `path` (in the cache), `digest` |
 | `core.extract` | `archive`, `dest`, `stripComponents`, `allowLinks` | `dir`, `entries` |
 | `day0.init` | — (needs `-k`) | the `kiti init` report |
 | `executor.run` | `spec`, `vars`, `acceptNewHostKeys` (needs `-k`) | the executor report |
-| `cluster.build` | `acceptNewHostKeys` (needs `-k`) | the `kiti cluster build` report |
+| `cluster.build` | `acceptNewHostKeys`, `downloadOnly` (needs `-k`) | the `kiti cluster build` report |
 | `service.build` | — (needs `-k`) | per service: objects, mirrored images |
 | `service.deploy` | — (needs `-k`) | per service: apply counts, readiness; removed services |
 | `day0.deinit` | `purge`, `force` (needs `-k`) | the `kiti deinit` report |
@@ -112,6 +112,11 @@ Only one run per workflow and workspace at a time (file lock).
 | `os.deprovision` | `nodes` (needs `-k`) | the deprovisioning report |
 | `service.remove` | `name` (needs `-k`) | the removal report |
 | `service.list` | — (needs `-k`) | the service list |
+| `cluster.kubeconfig` | `export` (path, relative to the workspace) (needs `-k`) | writes the admin kubeconfig (0600, context `kiti-<kit>`); without `export`, where kiti reads the cluster from |
+| `image.import` | `files` (relative to the workflow), `localImages`, `name` (needs `-k`) | the import report |
+| `pki.list` | — (needs `-k`) | the certificates |
+| `pki.rotate` | `action: leaves\|ca\|finish`, `force` (needs `-k`) | the rotation report |
+| `catalog.pin` | `repo`, `chart`, `version` | `url`, `digest` and the catalog `entry` |
 
 Shipped workflows in `data/workflows/`: `day0`, `kind`, `rke2`, `kubeadm`,
 `pxe`, `metal3` and `tool-install`. The node workflows take

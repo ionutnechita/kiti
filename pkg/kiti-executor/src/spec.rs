@@ -56,10 +56,18 @@ pub fn validate_spec(spec: &ExecutorSpec) -> Result<(), ExecutorError> {
                 Command::Run(r) if r.argv.is_empty() => {
                     return bad(format!("step `{n}`: `run` needs a non-empty argv"));
                 }
-                Command::PushImage(p) if p.archive.is_empty() || p.image.is_empty() => {
-                    return bad(format!(
-                        "step `{n}`: `pushImage` needs `archive` and `image`"
-                    ));
+                Command::PushImage(p) => {
+                    let set = |v: &Option<String>| v.as_ref().is_some_and(|s| !s.is_empty());
+                    if set(&p.archive) == set(&p.local_image) || p.image.is_empty() {
+                        return bad(format!(
+                            "step `{n}`: `pushImage` needs `image` and exactly one of `archive`, `localImage`"
+                        ));
+                    }
+                    if p.local_image.is_some() && !t.day0 {
+                        return bad(format!(
+                            "step `{n}`: `pushImage` with `localImage` reads the Day-0 host's container runtime; target `day0`"
+                        ));
+                    }
                 }
                 Command::Put(p) => {
                     if p.content.is_some() == p.src.is_some() {

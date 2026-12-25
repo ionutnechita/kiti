@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::net::IpAddr;
 
 use kiti_api::v1alpha1::{Bmc, BootMode, CapiCluster, Metal3, Node, Rke2Cni, Role};
-use kiti_day0::{MIRRORED_UPSTREAMS, RegistryAccess};
+use kiti_day0::RegistryAccess;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use url::Url;
@@ -93,6 +93,70 @@ pub struct Workload<'a> {
     /// systemd drop-in with the kit's proxy for the RKE2 units (may hold
     /// the proxy login: shipped in a Secret).
     pub proxy_dropin: Option<SecretString>,
+    /// Login users created on control-plane nodes ([`logins`]).
+    pub cp_logins: Vec<Login>,
+    /// Login users created on workers.
+    pub worker_logins: Vec<Login>,
+}
+
+/// A login user created by cloud-init on the nodes of one role: the
+/// nodes' `ssh.user`, with the public halves of their `ssh.key`s,
+/// passwordless `sudo` and a locked password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    pub user: String,
+    /// `ssh-<type> AAAA…` lines.
+    pub keys: Vec<String>,
+}
+
+/// The login users of the nodes of role `r`. Nodes share their role's
+/// bootstrap data, so every node of a role gets every user (and key) of
+/// that role. `public_key` gives a node's public key, `None` when the node
+/// has no `ssh.key`.
+pub fn logins<'a>(
+    nodes: impl IntoIterator<Item = &'a Node>,
+    r: Role,
+    mut public_key: impl FnMut(&Node) -> Option<String>,
+) -> Vec<Login> {
+    let mut users = BTreeMap::<String, Vec<String>>::new();
+    for n in nodes.into_iter().filter(|n| role(n) == r) {
+        let (Some(ssh), Some(key)) = (&n.ssh, public_key(n)) else {
+            continue;
+        };
+        let keys = users.entry(ssh.user.clone()).or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    users
+        .into_iter()
+        .map(|(user, keys)| Login { user, keys })
+        .collect()
+}
+
+/// Cloud-init `users` for `logins` (the RKE2 bootstrap's
+/// `additionalUserData.config`), `None` when there are none.
+fn login_user_data(logins: &[Login]) -> Option<String> {
+    if logins.is_empty() {
+        return None;
+    }
+    let users: Vec<Value> = logins
+        .iter()
+        .map(|l| {
+            json!({
+                "name": l.user,
+                "shell": "/bin/bash",
+                "lock_passwd": true,
+                "sudo": "ALL=(ALL) NOPASSWD:ALL",
+                "ssh_authorized_keys": l.keys,
+            })
+        })
+        .collect();
+    let mut doc = json!({"users": users});
+    if logins.iter().any(|l| l.user == "root") {
+        doc["disable_root"] = json!(false);
+    }
+    Some(serde_norway::to_string(&doc).expect("JSON values serialize"))
 }
 
 fn server_config(w: &Workload<'_>, vip: &str) -> Value {
@@ -354,12 +418,15 @@ fn registry_tls_secret(name: &str) -> String {
 fn registries(w: &Workload<'_>) -> Value {
     let host = &w.registry.host;
     let endpoint = format!("https://{host}");
-    let mirrors: serde_json::Map<String, Value> = MIRRORED_UPSTREAMS
-        .iter()
-        .map(|(up, _)| {
+    let mirrors: serde_json::Map<String, Value> = w
+        .registry
+        .mirrored_upstreams()
+        .into_iter()
+        .map(|up| {
+            let rewrite = format!("{}/$1", up.prefix);
             (
-                (*up).to_owned(),
-                json!({"endpoint": [endpoint], "rewrite": {"^(.*)$": format!("{up}/$1")}}),
+                up.host,
+                json!({"endpoint": [endpoint], "rewrite": {"^(.*)$": rewrite}}),
             )
         })
         .collect();
@@ -440,6 +507,13 @@ fn bootstrap(w: &Workload<'_>, server: bool) -> (Value, Value, Value) {
     }
     if !w.kubelet_args.is_empty() {
         agent["kubelet"] = json!({"extraArgs": w.kubelet_args});
+    }
+    if let Some(users) = login_user_data(if server {
+        &w.cp_logins
+    } else {
+        &w.worker_logins
+    }) {
+        agent["additionalUserData"] = json!({"config": users});
     }
     (json!(files), agent, json!([format!("sh {FETCH_SCRIPT}")]))
 }
@@ -635,6 +709,8 @@ mod tests {
             },
             backend: kiti_api::v1alpha1::RegistryBackend::Zot,
             upstream: kiti_day0::Upstream::default(),
+            mirrors: std::collections::BTreeSet::new(),
+            mirrors_file: None,
         }
     }
 
@@ -728,6 +804,52 @@ mod tests {
     }
 
     #[test]
+    fn logins_group_users_and_keys_per_role() {
+        let nodes: Vec<Node> = serde_json::from_value(json!([
+            {"name": "a", "address": "10.0.0.1", "roles": ["control-plane", "etcd"], "ssh": {"user": "kiti", "key": {"env": "A"}}},
+            {"name": "b", "address": "10.0.0.2", "roles": ["worker"], "ssh": {"user": "kiti", "key": {"env": "B"}}},
+            {"name": "c", "address": "10.0.0.3", "roles": ["worker"], "ssh": {"user": "kiti", "key": {"env": "C"}}},
+            {"name": "d", "address": "10.0.0.4", "roles": ["worker"], "ssh": {"user": "ops", "key": {"env": "B"}}},
+            {"name": "e", "address": "10.0.0.5", "roles": ["worker"], "ssh": {"user": "kiti"}},
+            {"name": "f", "address": "10.0.0.6", "roles": ["worker"]},
+        ]))
+        .unwrap();
+        let key = |n: &Node| match n.name.as_str() {
+            "a" => Some("ssh-ed25519 A".to_owned()),
+            "b" | "d" => Some("ssh-ed25519 B".to_owned()),
+            "c" => Some("ssh-ed25519 C".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            logins(&nodes, Role::ControlPlane, key),
+            [Login {
+                user: "kiti".into(),
+                keys: vec!["ssh-ed25519 A".into()]
+            }]
+        );
+        assert_eq!(
+            logins(&nodes, Role::Worker, key),
+            [
+                Login {
+                    user: "kiti".into(),
+                    keys: vec!["ssh-ed25519 B".into(), "ssh-ed25519 C".into()]
+                },
+                Login {
+                    user: "ops".into(),
+                    keys: vec!["ssh-ed25519 B".into()]
+                },
+            ]
+        );
+        assert!(login_user_data(&[]).is_none());
+        let root = login_user_data(&[Login {
+            user: "root".into(),
+            keys: vec!["k".into()],
+        }])
+        .unwrap();
+        assert!(root.contains("disable_root: false"), "{root}");
+    }
+
+    #[test]
     fn cluster_objects() {
         let (c, nodes) = kit_spec();
         let reg = access();
@@ -755,8 +877,32 @@ mod tests {
                     .to_owned()
                     .into(),
             ),
+            cp_logins: vec![Login {
+                user: "kiti".into(),
+                keys: vec!["ssh-ed25519 AAAACP".into()],
+            }],
+            worker_logins: Vec::new(),
         };
         let objs = cluster(&w);
+        let cp_agent = &objs
+            .iter()
+            .find(|o| o["kind"] == "RKE2ControlPlane")
+            .unwrap()["spec"]["agentConfig"];
+        let users: serde_json::Value =
+            serde_norway::from_str(cp_agent["additionalUserData"]["config"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(users["users"][0]["name"], "kiti");
+        assert_eq!(users["users"][0]["sudo"], "ALL=(ALL) NOPASSWD:ALL");
+        assert_eq!(
+            users["users"][0]["ssh_authorized_keys"],
+            json!(["ssh-ed25519 AAAACP"])
+        );
+        assert!(users.get("disable_root").is_none());
+        let wk = &objs
+            .iter()
+            .find(|o| o["kind"] == "RKE2ConfigTemplate")
+            .unwrap()["spec"]["template"]["spec"]["agentConfig"];
+        assert!(wk.get("additionalUserData").is_none(), "no worker login");
         let proxy = objs
             .iter()
             .find(|o| o["metadata"]["name"] == "edge-proxy")

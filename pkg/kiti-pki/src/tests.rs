@@ -61,21 +61,59 @@ fn ca_organization_and_algorithms() {
         let pki = Pki::open(dir.path());
         let opts = CaOptions {
             organization: Some("site".into()),
-            algorithm,
+            algorithm: Some(algorithm),
             ..Default::default()
         };
         let ca = pki.ensure_ca(&opts).unwrap();
         assert!(ca.info().unwrap().subject.contains("O=site"));
         // Reload from disk and issue with the same algorithm.
         let ca = pki.load_ca().unwrap().unwrap();
+        assert_eq!(ca.key_algorithm(), Some(algorithm));
         let leaf_opts = LeafOptions {
-            algorithm,
+            algorithm: Some(algorithm),
             ..server_opts()
         };
         pki.ensure_leaf(&ca, "srv", &leaf_opts).unwrap();
         let leaf = pki.ensure_leaf(&ca, "srv", &leaf_opts).unwrap();
         assert_eq!(leaf.status(), &LeafStatus::Reused, "{algorithm}");
+        // Unset: the CA's algorithm, so the same certificate.
+        let leaf = pki.ensure_leaf(&ca, "srv", &server_opts()).unwrap();
+        assert_eq!(leaf.status(), &LeafStatus::Reused, "{algorithm}");
     }
+}
+
+#[test]
+fn default_is_p384_and_existing_p256_workspaces_keep_their_keys() {
+    let (_d, pki, ca) = ca_and_pki();
+    assert_eq!(ca.key_algorithm(), Some(KeyAlgorithm::EcdsaP384));
+    let leaf = pki.ensure_leaf(&ca, "server", &server_opts()).unwrap();
+    assert!(leaf.key_pem().contains("PRIVATE KEY"));
+    let key = rcgen::KeyPair::from_pem(leaf.key_pem()).unwrap();
+    assert_eq!(KeyAlgorithm::of_key(&key), Some(KeyAlgorithm::EcdsaP384));
+
+    // A workspace made when the default was P-256.
+    let dir = tempfile::tempdir().unwrap();
+    let old = Pki::open(dir.path());
+    let p256 = CaOptions {
+        algorithm: Some(KeyAlgorithm::EcdsaP256),
+        ..Default::default()
+    };
+    let ca = old.ensure_ca(&p256).unwrap();
+    let first = old.ensure_leaf(&ca, "server", &server_opts()).unwrap();
+    let ca = old.ensure_ca(&CaOptions::default()).unwrap();
+    assert_eq!(ca.key_algorithm(), Some(KeyAlgorithm::EcdsaP256), "CA kept");
+    let again = old.ensure_leaf(&ca, "server", &server_opts()).unwrap();
+    assert_eq!(again.status(), &LeafStatus::Reused);
+    assert_eq!(first.cert_pem(), again.cert_pem());
+    let inter = old
+        .ensure_intermediate(&ca, "issuer", &CaOptions::default())
+        .unwrap();
+    let key = rcgen::KeyPair::from_pem(inter.key_pem()).unwrap();
+    assert_eq!(KeyAlgorithm::of_key(&key), Some(KeyAlgorithm::EcdsaP256));
+    let inter = old
+        .ensure_intermediate(&ca, "issuer", &CaOptions::default())
+        .unwrap();
+    assert_eq!(inter.status(), &LeafStatus::Reused);
 }
 
 #[test]
@@ -123,7 +161,7 @@ fn leaf_is_reissued_when_request_changes() {
     assert_eq!(status(&both), reissued(IssueReason::UsageChanged));
 
     let ed = LeafOptions {
-        algorithm: KeyAlgorithm::Ed25519,
+        algorithm: Some(KeyAlgorithm::Ed25519),
         ..both.clone()
     };
     assert_eq!(status(&ed), reissued(IssueReason::AlgorithmChanged));
@@ -411,16 +449,16 @@ fn ed25519_and_p384_handshake() {
         let pki = Pki::open(dir.path());
         let ca = pki
             .ensure_ca(&CaOptions {
-                algorithm,
+                algorithm: Some(algorithm),
                 ..Default::default()
             })
             .unwrap();
         let server_opts = LeafOptions {
-            algorithm,
+            algorithm: Some(algorithm),
             ..server_opts()
         };
         let client_opts = LeafOptions {
-            algorithm,
+            algorithm: Some(algorithm),
             ..client_opts()
         };
         let server = pki.ensure_leaf(&ca, "s", &server_opts).unwrap();

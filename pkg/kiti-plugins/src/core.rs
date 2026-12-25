@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use kiti_artifact::{ArtifactError, Cache, Digest, Downloader, DownloaderOptions, ExtractOptions};
+use kiti_core::redact::redact_owned;
 use kiti_exec::{Cmd, Local, Transport};
 use kiti_plugin::{PluginContext, PluginError, TypedPlugin};
 use schemars::JsonSchema;
@@ -84,7 +85,10 @@ pub(crate) struct ExecInput {
 pub(crate) struct ExecOutput {
     /// Exit code; absent when killed by a signal.
     code: Option<i32>,
+    /// Standard output, secrets redacted (resolved secrets and
+    /// secret-shaped text such as private keys and `password=` pairs).
     stdout: String,
+    /// Standard error, redacted like `stdout`.
     stderr: String,
 }
 
@@ -121,8 +125,8 @@ impl TypedPlugin for Exec {
         .map_err(|e| PluginError::fatal("command failed").with_source(e))?;
         Ok(ExecOutput {
             code: out.code,
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            stdout: redact_owned(String::from_utf8_lossy(&out.stdout).into_owned()),
+            stderr: redact_owned(String::from_utf8_lossy(&out.stderr).into_owned()),
         })
     }
 }

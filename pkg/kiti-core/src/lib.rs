@@ -8,6 +8,7 @@
 pub mod fs;
 pub mod net;
 pub mod paths;
+pub mod redact;
 pub mod secret;
 pub mod tls;
 

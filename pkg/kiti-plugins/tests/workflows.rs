@@ -244,3 +244,82 @@ fn lifecycle_plugins_are_registered_with_typed_inputs() {
     assert!(!ok("service.remove", json!({})));
     assert!(ok("service.list", json!({})));
 }
+
+#[test]
+fn cli_only_features_have_typed_plugins() {
+    let r = kiti_plugins::builtin();
+    let ok = |name: &str, v: serde_json::Value| r.get(name).unwrap().validate(&v).is_ok();
+    assert!(ok("cluster.build", json!({"downloadOnly": true})));
+    assert!(ok(
+        "image.import",
+        json!({"files": ["a.tar"], "name": "app:1"})
+    ));
+    assert!(ok("image.import", json!({"localImages": ["sensor:1.4.0"]})));
+    assert!(!ok("image.import", json!({"local": ["x"]})));
+    assert!(ok("pki.list", json!({})));
+    assert!(ok("pki.rotate", json!({"action": "finish", "force": true})));
+    assert!(ok("pki.rotate", json!({})));
+    assert!(!ok("pki.rotate", json!({"action": "everything"})));
+    assert!(ok(
+        "cluster.kubeconfig",
+        json!({"export": "out/admin.kubeconfig"})
+    ));
+    assert!(ok(
+        "catalog.pin",
+        json!({"repo": "https://charts.example", "chart": "x", "version": "1.0.0"})
+    ));
+    assert!(!ok(
+        "catalog.pin",
+        json!({"repo": "https://charts.example"})
+    ));
+    // Typed outputs carry a schema, not just `any`.
+    for name in [
+        "pki.list",
+        "pki.rotate",
+        "cluster.kubeconfig",
+        "catalog.pin",
+    ] {
+        let out = serde_json::to_string(&r.get(name).unwrap().info().output).unwrap();
+        assert!(
+            out.contains("properties") || out.contains("items"),
+            "{name}: {out}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pki_plugins_against_a_workspace() {
+    let ws = tempfile::tempdir().unwrap();
+    let k = kit(ws.path());
+    let ctx = kiti_plugin::PluginContext {
+        workspace: Workspace::new(ws.path()),
+        kit: Some(k.clone()),
+        base_dir: ws.path().to_owned(),
+        workflow: "t".into(),
+        step: "s".into(),
+        cancel: tokio_util::sync::CancellationToken::default(),
+    };
+    let r = kiti_plugins::builtin();
+    let list = r
+        .get("pki.list")
+        .unwrap()
+        .run(&ctx, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list, json!([]));
+    // No CA yet: rotation refuses.
+    let err = r
+        .get("pki.rotate")
+        .unwrap()
+        .run(&ctx, json!({"action": "finish"}))
+        .await
+        .unwrap_err();
+    assert!(err.chain().contains("kiti init"), "{}", err.chain());
+    let err = r
+        .get("pki.rotate")
+        .unwrap()
+        .run(&ctx, json!({"force": true}))
+        .await
+        .unwrap_err();
+    assert!(err.chain().contains("force"), "{}", err.chain());
+}

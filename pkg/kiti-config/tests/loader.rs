@@ -50,7 +50,16 @@ fn layers_merge_and_disable_services() {
         .filter(|s| s.enabled)
         .map(|s| s.name.as_str())
         .collect();
-    assert_eq!(names, ["cert-manager", "metrics-server", "ingress-nginx"]);
+    assert_eq!(
+        names,
+        [
+            "cert-manager",
+            "metrics-server",
+            "node-feature-discovery",
+            "ingress-nginx",
+            "portainer"
+        ]
+    );
     assert_eq!(loaded.sources.len(), 2);
     assert!(loaded.sources[0].ends_with("layers/common.yaml"));
     assert_eq!(loaded.kit.metadata.name, "dev-kind");

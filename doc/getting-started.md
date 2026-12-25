@@ -36,6 +36,11 @@ kiti service deploy -k kit.yaml
 kubectl --kubeconfig "$(kiti cluster kubeconfig -k kit.yaml)" get nodes
 ```
 
+Release archives contain `kubectl` next to `kiti`: the default Kubernetes
+version of kiti's clusters, verified by sha256 when the release is built. Put
+both on your `PATH`; nothing else needs to be downloaded, also when the Day-0
+host is offline after `--download-only`.
+
 Clean up with `kiti cluster remove -k kit.yaml` and
 `kiti deinit -k kit.yaml --purge`.
 

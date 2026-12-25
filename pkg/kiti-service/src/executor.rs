@@ -10,7 +10,7 @@ use kiti_api::v1alpha1::RegistryBackend;
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_day0::{Day0State, RegistryAccess};
-use kiti_executor::{ImagePusher, RunOptions, Runner};
+use kiti_executor::{ImageExporter, ImagePusher, RunOptions, Runner};
 use kiti_nodes::UnknownHosts;
 use serde_json::{Map, Value, json};
 
@@ -84,6 +84,12 @@ fn split_host_port(s: &str) -> Option<(String, u16)> {
 
 /// A pusher for `pushImage` commands into the kit's registry; `None`
 /// before `kiti init` (read-only: never creates a password).
+/// Reads `pushImage` `localImage`s from the Day-0 host's Docker or
+/// Podman, staging archives in the workspace cache.
+pub fn image_exporter(loaded: &LoadedKit) -> ImageExporter {
+    ImageExporter::local_runtime(Workspace::new(&loaded.base_dir).cache_dir())
+}
+
 pub fn image_pusher(loaded: &LoadedKit) -> Result<Option<ImagePusher>, ServiceError> {
     let Some(access) = kiti_day0::existing_registry_access(loaded)? else {
         return Ok(None);
@@ -182,6 +188,7 @@ pub(crate) async fn run_service_spec(
         vars,
         globals: executor_context(loaded),
         pusher: image_pusher(loaded)?,
+        exporter: Some(image_exporter(loaded)),
         base_dir: dir,
         dry_run: false,
     };

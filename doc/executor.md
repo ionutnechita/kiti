@@ -56,7 +56,7 @@ leaves machines half-configured.
 | `script` | `script`, `sudo`, `env`, `timeout` | runs `sh -euc <script>` (errors and unset variables abort) |
 | `put` | `dst`, `content` \| `src`, `mode`, `sudo` | atomic write; `src` is relative to the spec file |
 | `fetch` | `src`, `dst`, `sudo` | copies to the Day-0 host; `dst` relative to the spec file |
-| `pushImage` | `archive`, `image`, `sudo` | copies an image archive (`docker save`, `podman save` or an OCI layout tarball, one image) from the target and pushes it into the Day-0 registry as `image`; the target needs no registry credentials |
+| `pushImage` | `archive` or `localImage`, `image`, `sudo` | `archive`: copies an image archive (`docker save`, `podman save` or an OCI layout tarball, one image) from the target; `localImage` (Day-0 steps only): exports an image from the Day-0 host's Docker or Podman, e.g. after a local `docker build`. Either way it is pushed into the Day-0 registry as `image`; the target needs no registry credentials |
 
 `sudo` uses `sudo -n` (never prompts). Over SSH, arguments are quoted so that values reach
 the program unchanged; nothing is concatenated into a shell line.
@@ -76,7 +76,9 @@ templates rendered per target, with strict undefined variables. Context:
 | `registry.host`, `registry.port`, `registry.caFile` | the Day-0 registry |
 | `workspace` | the workspace directory (null before `kiti init`) |
 
-`when` is a minijinja expression with the same context.
+`when` is a minijinja expression with the same context. Every command takes
+`when` as well: the command is skipped on targets where it is false (a dry run
+lists it as skipped).
 
 ## Execution and results
 

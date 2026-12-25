@@ -13,5 +13,60 @@ spec:
       - name: cert-manager
       - name: local-path-provisioner   # the default StorageClass
       - name: metrics-server
+      # Hardware labels; with it kiti labels every node
+      # `kiti.dev/rt-kernel=true|false` (real-time kernel or not).
+      - name: node-feature-discovery
       - name: kube-prometheus-stack
         timeout: 10m
+        # Prometheus serves HTTPS with a `kiti-ca` certificate; its own
+        # scrape and Grafana check it against the issuing CA (`ca.crt`).
+        # Remove `tls` and `values` for plain HTTP.
+        tls:
+          - secretName: prometheus-tls
+            dnsNames:
+              - kube-prometheus-stack-prometheus
+              - kube-prometheus-stack-prometheus.monitoring
+              - kube-prometheus-stack-prometheus.monitoring.svc
+        values:
+          prometheus:
+            prometheusSpec:
+              web:
+                tlsConfig:
+                  cert: {secret: {name: prometheus-tls, key: tls.crt}}
+                  keySecret: {name: prometheus-tls, key: tls.key}
+            serviceMonitor:
+              scheme: https
+              tlsConfig:
+                ca: {secret: {name: prometheus-tls, key: ca.crt}}
+                serverName: kube-prometheus-stack-prometheus
+          grafana:
+            extraSecretMounts:
+              # Only the CA, not Prometheus' key.
+              - name: prometheus-ca
+                secretName: prometheus-tls
+                items: [{key: ca.crt, path: ca.crt}]
+                mountPath: /etc/kiti/prometheus
+                readOnly: true
+            sidecar:
+              datasources:
+                defaultDatasourceEnabled: false
+            additionalDataSources:
+              - name: Prometheus
+                type: prometheus
+                uid: prometheus
+                url: https://kube-prometheus-stack-prometheus:9090/
+                access: proxy
+                isDefault: true
+                jsonData:
+                  httpMethod: POST
+                  timeInterval: 30s
+                  tlsAuthWithCACert: true
+                  serverName: kube-prometheus-stack-prometheus
+                secureJsonData:
+                  tlsCACert: $__file{/etc/kiti/prometheus/ca.crt}
+              - name: Alertmanager
+                type: alertmanager
+                uid: alertmanager
+                url: http://kube-prometheus-stack-alertmanager:9093/
+                access: proxy
+                jsonData: {handleGrafanaManagedAlerts: false, implementation: prometheus}

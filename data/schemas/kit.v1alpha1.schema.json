@@ -155,6 +155,27 @@
         }
       ]
     },
+    "CapiManagement": {
+      "description": "An existing management cluster. kiti installs its pinned providers in\nit and applies the cluster's objects; `kiti cluster remove` deletes\nthose objects (and so the workload cluster) but never the management\ncluster or its providers. It must reach the Day-0 host (Ironic and its\nHTTP server); its nodes pull from wherever they are configured to.",
+      "type": "object",
+      "properties": {
+        "context": {
+          "description": "Context to use; the kubeconfig's `current-context` when omitted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kubeconfig": {
+          "description": "The kubeconfig, read on every use (`{file: ~/.kube/mgmt.yaml}`).\nCertificates must be embedded (`*-data`) or referenced by absolute\npath.",
+          "$ref": "#/$defs/SecretRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kubeconfig"
+      ]
+    },
     "CertKeyPair": {
       "description": "A PEM certificate file and its private key.",
       "type": "object",
@@ -377,6 +398,17 @@
             "infrastructure": {
               "$ref": "#/$defs/CapiInfrastructure"
             },
+            "management": {
+              "description": "Long-lived management cluster for the Cluster API providers and\nthe cluster's objects. A local KIND cluster (`<kit>-mgmt`) when\nomitted.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CapiManagement"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "network": {
               "$ref": "#/$defs/ClusterNetwork",
               "default": {
@@ -434,6 +466,47 @@
           "required": [
             "provider",
             "kubeconfig"
+          ]
+        },
+        {
+          "description": "A cluster built and removed by an external plugin executable,\npinned by SHA-256 (`doc/plugins.md`).",
+          "type": "object",
+          "properties": {
+            "config": {
+              "description": "Settings for the plugin, passed as its input's `config`. Put\nsecrets in references the plugin resolves itself.",
+              "type": "object",
+              "additionalProperties": true
+            },
+            "namespace": {
+              "description": "Namespace of its plugins (`acme` for `acme.build`, `acme.remove`).",
+              "type": "string"
+            },
+            "path": {
+              "description": "The executable, relative to the kit file's directory. Never looked\nup in `PATH`.",
+              "type": "string"
+            },
+            "provider": {
+              "type": "string",
+              "const": "plugin"
+            },
+            "sha256": {
+              "description": "Its SHA-256 (64 hex digits), checked before every start.",
+              "type": "string"
+            },
+            "version": {
+              "description": "Expected Kubernetes version, passed on in the kit.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "path",
+            "sha256",
+            "namespace"
           ]
         }
       ]
@@ -645,6 +718,17 @@
       "description": "Certificates the organisation provides instead of kiti generating them.",
       "type": "object",
       "properties": {
+        "algorithm": {
+          "description": "Key algorithm of the CA kiti generates (default `ecdsa-p384`);\ncertificates follow their CA. An existing CA keeps its algorithm\nuntil `kiti pki rotate`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PkiAlgorithm"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "ca": {
           "description": "CA imported into the workspace at `kiti init` (it must be a CA,\nmatch its key and be valid); kiti issues every certificate from it.",
           "anyOf": [
@@ -696,11 +780,6 @@
           "additionalProperties": {
             "type": "string"
           }
-        },
-        "resourceManager": {
-          "description": "Let the plugin's resource manager place shared GPUs by memory and\nmillicores (needs the GPU Aware Scheduling extender). Node Feature\nDiscovery then publishes the `gpu.intel.com/` resource labels.",
-          "type": "boolean",
-          "default": false
         },
         "sharedDevNum": {
           "description": "Containers that may share one GPU.",
@@ -756,6 +835,17 @@
           "default": {
             "containerRuntime": "auto"
           }
+        },
+        "nodeDefaults": {
+          "description": "Settings every node of `nodes` inherits; a node's own values win.\nApplied by the loader, so `nodes` already holds the result.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDefaults"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "nodes": {
           "description": "Machines that become cluster nodes.",
@@ -925,12 +1015,30 @@
         "roles"
       ]
     },
+    "NodeDefaults": {
+      "description": "`spec.nodeDefaults`: what nodes inherit.",
+      "type": "object",
+      "properties": {
+        "ssh": {
+          "description": "Default `ssh` of every node. A node without `ssh` gets it whole; a\nnode with `ssh` gets the fields it leaves out, where `key` and\n`password` count as one setting (a node setting either inherits\nneither) and `jump` is taken whole. `ssh: null` on a node opts out.\nThe jump host itself (`jump.node`) does not inherit `jump`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshDefaults"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "NodeFeatureDiscovery": {
       "description": "Node Feature Discovery with its default sources.",
       "type": "object",
       "properties": {
         "rtKernel": {
-          "description": "Label nodes running a real-time kernel (`PREEMPT_RT`, or `-rt` in\nthe release) `kiti.dev/rt-kernel=true`.",
+          "description": "Label nodes running a real-time kernel (`PREEMPT_RT`, or `-rt` in\nthe release) `kiti.dev/rt-kernel=true`, and the others `=false`.",
           "type": "boolean",
           "default": true
         }
@@ -985,6 +1093,13 @@
             "network": {
               "$ref": "#/$defs/ProvisioningNetwork"
             },
+            "nodeImages": {
+              "description": "Per-node image overrides, by node name: these nodes get their own\nimage instead of `image`.",
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/OsImage"
+              }
+            },
             "packages": {
               "description": "Packages cloud-init installs at first boot. Needs a package\nrepository the nodes can reach.",
               "type": "array",
@@ -1034,6 +1149,21 @@
       "required": [
         "url",
         "checksum"
+      ]
+    },
+    "PkiAlgorithm": {
+      "description": "Key algorithm of generated keys.",
+      "oneOf": [
+        {
+          "description": "ECDSA on NIST P-256 with SHA-256.",
+          "type": "string",
+          "const": "ecdsa-p256"
+        },
+        {
+          "description": "ECDSA on NIST P-384 with SHA-384.",
+          "type": "string",
+          "const": "ecdsa-p384"
+        }
       ]
     },
     "PortMapping": {
@@ -1097,6 +1227,26 @@
         "interface": {
           "description": "Host interface on the provisioning network.",
           "type": "string"
+        },
+        "ironicApiPort": {
+          "description": "Port of the Ironic API (HTTPS) and the OS images it serves\n(default 6385).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "ironicHttpPort": {
+          "description": "Port of the plain-HTTP server network boot fetches from (default\n6180).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
         },
         "prefixLength": {
           "description": "Prefix length of the network (default 24 for IPv4, 64 for IPv6).\nProvisioned nodes get their `address` with it on the provisioning NIC.",
@@ -1206,6 +1356,10 @@
           "default": 9000,
           "maximum": 65535,
           "minimum": 0
+        },
+        "trivy": {
+          "description": "`harbor` only: scan images for vulnerabilities with Trivy (one more\ncontainer; its database is downloaded from the internet).",
+          "type": "boolean"
         },
         "upstream": {
           "description": "Logins for the registries images are mirrored from (private\nregistries, authenticated Docker Hub). They take precedence over the\nuser's container auth file (`REGISTRY_AUTH_FILE`,\n`$DOCKER_CONFIG/config.json`, `~/.docker/config.json`).",
@@ -1769,13 +1923,64 @@
           "minimum": 0
         },
         "user": {
-          "type": "string"
+          "description": "Login user. May be left to `spec.nodeDefaults.ssh.user`.",
+          "type": "string",
+          "default": ""
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "user"
-      ]
+      "additionalProperties": false
+    },
+    "SshDefaults": {
+      "description": "[`Ssh`] with every field optional. Host keys are per node and have no\ndefault.",
+      "type": "object",
+      "properties": {
+        "jump": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshJump"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "SshJump": {
       "description": "A jump host: either another node of the kit (`node`), whose address and\n`ssh` settings are used, or an explicit host (`address` and `user`).",

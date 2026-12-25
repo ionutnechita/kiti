@@ -35,6 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         range_end: format!("{prefix}.199").parse()?,
         gateway: Some(address),
         prefix_length: None,
+        ironic_api_port: None,
+        ironic_http_port: None,
     };
     let ironic = Ironic::new(&ws, &network).with_macs([mac.clone()]);
     let access = kiti_day0::RegistryAccess {
@@ -46,6 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         backend: kiti_api::v1alpha1::RegistryBackend::Zot,
         upstream: kiti_day0::Upstream::default(),
+        mirrors: std::collections::BTreeSet::new(),
+        mirrors_file: None,
     };
     let endpoint = ironic.up(&access).await?;
     println!("endpoint {endpoint:?}");

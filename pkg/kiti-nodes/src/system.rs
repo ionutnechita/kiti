@@ -175,7 +175,7 @@ async fn install_chrony(r: &Remote) -> Result<(), NodesError> {
                 reason: format!(
                     "`{}` failed: {}",
                     argv.join(" "),
-                    String::from_utf8_lossy(&o.stderr).trim()
+                    kiti_core::redact::redact(String::from_utf8_lossy(&o.stderr).trim())
                 ),
             }),
         };

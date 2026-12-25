@@ -1,0 +1,27 @@
+# The sample apps on a one-node KIND cluster, reached through ingress-nginx
+# on the host's port 8080:
+#
+#   kiti init -k kit.yaml && kiti cluster build -k kit.yaml
+#   kiti service build -k kit.yaml && kiti service deploy -k kit.yaml
+#   curl -H 'Host: hello.localtest.me' http://127.0.0.1:8080/
+#   curl -H 'Host: hello-helm.localtest.me' http://127.0.0.1:8080/
+apiVersion: kiti.dev/v1alpha1
+kind: Kit
+metadata:
+  name: sample-apps
+  description: Sample apps from a custom catalog on KIND.
+spec:
+  cluster:
+    provider: kind
+    controlPlanes: 1
+    workers: 0
+    portMappings:
+      - { containerPort: 80, hostPort: 8080 }
+  services:
+    catalogs: [catalog.yaml]
+    selected:
+      - name: ingress-nginx
+      - name: hello
+      - name: hello-helm
+        values:
+          name: hello from Helm

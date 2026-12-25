@@ -2,8 +2,9 @@
 //! containerd configuration that makes nodes pull through the Day-0
 //! registry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -11,8 +12,9 @@ use secrecy::ExposeSecret;
 
 use crate::RegistryAccess;
 
-/// Upstream registries mirrored through the Day-0 registry, with the
-/// endpoint containerd falls back to.
+/// Upstream registries always mirrored through the Day-0 registry, with
+/// the endpoint containerd falls back to. Every other registry kiti mirrors
+/// images from is added (see [`RegistryAccess::mirrored_upstreams`]).
 pub const MIRRORED_UPSTREAMS: &[(&str, &str)] = &[
     ("docker.io", "https://registry-1.docker.io"),
     ("registry.k8s.io", "https://registry.k8s.io"),
@@ -20,6 +22,69 @@ pub const MIRRORED_UPSTREAMS: &[(&str, &str)] = &[
     ("ghcr.io", "https://ghcr.io"),
     ("gcr.io", "https://gcr.io"),
 ];
+
+/// File (below the workspace run dir) listing the upstream registries kiti
+/// mirrored images from (JSON array of host names, no secrets).
+pub const MIRRORED_REGISTRIES_FILE: &str = "mirrored-registries.json";
+
+/// An upstream registry nodes pull through the Day-0 registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirroredUpstream {
+    /// Registry name as in image references (`docker.io`, `nvcr.io`,
+    /// `registry.corp:5000`).
+    pub host: String,
+    /// Where it is reached without the mirror (`https://registry-1.docker.io`).
+    pub endpoint: String,
+    /// Path prefix of its repositories in the Day-0 registry (the host,
+    /// `:` replaced by `_`), as [`crate::mirror_images`] copies them.
+    pub prefix: String,
+}
+
+impl MirroredUpstream {
+    pub fn new(host: &str) -> Self {
+        let host = host.to_ascii_lowercase();
+        let endpoint = MIRRORED_UPSTREAMS
+            .iter()
+            .find(|(h, _)| *h == host)
+            .map_or_else(|| format!("https://{host}"), |(_, e)| (*e).to_owned());
+        Self {
+            prefix: host.replace(':', "_").replace(['[', ']'], ""),
+            endpoint,
+            host,
+        }
+    }
+}
+
+/// The registries recorded in `file` (empty when it is missing or
+/// unreadable).
+pub(crate) fn recorded_registries(file: &Path) -> BTreeSet<String> {
+    std::fs::read(file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<BTreeSet<String>>(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Add `hosts` to `file`; returns those it did not list yet.
+pub(crate) fn record_registries(
+    file: &Path,
+    hosts: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, crate::Day0Error> {
+    let mut all = recorded_registries(file);
+    let new: BTreeSet<String> = hosts.difference(&all).cloned().collect();
+    if new.is_empty() {
+        return Ok(new);
+    }
+    all.extend(new.iter().cloned());
+    if let Some(dir) = file.parent() {
+        kiti_core::fs::ensure_dir(dir, kiti_core::fs::MODE_DIR_PRIVATE)
+            .map_err(crate::error::io(dir))?;
+    }
+    let mut data = serde_json::to_vec_pretty(&all).expect("hosts serialize");
+    data.push(b'\n');
+    kiti_core::fs::write_atomic(file, &data, kiti_core::fs::MODE_PUBLIC)
+        .map_err(crate::error::io(file))?;
+    Ok(new)
+}
 
 /// Where the generated `certs.d` tree is mounted in every node.
 pub const CERTS_D: &str = "/etc/containerd/certs.d";
@@ -75,14 +140,14 @@ pub fn containerd_hosts(access: &RegistryAccess) -> BTreeMap<String, Vec<u8>> {
             host_block(&registry, own_dir, false)
         ),
     );
-    for (upstream, server) in MIRRORED_UPSTREAMS {
-        let mirror = format!("{registry}/v2/{upstream}");
+    for up in access.mirrored_upstreams() {
+        let mirror = format!("{registry}/v2/{}", up.prefix);
         add(
-            upstream,
+            &up.host,
             format!(
                 "server = {}\n\n{}",
-                toml_str(server),
-                host_block(&mirror, upstream, true)
+                toml_str(&up.endpoint),
+                host_block(&mirror, &up.host, true)
             ),
         );
     }
@@ -105,6 +170,8 @@ mod tests {
             },
             backend: kiti_api::v1alpha1::RegistryBackend::Zot,
             upstream: crate::Upstream::default(),
+            mirrors: ["nvcr.io".to_owned(), "registry.corp:5000".to_owned()].into(),
+            mirrors_file: None,
         };
         let files = containerd_hosts(&access);
         let own = String::from_utf8(files["10.0.0.1:9000/hosts.toml"].clone()).unwrap();
@@ -120,6 +187,29 @@ mod tests {
         assert!(docker.contains("[host.\"https://10.0.0.1:9000/v2/docker.io\"]"));
         assert!(docker.contains("override_path = true"));
         assert_eq!(files["quay.io/ca.crt"], b"PEM");
-        assert_eq!(files.len(), 2 * (1 + MIRRORED_UPSTREAMS.len()));
+        // Every other registry images were mirrored from.
+        let nv = String::from_utf8(files["nvcr.io/hosts.toml"].clone()).unwrap();
+        assert!(nv.contains("server = \"https://nvcr.io\""), "{nv}");
+        assert!(
+            nv.contains("[host.\"https://10.0.0.1:9000/v2/nvcr.io\"]"),
+            "{nv}"
+        );
+        let corp = String::from_utf8(files["registry.corp:5000/hosts.toml"].clone()).unwrap();
+        assert!(corp.contains("/v2/registry.corp_5000\"]"), "{corp}");
+        assert_eq!(files.len(), 2 * (1 + MIRRORED_UPSTREAMS.len() + 2));
+    }
+
+    #[test]
+    fn registries_are_recorded_once() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("run").join(MIRRORED_REGISTRIES_FILE);
+        assert!(recorded_registries(&f).is_empty());
+        let hosts: BTreeSet<String> = ["nvcr.io".to_owned(), "quay.io".to_owned()].into();
+        assert_eq!(record_registries(&f, &hosts).unwrap(), hosts);
+        assert!(record_registries(&f, &hosts).unwrap().is_empty());
+        assert_eq!(recorded_registries(&f), hosts);
+        let up = MirroredUpstream::new("Docker.io");
+        assert_eq!(up.endpoint, "https://registry-1.docker.io");
+        assert_eq!(MirroredUpstream::new("h:5000").prefix, "h_5000");
     }
 }

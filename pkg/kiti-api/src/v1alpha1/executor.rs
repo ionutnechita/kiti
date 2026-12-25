@@ -114,9 +114,26 @@ pub enum Command {
     PushImage(PushImageCommand),
 }
 
+impl Command {
+    /// The command's own `when` condition.
+    pub fn when(&self) -> Option<&str> {
+        match self {
+            Self::Run(c) => c.when.as_deref(),
+            Self::Script(c) => c.when.as_deref(),
+            Self::Put(c) => c.when.as_deref(),
+            Self::Fetch(c) => c.when.as_deref(),
+            Self::PushImage(c) => c.when.as_deref(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunCommand {
+    /// minijinja expression, like a step's `when`: the command is skipped
+    /// on targets where it is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
     /// Program and arguments (templated).
     pub argv: Vec<String>,
     #[serde(default)]
@@ -136,6 +153,10 @@ pub struct RunCommand {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScriptCommand {
+    /// minijinja expression, like a step's `when`: the command is skipped
+    /// on targets where it is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
     /// Script body (templated).
     pub script: String,
     #[serde(default)]
@@ -154,6 +175,10 @@ pub struct ScriptCommand {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PutCommand {
+    /// minijinja expression, like a step's `when`: the command is skipped
+    /// on targets where it is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
     /// Destination path on the target (templated).
     pub dst: String,
     /// File content (templated). Exactly one of `content` / `src`.
@@ -176,6 +201,10 @@ fn default_mode() -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FetchCommand {
+    /// minijinja expression, like a step's `when`: the command is skipped
+    /// on targets where it is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
     /// Path on the target (templated).
     pub src: String,
     /// Local destination (templated, e.g. `out/{{ target }}.log`), relative
@@ -185,15 +214,27 @@ pub struct FetchCommand {
     pub sudo: bool,
 }
 
-/// Push an image archive (`docker save` / `podman save` output, or an OCI
-/// layout tarball) from the target into the Day-0 registry. The archive is
-/// copied to the Day-0 host and pushed from there: the target needs no
-/// registry credentials.
+/// Push an image into the Day-0 registry: an archive (`docker save` /
+/// `podman save` output, or an OCI layout tarball) from the target, or
+/// (`localImage`, Day-0 steps only) an image of the Day-0 host's Docker or
+/// Podman store. The archive is copied to the Day-0 host and pushed from
+/// there: the target needs no registry credentials.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushImageCommand {
+    /// minijinja expression, like a step's `when`: the command is skipped
+    /// on targets where it is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
     /// Archive path on the target (templated). It must hold one image.
-    pub archive: String,
+    /// Exactly one of `archive` / `localImage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<String>,
+    /// Image in the Day-0 host's container runtime (templated), e.g.
+    /// `sensor:1.4.0` after a local `docker build`. Only in steps that
+    /// target `day0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_image: Option<String>,
     /// Repository and tag in the Day-0 registry (templated), e.g.
     /// `apps/sensor:1.4.0`.
     pub image: String,

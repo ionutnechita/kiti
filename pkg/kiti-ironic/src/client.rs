@@ -284,6 +284,32 @@ impl IronicClient {
         want: &str,
         timeout: Duration,
     ) -> Result<Node, IronicError> {
+        self.poll(id, want, timeout, |n| {
+            n.provision_state == want && n.target_provision_state.is_none()
+        })
+        .await
+    }
+
+    /// Poll until the node is in provision state `want`, even with a
+    /// transition still pending (`wait call-back` on the way to `active`).
+    /// Failure states end the wait with the node's `last_error`.
+    pub async fn wait_state(
+        &self,
+        id: &str,
+        want: &str,
+        timeout: Duration,
+    ) -> Result<Node, IronicError> {
+        self.poll(id, want, timeout, |n| n.provision_state == want)
+            .await
+    }
+
+    async fn poll(
+        &self,
+        id: &str,
+        want: &str,
+        timeout: Duration,
+        done: impl Fn(&Node) -> bool,
+    ) -> Result<Node, IronicError> {
         let start = Instant::now();
         let mut seen = String::new();
         loop {
@@ -296,7 +322,7 @@ impl IronicClient {
                 tracing::info!(node = id, state = %node.provision_state, "provision state");
                 seen.clone_from(&node.provision_state);
             }
-            if node.provision_state == want && node.target_provision_state.is_none() {
+            if done(&node) {
                 return Ok(node);
             }
             if is_failure(&node.provision_state) {

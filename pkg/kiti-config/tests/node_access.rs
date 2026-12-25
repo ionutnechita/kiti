@@ -164,3 +164,61 @@ fn own_issuer() {
     ));
     assert!(c.is_empty(), "{c:?}");
 }
+
+fn load(yaml: &str) -> Result<kiti_api::v1alpha1::Kit, String> {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("k.yaml");
+    std::fs::write(
+        &p,
+        format!("apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {{name: r}}\n{yaml}"),
+    )
+    .unwrap();
+    Loader::new()
+        .load(&p)
+        .map(|l| l.kit)
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[test]
+fn node_ssh_defaults() {
+    let kit = load(
+        "spec:
+  host: {ntp: [10.0.0.1]}
+  cluster: {provider: rke2}
+  nodeDefaults:
+    ssh: {user: kiti, port: 2222, key: {file: id}, jump: {node: n1}}
+  nodes:
+    - {name: n1, address: 10.0.0.11, roles: [control-plane, etcd], ssh: {hostKey: 'ssh-ed25519 AAAA'}}
+    - {name: n2, address: 192.168.9.12, roles: [worker], ssh: {user: ops, password: {env: PW}}}
+    - {name: n3, address: 192.168.9.13, roles: [worker]}
+",
+    )
+    .unwrap();
+    let ssh = |i: usize| kit.spec.nodes[i].ssh.clone().unwrap();
+    assert_eq!((ssh(0).user.as_str(), ssh(0).port), ("kiti", 2222));
+    assert!(ssh(0).jump.is_none() && ssh(0).key.is_some());
+    assert_eq!(ssh(1).user, "ops");
+    assert!(ssh(1).key.is_none() && ssh(1).password.is_some());
+    assert_eq!(ssh(2).jump.unwrap().node.as_deref(), Some("n1"));
+    // Merged values are validated like a node's own.
+    assert!(!validate(&kit).iter().any(|f| f.code == "ssh.jump"));
+
+    // Without a default user a node's partial `ssh` is incomplete.
+    let err = load(
+        "spec:
+  cluster: {provider: rke2}
+  nodeDefaults: {ssh: {port: 2222}}
+  nodes: [{name: n1, address: 10.0.0.11, roles: [control-plane], ssh: {key: {file: id}}}]
+",
+    )
+    .unwrap_err();
+    assert!(err.contains("user"), "{err}");
+    let c = codes(
+        "spec:
+  cluster: {provider: rke2}
+  nodeDefaults: {ssh: {user: k, port: 0}}
+  nodes: [{name: n1, address: 10.0.0.11, roles: [control-plane, etcd]}]
+",
+    );
+    assert!(c.contains(&"port"), "{c:?}");
+}

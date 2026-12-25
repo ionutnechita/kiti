@@ -5,6 +5,7 @@
 # Using kiti
 
 - [Getting started](getting-started.md)
+- [Tutorial: a sample app](tutorial.md)
 - [Requirements](requirements.md)
 - [Kit configuration](configuration.md)
 - [Clusters](clusters.md)

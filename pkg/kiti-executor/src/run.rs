@@ -34,6 +34,50 @@ impl fmt::Debug for ImagePusher {
     }
 }
 
+/// Exports an image of the Day-0 host's container store as a `docker
+/// save` archive (its bytes).
+pub type ExportImageFn = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>> + Send + Sync,
+>;
+
+/// Where `pushImage` with `localImage` reads images from.
+#[derive(Clone)]
+pub struct ImageExporter(pub ExportImageFn);
+
+impl fmt::Debug for ImageExporter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ImageExporter")
+    }
+}
+
+impl ImageExporter {
+    /// The Day-0 host's Docker or Podman, found like kiti's own containers
+    /// are; archives are staged in `scratch` (deleted afterwards).
+    pub fn local_runtime(scratch: PathBuf) -> Self {
+        Self(Arc::new(move |image| {
+            let scratch = scratch.clone();
+            Box::pin(async move {
+                let rt = kiti_container::Runtime::connect(kiti_container::RuntimePreference::Auto)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&scratch)
+                    .map_err(|e| format!("{}: {e}", scratch.display()))?;
+                let dir = tempfile::Builder::new()
+                    .prefix("kiti-export-")
+                    .tempdir_in(&scratch)
+                    .map_err(|e| format!("{}: {e}", scratch.display()))?;
+                let file = dir.path().join("image.tar");
+                rt.export_image(&image, &file)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                tokio::fs::read(&file)
+                    .await
+                    .map_err(|e| format!("{}: {e}", file.display()))
+            })
+        }))
+    }
+}
+
 /// Options for one run.
 #[derive(Clone, Debug, Default)]
 pub struct RunOptions {
@@ -44,6 +88,8 @@ pub struct RunOptions {
     pub globals: serde_json::Map<String, Value>,
     /// Needed by `pushImage` commands.
     pub pusher: Option<ImagePusher>,
+    /// Needed by `pushImage` commands with `localImage`.
+    pub exporter: Option<ImageExporter>,
     /// Directory relative `put.src` / `fetch.dst` resolve against.
     pub base_dir: PathBuf,
     /// Render and report, do not execute.
@@ -140,6 +186,18 @@ async fn run_target(
     let mut planned = Vec::new();
     for (i, cmd) in step.commands.iter().enumerate() {
         let name = format!("{label} command {}", i + 1);
+        if let Some(expr) = cmd.when() {
+            match engine.eval_bool(&format!("{name} when"), expr, &ctx) {
+                Ok(false) => {
+                    if opts.dry_run {
+                        planned.push(format!("skipped command {} (when)", i + 1));
+                    }
+                    continue;
+                }
+                Ok(true) => {}
+                Err(e) => return Status::Failed(e.to_string()),
+            }
+        }
         let action = match prepare(engine, &name, cmd, &ctx, opts, default_timeout) {
             Ok(a) => a,
             Err(e) => return Status::Failed(e),
@@ -174,10 +232,16 @@ enum Action {
         sudo: bool,
     },
     PushImage {
-        archive: PathBuf,
+        source: ImageSource,
         image: String,
         sudo: bool,
     },
+}
+
+/// Where a `pushImage` command takes its image from.
+enum ImageSource {
+    Archive(PathBuf),
+    Local(String),
 }
 
 impl Action {
@@ -202,9 +266,16 @@ impl Action {
                 if *sudo { " as root" } else { "" }
             ),
             Self::Fetch { src, dst, .. } => format!("fetch {} -> {}", src.display(), dst.display()),
-            Self::PushImage { archive, image, .. } => {
-                format!("push image {} -> <registry>/{image}", archive.display())
-            }
+            Self::PushImage {
+                source: ImageSource::Archive(archive),
+                image,
+                ..
+            } => format!("push image {} -> <registry>/{image}", archive.display()),
+            Self::PushImage {
+                source: ImageSource::Local(local),
+                image,
+                ..
+            } => format!("push local image {local} -> <registry>/{image}"),
         }
     }
 
@@ -232,7 +303,7 @@ impl Action {
                     .map_err(|e| format!("{}: {e}", dst.display()))
             }
             Self::PushImage {
-                archive,
+                source,
                 image,
                 sudo,
             } => {
@@ -240,7 +311,18 @@ impl Action {
                     .pusher
                     .as_ref()
                     .ok_or("`pushImage` needs a Day-0 registry (run the spec for a kit)")?;
-                let data = t.get(&archive, sudo).await.map_err(|e| e.to_string())?;
+                let data = match source {
+                    ImageSource::Archive(archive) => {
+                        t.get(&archive, sudo).await.map_err(|e| e.to_string())?
+                    }
+                    ImageSource::Local(local) => {
+                        let export = opts
+                            .exporter
+                            .as_ref()
+                            .ok_or("`localImage` needs the Day-0 host's container runtime")?;
+                        (export.0)(local).await?
+                    }
+                };
                 let pushed = (push.0)(data, image).await?;
                 tracing::info!(target = %target.name, image = %pushed, "image pushed");
                 Ok(())
@@ -293,7 +375,11 @@ fn prepare(
             }
         }
         Command::PushImage(c) => Action::PushImage {
-            archive: PathBuf::from(r(&c.archive)?),
+            source: match (&c.archive, &c.local_image) {
+                (Some(a), _) => ImageSource::Archive(PathBuf::from(r(a)?)),
+                (None, Some(l)) => ImageSource::Local(r(l)?),
+                (None, None) => unreachable!("validated: archive or localImage"),
+            },
             image: r(&c.image)?,
             sudo: c.sudo,
         },

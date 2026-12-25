@@ -60,6 +60,15 @@ pub enum ContainerError {
     #[diagnostic(code(kiti::container::push))]
     Push { image: String, message: String },
 
+    #[error("cannot write the export of image `{image}` to `{}`", path.display())]
+    #[diagnostic(code(kiti::container::export))]
+    Export {
+        image: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("container `{name}` is unhealthy\n--- last log lines ---\n{logs}")]
     #[diagnostic(code(kiti::container::unhealthy))]
     Unhealthy { name: String, logs: String },

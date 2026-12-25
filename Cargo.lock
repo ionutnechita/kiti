@@ -2152,6 +2152,7 @@ dependencies = [
  "kiti-rke2",
  "kube",
  "miette",
+ "russh",
  "secrecy",
  "serde",
  "serde_json",
@@ -2166,6 +2167,7 @@ dependencies = [
 name = "kiti-cluster"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "kiti-api",
  "kiti-capi",
  "kiti-config",
@@ -2175,14 +2177,20 @@ dependencies = [
  "kiti-kube",
  "kiti-kubeadm",
  "kiti-nodes",
+ "kiti-plugin",
  "kiti-rke2",
  "kiti-service",
  "miette",
  "secrecy",
  "serde",
+ "serde_json",
  "serde_norway",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -2209,6 +2217,7 @@ dependencies = [
  "bollard",
  "futures",
  "hex",
+ "kiti-core",
  "miette",
  "secrecy",
  "serde",
@@ -2225,6 +2234,7 @@ name = "kiti-core"
 version = "0.1.0"
 dependencies = [
  "miette",
+ "regex",
  "rustls",
  "schemars",
  "secrecy",
@@ -2304,6 +2314,7 @@ dependencies = [
  "async-trait",
  "kiti-core",
  "miette",
+ "secrecy",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2315,6 +2326,7 @@ name = "kiti-executor"
 version = "0.1.0"
 dependencies = [
  "kiti-api",
+ "kiti-container",
  "kiti-core",
  "kiti-exec",
  "kiti-template",
@@ -2457,6 +2469,7 @@ dependencies = [
  "kiti-exec",
  "kiti-kube",
  "kiti-nodes",
+ "kiti-registry",
  "kube",
  "miette",
  "rand",
@@ -2605,23 +2618,27 @@ dependencies = [
  "kiti-artifact",
  "kiti-cluster",
  "kiti-config",
+ "kiti-container",
  "kiti-core",
  "kiti-day0",
  "kiti-exec",
  "kiti-executor",
  "kiti-nodes",
  "kiti-os",
+ "kiti-pki",
  "kiti-plugin",
  "kiti-service",
  "kiti-template",
  "kiti-workflow",
  "miette",
  "schemars",
+ "secrecy",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
  "url",
 ]
 

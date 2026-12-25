@@ -38,6 +38,64 @@ fn merge_mappings(base: &mut Mapping, overlay: Mapping) {
     }
 }
 
+/// Fold `spec.nodeDefaults.ssh` into every node of `spec.nodes` (after
+/// all layers are merged). A node's own `ssh` fields win; `key` and
+/// `password` are one setting (a node setting either inherits neither);
+/// `jump` is never merged field by field; `ssh: null` opts a node out; the
+/// node a default `jump.node` names does not jump through itself.
+pub(crate) fn apply_node_defaults(doc: &mut Value) {
+    let Some(spec) = doc.get_mut("spec").and_then(Value::as_mapping_mut) else {
+        return;
+    };
+    let Some(defaults) = spec
+        .get("nodeDefaults")
+        .and_then(|d| d.get("ssh"))
+        .and_then(Value::as_mapping)
+        .cloned()
+    else {
+        return;
+    };
+    let Some(Value::Sequence(nodes)) = spec.get_mut("nodes") else {
+        return;
+    };
+    for node in nodes {
+        let Some(n) = node.as_mapping_mut() else {
+            continue;
+        };
+        let mut d = defaults.clone();
+        let own_name = n.get("name").and_then(Value::as_str);
+        let jump_node = d
+            .get("jump")
+            .and_then(|j| j.get("node"))
+            .and_then(Value::as_str);
+        if own_name.is_some() && own_name == jump_node {
+            d.remove("jump");
+        }
+        match n.get_mut("ssh") {
+            Some(Value::Null) => {
+                n.remove("ssh");
+            }
+            Some(Value::Mapping(own)) => {
+                if own.contains_key("key") || own.contains_key("password") {
+                    d.remove("key");
+                    d.remove("password");
+                }
+                for (k, v) in d {
+                    if !own.contains_key(&k) {
+                        own.insert(k, v);
+                    }
+                }
+            }
+            // Not a mapping: left for the type check to report.
+            Some(_) => {}
+            None if d.is_empty() => {}
+            None => {
+                n.insert(Value::from("ssh"), Value::Mapping(d));
+            }
+        }
+    }
+}
+
 fn item_name(v: &Value) -> Option<&str> {
     v.as_mapping()?.get("name")?.as_str()
 }
@@ -88,6 +146,59 @@ mod tests {
     #[test]
     fn mixed_lists_are_replaced() {
         assert_eq!(merged("s: [{name: x}]", "s: [{v: 1}]"), y("s: [{v: 1}]"));
+    }
+
+    fn with_defaults(doc: &str) -> Value {
+        let mut v = y(doc);
+        apply_node_defaults(&mut v);
+        v
+    }
+
+    fn ssh_of(v: &Value, i: usize) -> &Value {
+        &v["spec"]["nodes"][i]["ssh"]
+    }
+
+    #[test]
+    fn node_defaults_fill_missing_ssh_fields() {
+        let v = with_defaults(
+            "spec:
+  nodeDefaults:
+    ssh: {user: kiti, port: 2222, key: {file: id}, jump: {node: bastion}}
+  nodes:
+  - {name: bastion}
+  - {name: a, ssh: {hostKey: ssh-ed25519 AAAA}}
+  - {name: b, ssh: {user: root, password: {env: PW}}}
+  - {name: c, ssh: {jump: {address: 10.0.0.1, user: j}}}
+  - {name: d, ssh: null}",
+        );
+        assert_eq!(
+            ssh_of(&v, 0),
+            &y("{user: kiti, port: 2222, key: {file: id}}"),
+            "the jump host does not jump through itself"
+        );
+        assert_eq!(
+            ssh_of(&v, 1),
+            &y(
+                "{hostKey: ssh-ed25519 AAAA, user: kiti, port: 2222, key: {file: id}, jump: {node: bastion}}"
+            )
+        );
+        assert_eq!(
+            ssh_of(&v, 2),
+            &y("{user: root, password: {env: PW}, port: 2222, jump: {node: bastion}}"),
+            "own password: no default key"
+        );
+        assert_eq!(
+            ssh_of(&v, 3),
+            &y("{jump: {address: 10.0.0.1, user: j}, user: kiti, port: 2222, key: {file: id}}"),
+            "jump is taken whole"
+        );
+        assert!(v["spec"]["nodes"][4].get("ssh").is_none(), "opted out");
+    }
+
+    #[test]
+    fn no_defaults_changes_nothing() {
+        let doc = "spec: {nodes: [{name: a}]}";
+        assert_eq!(with_defaults(doc), y(doc));
     }
 
     #[test]

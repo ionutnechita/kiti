@@ -37,6 +37,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::capi::failed` | {object}: {reason} |  |
 | `kiti::capi::io` | cannot access `{}` |  |
 | `kiti::capi::last_control_plane` | removing {removing} of {servers} control-plane nodes would leave none | remove the whole cluster with `kiti cluster remove` |
+| `kiti::capi::login_key` | node `{node}`: `ssh.key`: {reason} | the node's login user is created with this key's public half |
 | `kiti::capi::manifest` | {provider}: unexpected manifest: {reason} |  |
 | `kiti::capi::no_cluster` | the cluster `{0}` does not exist yet | run `kiti cluster build` first |
 | `kiti::capi::no_control_plane` | no node has role `control-plane` |  |
@@ -55,6 +56,9 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::cluster::existing_version` | the cluster runs {actual}, the kit expects {expected} | fix `spec.cluster.version`, or drop it |
 | `kiti::cluster::kubeconfig` | kubeconfig {what}: {message} |  |
 | `kiti::cluster::kubeconfig_io` | cannot write {} |  |
+| `kiti::cluster::plugin` | cluster plugin `{name}` failed |  |
+| `kiti::cluster::plugin_answer` | cluster plugin `{name}` answered something else than {expected} |  |
+| `kiti::cluster::plugin_method` | the cluster plugin has no `{0}` | a cluster plugin provides `<namespace>.build` and `<namespace>.remove`; check `spec.cluster.namespace` |
 | `kiti::cluster::unknown_node` | node `{0}` is not in the kit's `spec.nodes` | a node is removed while it is still listed; delete it from the kit afterwards |
 | `kiti::cluster::unsupported` | provider `{provider}` cannot {what} |  |
 
@@ -75,6 +79,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 |---|---|---|
 | `kiti::container::api` | container runtime request `{op}` on `{target}` failed |  |
 | `kiti::container::exited` | container `{name}` stopped (status {status}, exit code {exit_code:?}) --- last log lines --- {logs} |  |
+| `kiti::container::export` | cannot write the export of image `{image}` to `{}` |  |
 | `kiti::container::health_timeout` | container `{name}` not healthy after {timeout:?} (last status: {status}) --- last log lines --- {logs} |  |
 | `kiti::container::image_missing` | image `{image}` is not present locally | pull it first (`ensure_image`) or load it from the offline bundle |
 | `kiti::container::invalid_reference` | invalid image reference `{reference}`: {reason} |  |
@@ -91,11 +96,13 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | Code | Message | Hint |
 |---|---|---|
 | `kiti::day0::address` | cannot determine the Day-0 host address | set `spec.host.address` in the kit |
+| `kiti::day0::address_change` | cannot {action} `{address}` on `{interface}`: {reason} | add the address yourself (`ip addr add <address>/<prefix> dev <interface>`) |
 | `kiti::day0::host_image_arch` | no images for this architecture ({0}) |  |
 | `kiti::day0::host_image_not_loaded` | image `{image}` was loaded from the Day-0 registry, but the image store does not resolve it | the image store must keep manifest digests ({digest}); Docker with the containerd image store and Podman do |
 | `kiti::day0::host_image_platform` | image `{image}` has no manifest for {platform} |  |
 | `kiti::day0::host_image_unpinned` | image `{0}` is not pinned by digest |  |
 | `kiti::day0::io` | I/O error on `{}` |  |
+| `kiti::day0::no_interface` | no interface `{0}` on the Day-0 host | create it (a bridge or NIC on the provisioning network) or fix `interface` |
 | `kiti::day0::not_initialized` | the Day-0 host is not initialised in this workspace | run `kiti init` first |
 | `kiti::day0::state_remains` | refusing to purge: the workspace still records {0} | remove them first with the commands shown, or pass `--force` to purge anyway (their kubeconfigs, tokens and keys are lost) |
 | `kiti::day0::unsupported` | registry backend `{0}` is not supported yet | use `backend: zot`, `backend: harbor` or `backend: external` |
@@ -209,6 +216,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::kubeadm::io` | I/O error on `{}` |  |
 | `kiti::kubeadm::last_control_plane` | refusing to remove every control-plane node | use `kiti cluster remove` without `--node` to remove the whole cluster |
 | `kiti::kubeadm::missing` | [{node}] {what} is missing |  |
+| `kiti::kubeadm::no_kubeconfig` | the cluster has no admin kubeconfig in this workspace | run `kiti cluster build` first |
 | `kiti::kubeadm::not_created` | the cluster does not exist yet | run `kiti cluster build` first, or include the first control-plane node `{0}` |
 | `kiti::kubeadm::provider` | the kit's cluster provider is `{0}`, not `kubeadm` |  |
 | `kiti::kubeadm::quorum` | removing {removing} of {total} control-plane nodes at once breaks etcd quorum | remove control-plane nodes one at a time |
@@ -268,7 +276,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::os::ssh_timeout` | node `{node}`: SSH not ready after {waited:?}: {last} |  |
 | `kiti::os::unknown_node` | node `{0}` is not in `spec.nodes` |  |
 | `kiti::os::unreachable` | node `{0}` was provisioned but does not answer SSH with its pinned host key | check the machine; `kiti os deprovision --node {0}` then `provision` reinstalls it |
-| `kiti::os::unsupported_node` | node `{node}`: {reason} | PXE provisioning needs `bmc`, `mac` and `ssh` with `user` and `key` |
+| `kiti::os::unsupported_node` | node `{node}`: {reason} | PXE provisioning needs `mac` and `ssh` with `user` and `key` |
 
 ## pki
 
@@ -304,6 +312,13 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::plugin::name` | invalid plugin name `{0}`: expected `<namespace>.<name>` in lowercase |  |
 | `kiti::plugin::protocol` | plugin executable {path}: {message} |  |
 | `kiti::plugin::reserved` | external plugin `{0}` uses a namespace reserved for built-in plugins | reserved namespaces: core, day0, executor, cluster, service, os, kiti |
+
+## plugins
+
+| Code | Message | Hint |
+|---|---|---|
+| `kiti::plugins::io` | cannot use `{}` |  |
+| `kiti::plugins::no_ca` | the workspace has no CA yet: run `kiti init` first |  |
 
 ## registry
 

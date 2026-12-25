@@ -33,8 +33,9 @@ pub const INTEL_GPU_PLUGIN_IMAGE: &str = "docker.io/intel/intel-gpu-plugin:0.37.
 pub const SRIOV_CAPABLE_LABEL: &str = "feature.node.kubernetes.io/network-sriov.capable";
 /// Label the rendered `NodeFeatureRule` puts on nodes with an Intel GPU.
 pub const INTEL_GPU_LABEL: &str = "intel.feature.node.kubernetes.io/gpu";
-/// Label namespace of the Intel GPU plugin's own node labels (memory,
-/// millicores, tiles), published by Node Feature Discovery.
+/// Label namespace of the Intel GPU labels the rendered `NodeFeatureRule`
+/// adds (`gpu.intel.com/device-id.<class>-<device>.present|count`), for
+/// pods that need a particular GPU model.
 pub const INTEL_GPU_LABEL_NS: &str = "gpu.intel.com";
 /// Label on nodes running a real-time (`PREEMPT_RT`) kernel.
 pub const RT_KERNEL_LABEL: &str = "kiti.dev/rt-kernel";
@@ -288,9 +289,12 @@ pub fn ipam_config(ipam: &SriovIpam) -> Value {
     out
 }
 
-/// A `NodeFeatureRule` labelling nodes whose kernel is real-time: built
-/// with `CONFIG_PREEMPT_RT`, or with `-rt` in its release (`6.8.0-rt8`).
+/// A `NodeFeatureRule` labelling nodes whose kernel is real-time (built
+/// with `CONFIG_PREEMPT_RT`, or with `-rt` in its release: `6.8.0-rt8`)
+/// `kiti.dev/rt-kernel=true`, and every other node `=false`.
 pub fn rt_kernel_rule() -> Value {
+    // The second rule matches when the first did not set its var.
+    const VAR: &str = "kiti-rt-kernel";
     json!({
         "apiVersion": "nfd.k8s-sigs.io/v1alpha1",
         "kind": "NodeFeatureRule",
@@ -298,6 +302,7 @@ pub fn rt_kernel_rule() -> Value {
         "spec": {"rules": [{
             "name": "kiti.rt-kernel",
             "labels": {RT_KERNEL_LABEL: "true"},
+            "vars": {VAR: "true"},
             "matchAny": [
                 {"matchFeatures": [{"feature": "kernel.config", "matchExpressions": {
                     "PREEMPT_RT": {"op": "In", "value": ["true", "y"]},
@@ -309,22 +314,52 @@ pub fn rt_kernel_rule() -> Value {
                     "full": {"op": "InRegexp", "value": ["-rt"]},
                 }}]},
             ],
+        }, {
+            "name": "kiti.rt-kernel.absent",
+            "labels": {RT_KERNEL_LABEL: "false"},
+            "matchFeatures": [{"feature": "rule.matched", "matchExpressions": {
+                VAR: {"op": "DoesNotExist"},
+            }}],
         }]},
     })
 }
 
-/// A `NodeFeatureRule` labelling nodes with an Intel display-class GPU
-/// driven by `i915` or `xe`, and the `GpuDevicePlugin` running on them (or
-/// on `nodeSelector`). Both are cluster-scoped.
+/// A `NodeFeatureRule` labelling nodes with an Intel GPU driven by `i915`
+/// or `xe` (display class, or processing-accelerator class with `xe`) and
+/// each GPU model with its count, and the `GpuDevicePlugin` running on
+/// them (or on `nodeSelector`). Both are cluster-scoped. The rules follow
+/// the operator's own (`deployments/nfd/overlays/node-feature-rules`).
 pub fn intel_gpu_objects(g: &IntelGpu) -> Vec<Value> {
+    let pci = |classes: &[&str]| {
+        json!({"feature": "pci.device", "matchExpressions": {
+            "vendor": {"op": "In", "value": ["8086"]},
+            "class": {"op": "In", "value": classes},
+        }})
+    };
     let gpu_with = |source: &str| {
         json!({"matchFeatures": [
-            {"feature": "pci.device", "matchExpressions": {
-                "vendor": {"op": "In", "value": ["8086"]},
-                "class": {"op": "In", "value": ["0300", "0380"]},
-            }},
+            pci(&["0300", "0380"]),
             {"feature": source, "matchName": {"op": "In", "value": ["i915", "xe"]}},
         ]})
+    };
+    let accelerator_with = |source: &str| {
+        let mut dev = pci(&["1200"]);
+        dev["matchExpressions"]["device"] = json!({"op": "In", "value": [
+            "674c", "674d", "674e", "674f", "6750", "6751",
+        ]});
+        json!({"matchFeatures": [
+            dev,
+            {"feature": source, "matchExpressions": {"xe": {"op": "Exists"}}},
+        ]})
+    };
+    let count = |class: &str| {
+        json!({
+            "name": format!("intel.gpu.count.{class}"),
+            "labelsTemplate": format!(
+                "{INTEL_GPU_LABEL_NS}/device-id.{class}-{{{{ (index .pci.device 0).device }}}}.count={{{{ len .pci.device }}}}"
+            ),
+            "matchFeatures": [pci(&[class])],
+        })
     };
     let node_selector = if g.node_selector.is_empty() {
         BTreeMap::from([(INTEL_GPU_LABEL.to_owned(), "true".to_owned())])
@@ -336,12 +371,28 @@ pub fn intel_gpu_objects(g: &IntelGpu) -> Vec<Value> {
             "apiVersion": "nfd.k8s-sigs.io/v1alpha1",
             "kind": "NodeFeatureRule",
             "metadata": {"name": "kiti-intel-gpu"},
-            "spec": {"rules": [{
-                "name": "intel.gpu",
-                "labels": {INTEL_GPU_LABEL: "true"},
-                // `enabledmodule` covers OSes without `modules.builtin`.
-                "matchAny": [gpu_with("kernel.loadedmodule"), gpu_with("kernel.enabledmodule")],
-            }]},
+            "spec": {"rules": [
+                {
+                    "name": "intel.gpu",
+                    "labels": {INTEL_GPU_LABEL: "true"},
+                    // `enabledmodule` covers OSes without `modules.builtin`.
+                    "matchAny": [
+                        gpu_with("kernel.loadedmodule"),
+                        gpu_with("kernel.enabledmodule"),
+                        accelerator_with("kernel.loadedmodule"),
+                        accelerator_with("kernel.enabledmodule"),
+                    ],
+                },
+                {
+                    "name": "intel.gpu.device-id",
+                    "labelsTemplate": format!(
+                        "{{{{ range .pci.device }}}}{INTEL_GPU_LABEL_NS}/device-id.{{{{ .class }}}}-{{{{ .device }}}}.present=true\n{{{{ end }}}}"
+                    ),
+                    "matchFeatures": [pci(&["0300", "0380"])],
+                },
+                count("0300"),
+                count("0380"),
+            ]},
         }),
         json!({
             "apiVersion": "deviceplugin.intel.com/v1",
@@ -351,7 +402,6 @@ pub fn intel_gpu_objects(g: &IntelGpu) -> Vec<Value> {
                 "image": INTEL_GPU_PLUGIN_IMAGE,
                 "sharedDevNum": g.shared_dev_num,
                 "enableMonitoring": g.enable_monitoring,
-                "resourceManager": g.resource_manager,
                 "nodeSelector": node_selector,
             },
         }),
@@ -469,6 +519,23 @@ sriov:
             rule["spec"]["rules"][0]["matchAny"][1]["matchFeatures"][1]["feature"],
             "kernel.enabledmodule"
         );
+        let rules = rule["spec"]["rules"].as_array().unwrap();
+        assert_eq!(
+            rules[0]["matchAny"][2]["matchFeatures"][1]["matchExpressions"],
+            json!({"xe": {"op": "Exists"}})
+        );
+        assert_eq!(
+            rules[1]["labelsTemplate"],
+            "{{ range .pci.device }}gpu.intel.com/device-id.{{ .class }}-{{ .device }}.present=true\n{{ end }}"
+        );
+        assert_eq!(
+            rules[2]["labelsTemplate"],
+            "gpu.intel.com/device-id.0300-{{ (index .pci.device 0).device }}.count={{ len .pci.device }}"
+        );
+        assert_eq!(
+            rules[3]["matchFeatures"][0]["matchExpressions"]["class"]["value"],
+            json!(["0380"])
+        );
         assert_eq!(
             gpu.objects[1],
             json!({
@@ -479,7 +546,6 @@ sriov:
                     "image": INTEL_GPU_PLUGIN_IMAGE,
                     "sharedDevNum": 4,
                     "enableMonitoring": true,
-                    "resourceManager": false,
                     "nodeSelector": {INTEL_GPU_LABEL: "true"},
                 },
             })
@@ -564,6 +630,13 @@ sriov:
             rule["spec"]["rules"][0]["matchAny"][2]["matchFeatures"][0]["feature"],
             "kernel.version"
         );
+        let other = &rule["spec"]["rules"][1];
+        assert_eq!(other["labels"][RT_KERNEL_LABEL], "false");
+        assert_eq!(
+            other["matchFeatures"][0]["matchExpressions"],
+            json!({"kiti-rt-kernel": {"op": "DoesNotExist"}})
+        );
+        assert_eq!(rule["spec"]["rules"][0]["vars"]["kiti-rt-kernel"], "true");
         // The worker must read PREEMPT_RT for the rule to match.
         let v = service_values(&Extensions::default());
         assert_eq!(v[0].0, NODE_FEATURE_DISCOVERY);
@@ -574,7 +647,7 @@ sriov:
                 .contains(&json!("PREEMPT_RT"))
         );
         assert!(v[0].1.get("master").is_none());
-        let gpu = service_values(&ext("gpu: {intel: {resourceManager: true}}"));
+        let gpu = service_values(&ext("gpu: {intel: {}}"));
         assert_eq!(
             gpu[0].1["master"]["extraLabelNs"],
             json!([INTEL_GPU_LABEL_NS])

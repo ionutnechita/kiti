@@ -12,30 +12,41 @@
 //! | `day0.deinit` | stops what `day0.init` started (optionally purges) |
 //! | `os.provision` | installs the OS on bare-metal nodes (PXE) |
 //! | `os.deprovision` | undeploys and forgets bare-metal nodes |
-//! | `cluster.build` | creates or verifies the kit's cluster |
+//! | `cluster.build` | creates or verifies the kit's cluster (or, with `downloadOnly`, only caches its artifacts) |
 //! | `cluster.join` | installs and joins named nodes |
 //! | `cluster.remove` | deletes the cluster or named nodes |
+//! | `cluster.kubeconfig` | exports the cluster's admin kubeconfig |
+//! | `image.import` | pushes archives and local Docker/Podman images into the Day-0 registry |
+//! | `pki.list` | lists the workspace certificates |
+//! | `pki.rotate` | takes one certificate rotation step |
+//! | `catalog.pin` | pins a Helm chart by digest for a catalog entry |
 //! | `service.build` | mirrors the services' charts and images |
 //! | `service.deploy` | installs the kit's services |
 //! | `service.remove` | uninstalls one service |
 //! | `service.list` | catalog, selection and installed services |
 //! | `executor.run` | runs an executor spec on the kit's hosts |
 //!
-//! Paths: inputs that name existing files (`archive`, `spec`) resolve
-//! against the workflow's directory; places kiti creates (`dest`) resolve
-//! against the workspace root.
+//! Paths: inputs that name existing files (`archive`, `spec`, `files`)
+//! resolve against the workflow's directory; places kiti creates (`dest`,
+//! `export`) resolve against the workspace root.
+//!
+//! [`pki`] and [`image`] also hold the operations the CLI runs.
 
 mod cluster;
 mod core;
 mod day0;
+mod error;
 mod executor;
+pub mod image;
 mod os;
+pub mod pki;
 /// Connecting a kit's nodes (re-exported for the CLI).
 pub mod inventory {
     pub use kiti_nodes::{InventoryError, UnknownHosts, connect, ssh_config};
 }
 mod service;
 
+pub use error::OpsError;
 use kiti_plugin::{Registry, RegistryError};
 
 type Register = fn(&mut Registry) -> Result<(), RegistryError>;
@@ -43,7 +54,7 @@ type Register = fn(&mut Registry) -> Result<(), RegistryError>;
 /// A registry with every built-in plugin.
 pub fn builtin() -> Registry {
     let mut r = Registry::new();
-    let all: [Register; 17] = [
+    let all: [Register; 22] = [
         |r| r.register_typed(core::Echo),
         |r| r.register_typed(core::Assert),
         |r| r.register_typed(core::Exec),
@@ -56,6 +67,11 @@ pub fn builtin() -> Registry {
         |r| r.register_typed(cluster::Build),
         |r| r.register_typed(cluster::Join),
         |r| r.register_typed(cluster::Remove),
+        |r| r.register_typed(cluster::Kubeconfig),
+        |r| r.register_typed(image::Import),
+        |r| r.register_typed(pki::List),
+        |r| r.register_typed(pki::Rotate),
+        |r| r.register_typed(service::Pin),
         |r| r.register_typed(service::Build),
         |r| r.register_typed(service::Deploy),
         |r| r.register_typed(service::Remove),

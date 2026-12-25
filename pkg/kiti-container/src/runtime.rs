@@ -30,6 +30,9 @@ use crate::spec::{
 
 /// Per-request timeout of the runtime client, in seconds.
 const CLIENT_TIMEOUT_SECS: u64 = 120;
+
+/// Upper bound of [`Runtime::export_image`].
+const EXPORT_TIMEOUT: Duration = Duration::from_hours(1);
 /// How long a candidate endpoint may take to answer a ping.
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Poll interval of [`Runtime::wait_healthy`].
@@ -843,7 +846,56 @@ impl Runtime {
             })?;
             out.extend_from_slice(&chunk.into_bytes());
         }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(kiti_core::redact::redact_owned(
+            String::from_utf8_lossy(&out).into_owned(),
+        ))
+    }
+
+    /// Write local image `image` (`repo[:tag]` or an id) to `dst` as a
+    /// `docker save` archive; returns its size. `dst` is created (mode
+    /// 0600) or replaced.
+    pub async fn export_image(
+        &self,
+        image: &str,
+        dst: &std::path::Path,
+    ) -> Result<u64, ContainerError> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        use tokio::io::AsyncWriteExt as _;
+        let io = |source| ContainerError::Export {
+            image: image.into(),
+            path: dst.to_owned(),
+            source,
+        };
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(dst)
+            .map_err(io)?;
+        let mut file = tokio::fs::File::from_std(file);
+        info!(image, dst = %dst.display(), "exporting local image");
+        // An archive of a large image takes longer than one API call may.
+        let docker = self.docker.clone().with_timeout(EXPORT_TIMEOUT);
+        let mut stream =
+            docker.export_image(image, None::<bollard::query_parameters::ExportImageOptions>);
+        let mut size = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| {
+                if is_not_found(&e) {
+                    ContainerError::ImageMissing {
+                        image: image.into(),
+                    }
+                } else {
+                    ContainerError::api("export image", image, e)
+                }
+            })?;
+            size += chunk.len() as u64;
+            file.write_all(&chunk).await.map_err(io)?;
+        }
+        file.flush().await.map_err(io)?;
+        Ok(size)
     }
 
     /// Tag local image `src` as `dst` (`repo[:tag]`, default tag `latest`).

@@ -4,6 +4,11 @@
 use kiti_config::{Loader, validate};
 
 fn codes(network: &str, nodes: &str) -> Vec<&'static str> {
+    codes_with(network, nodes, "")
+}
+
+/// `extra`: more `spec.os` lines (each `    key: value\n`).
+fn codes_with(network: &str, nodes: &str, extra: &str) -> Vec<&'static str> {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("k.yaml");
     std::fs::write(
@@ -12,7 +17,7 @@ fn codes(network: &str, nodes: &str) -> Vec<&'static str> {
             "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {{name: r}}\nspec:\n  \
              cluster: {{provider: rke2}}\n  os:\n    provider: pxe\n    \
              image: {{url: 'https://example.com/u.img', checksum: 'sha256:{}'}}\n    \
-             network: {network}\n  nodes:\n{nodes}",
+             network: {network}\n{extra}  nodes:\n{nodes}",
             "ab".repeat(32)
         ),
     )
@@ -42,9 +47,8 @@ fn lab_kit_is_valid() {
 }
 
 #[test]
-fn nodes_need_bmc_ssh_key_and_a_static_address() {
+fn nodes_need_ssh_key_and_a_static_address() {
     let c = codes(NET, &node("172.30.61.11", "ssh: {user: kiti}"));
-    assert!(c.contains(&"os.bmc"), "{c:?}");
     assert!(c.contains(&"os.ssh.key"), "{c:?}");
     let c = codes(NET, &node("172.30.61.11", BMC));
     assert!(c.contains(&"os.ssh"), "{c:?}");
@@ -96,4 +100,46 @@ fn network_shape() {
         "{interface: br, address: 172.30.61.1, rangeStart: 172.30.61.100, rangeEnd: 172.30.62.199}";
     let c = codes(off, &node("172.30.61.11", &format!("{BMC}, {SSH}")));
     assert!(c.contains(&"os.network.range"), "{c:?}");
+}
+
+#[test]
+fn nodes_without_bmc_are_powered_by_hand() {
+    let c = codes(NET, &node("172.30.61.11", SSH));
+    assert!(c.contains(&"os.bmc.manual"), "{c:?}");
+    assert!(!c.contains(&"os.bmc"), "{c:?}");
+    let c = codes(NET, &node("172.30.61.11", &format!("{BMC}, {SSH}")));
+    assert!(!c.contains(&"os.bmc.manual"), "{c:?}");
+}
+
+#[test]
+fn node_images_name_nodes_and_are_pinned() {
+    let ok = format!(
+        "    nodeImages:\n      bm-1: {{url: 'https://example.com/rt.img', checksum: 'sha256:{}'}}\n",
+        "cd".repeat(32)
+    );
+    let nodes = node("172.30.61.11", &format!("{BMC}, {SSH}"));
+    let c = codes_with(NET, &nodes, &ok);
+    assert!(
+        !c.contains(&"os.node-images") && !c.contains(&"image.checksum"),
+        "{c:?}"
+    );
+    let bad =
+        "    nodeImages:\n      bm-9: {url: 'https://example.com/rt.img', checksum: 'md5:00'}\n";
+    let c = codes_with(NET, &nodes, bad);
+    assert!(c.contains(&"os.node-images"), "{c:?}");
+    assert!(c.contains(&"image.checksum"), "{c:?}");
+}
+
+#[test]
+fn ironic_ports() {
+    let nodes = node("172.30.61.11", &format!("{BMC}, {SSH}"));
+    let custom = "{interface: br, address: 172.30.61.1, rangeStart: 172.30.61.100, rangeEnd: 172.30.61.199, ironicApiPort: 16385, ironicHttpPort: 16180}";
+    assert!(!codes(custom, &nodes).contains(&"ironic.ports"));
+    let same = "{interface: br, address: 172.30.61.1, rangeStart: 172.30.61.100, rangeEnd: 172.30.61.199, ironicApiPort: 8080, ironicHttpPort: 8080}";
+    assert!(codes(same, &nodes).contains(&"ironic.ports"));
+    let zero = "{interface: br, address: 172.30.61.1, rangeStart: 172.30.61.100, rangeEnd: 172.30.61.199, ironicHttpPort: 0}";
+    assert!(codes(zero, &nodes).contains(&"ironic.ports"));
+    // The registry's default port 9000.
+    let registry = "{interface: br, address: 172.30.61.1, rangeStart: 172.30.61.100, rangeEnd: 172.30.61.199, ironicHttpPort: 9000}";
+    assert!(codes(registry, &nodes).contains(&"ironic.ports"));
 }

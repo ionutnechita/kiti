@@ -6,6 +6,7 @@
 //! [`kiti_service::ClusterAccess`]).
 
 pub mod kubeconfig;
+mod plugin;
 
 use std::path::PathBuf;
 
@@ -42,6 +43,38 @@ pub enum ClusterError {
         help("fix `spec.cluster.version`, or drop it")
     )]
     ExistingVersion { expected: String, actual: String },
+
+    #[error("the cluster plugin has no `{0}`")]
+    #[diagnostic(
+        code(kiti::cluster::plugin_method),
+        help(
+            "a cluster plugin provides `<namespace>.build` and `<namespace>.remove`; check `spec.cluster.namespace`"
+        )
+    )]
+    PluginMethod(String),
+
+    #[error("cluster plugin `{name}` failed")]
+    #[diagnostic(code(kiti::cluster::plugin))]
+    Plugin {
+        name: String,
+        #[source]
+        source: kiti_plugin::PluginError,
+    },
+
+    #[error("cluster plugin `{name}` answered something else than {expected}")]
+    #[diagnostic(code(kiti::cluster::plugin_answer))]
+    PluginAnswer {
+        name: String,
+        expected: &'static str,
+    },
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    PluginExecutable(#[from] kiti_plugin::external::ExternalError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Nodes(#[from] kiti_nodes::NodesError),
 
     #[error(transparent)]
     #[diagnostic(transparent)]
@@ -165,6 +198,7 @@ enum Provider {
     Kubeadm(Kubeadm),
     Capi(Box<Capi>),
     Existing(Option<String>),
+    Plugin(kiti_api::v1alpha1::PluginCluster),
 }
 
 fn provider(loaded: &LoadedKit) -> Result<Provider, ClusterError> {
@@ -174,6 +208,7 @@ fn provider(loaded: &LoadedKit) -> Result<Provider, ClusterError> {
         Cluster::Kubeadm(_) => Provider::Kubeadm(Kubeadm::for_kit(loaded)?),
         Cluster::Capi(_) => Provider::Capi(Box::new(Capi::for_kit(loaded)?)),
         Cluster::Existing(e) => Provider::Existing(e.version.clone()),
+        Cluster::Plugin(p) => Provider::Plugin(p.clone()),
     })
 }
 
@@ -193,8 +228,10 @@ fn check_names(loaded: &LoadedKit, names: &[String]) -> Result<(), ClusterError>
 /// Create the cluster, or bring it to the kit (join missing nodes).
 pub async fn build(loaded: &LoadedKit, opts: Options) -> Result<ClusterReport, ClusterError> {
     let provider = provider(loaded)?;
-    if let Provider::Existing(v) = &provider {
-        return build_existing(loaded, v.as_deref()).await;
+    match &provider {
+        Provider::Existing(v) => return build_existing(loaded, v.as_deref()).await,
+        Provider::Plugin(p) => return plugin::build(loaded, p, &[]).await,
+        _ => {}
     }
     let access = kiti_day0::registry_access(loaded)?;
     match provider {
@@ -215,7 +252,7 @@ pub async fn build(loaded: &LoadedKit, opts: Options) -> Result<ClusterReport, C
         Provider::Rke2(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, &[]).await?),
         Provider::Kubeadm(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, &[]).await?),
         Provider::Capi(p) => Ok(Box::pin(p.build(&access, &[])).await?),
-        Provider::Existing(_) => unreachable!("handled above"),
+        Provider::Existing(_) | Provider::Plugin(_) => unreachable!("handled above"),
     }
 }
 
@@ -226,8 +263,12 @@ pub async fn join(
     opts: Options,
 ) -> Result<ClusterReport, ClusterError> {
     check_names(loaded, names)?;
+    let provider = provider(loaded)?;
+    if let Provider::Plugin(p) = &provider {
+        return plugin::build(loaded, p, names).await;
+    }
     let access = kiti_day0::registry_access(loaded)?;
-    match provider(loaded)? {
+    match provider {
         Provider::Kind(_) => Err(ClusterError::Unsupported {
             provider: "kind",
             what: "join nodes (change `workers` and build again)",
@@ -239,6 +280,7 @@ pub async fn join(
             provider: "existing",
             what: "join nodes (it is managed elsewhere)",
         }),
+        Provider::Plugin(_) => unreachable!("handled above"),
     }
 }
 
@@ -292,6 +334,7 @@ pub async fn remove(
         } else {
             p.remove_nodes(names).await?
         }),
+        Provider::Plugin(p) => plugin::remove(loaded, &p, names).await,
         Provider::Existing(_) => {
             if !names.is_empty() {
                 return Err(ClusterError::Unsupported {
@@ -318,6 +361,40 @@ pub async fn remove(
     }
 }
 
+/// What a node kiti does not install (another architecture, a machine
+/// prepared by hand) needs to join the kit's kubeadm or RKE2 cluster as a
+/// worker named `node_name` (its host name when `None`). kubeadm gets a
+/// fresh bootstrap token valid for `ttl`; RKE2 the cluster's join token.
+/// The result holds secrets: for the user's eyes only.
+pub async fn join_command(
+    loaded: &LoadedKit,
+    node_name: Option<&str>,
+    ttl: std::time::Duration,
+) -> Result<kiti_nodes::JoinInstructions, ClusterError> {
+    let provider = provider(loaded)?;
+    let name = loaded.kit.spec.cluster.provider_name();
+    let unsupported = |what| ClusterError::Unsupported {
+        provider: name,
+        what,
+    };
+    match provider {
+        Provider::Kubeadm(p) => {
+            let access = kiti_day0::registry_access(loaded)?;
+            Ok(p.join_command(&access, node_name, ttl).await?)
+        }
+        Provider::Rke2(p) => {
+            let access = kiti_day0::registry_access(loaded)?;
+            Ok(p.join_command(&access, &loaded.kit.spec.nodes, node_name)?)
+        }
+        Provider::Capi(_) => Err(unsupported(
+            "join nodes it does not provision (Metal3 installs every node)",
+        )),
+        Provider::Kind(_) | Provider::Existing(_) | Provider::Plugin(_) => {
+            Err(unsupported("print a join command"))
+        }
+    }
+}
+
 /// What [`fetch`] downloaded and mirrored.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,7 +416,7 @@ pub async fn fetch(loaded: &LoadedKit) -> Result<FetchReport, ClusterError> {
         Provider::Rke2(p) => p.fetch(&access).await?,
         Provider::Kubeadm(p) => p.fetch(&access).await?,
         Provider::Capi(p) => p.fetch(&access).await?,
-        Provider::Existing(_) => {
+        Provider::Existing(_) | Provider::Plugin(_) => {
             return Err(ClusterError::Unsupported {
                 provider: name,
                 what: "download only (`--download-only`)",

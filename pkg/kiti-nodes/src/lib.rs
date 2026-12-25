@@ -19,4 +19,6 @@ pub mod system;
 pub use connect::{ClusterNode, InventoryError, UnknownHosts, connect, connect_nodes, ssh_config};
 pub use error::NodesError;
 pub use remote::{Arch, Remote};
-pub use report::{ClusterOutcome, ClusterReport, NodeAction, NodeReport};
+pub use report::{
+    ClusterOutcome, ClusterReport, JoinFile, JoinInstructions, NodeAction, NodeReport,
+};

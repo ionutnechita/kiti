@@ -27,6 +27,26 @@ pub struct DriverConfig {
 }
 
 impl DriverConfig {
+    /// A machine without a BMC: Ironic's `manual-management` hardware
+    /// type, with no-op power (`fake`) and boot device (`noop`) control.
+    /// Someone powers the machine on, with network boot, when it waits
+    /// for the deploy ramdisk; the ramdisk powers it off once the image is
+    /// written.
+    pub fn manual() -> Self {
+        Self {
+            driver: "manual-management",
+            boot_interface: "ipxe",
+            interfaces: MANUAL_INTERFACES,
+            driver_info: json!({}),
+        }
+    }
+
+    /// Whether this is [`Self::manual`] (nobody but a person can power the
+    /// machine).
+    pub fn is_manual(&self) -> bool {
+        self.driver == "manual-management"
+    }
+
     /// Verify the BMC's TLS certificate against the CA bundle at `path`
     /// (inside the Ironic container). IPMI has no TLS: ignored.
     pub fn set_ca_file(&mut self, path: &str) {
@@ -41,6 +61,11 @@ impl DriverConfig {
 
 /// Mount point of the BMC CA bundles in the Ironic container.
 pub const BMC_CA_DIR: &str = "/certs/bmc";
+
+const MANUAL_INTERFACES: &[(&str, &str)] = &[
+    ("management_interface", "noop"),
+    ("power_interface", "fake"),
+];
 
 const IDRAC_INTERFACES: &[(&str, &str)] = &[
     ("management_interface", "idrac-redfish"),
@@ -294,6 +319,22 @@ mod tests {
             .is_err()
         );
         assert!(cfg("irmc+https://h", BmcProtocol::Irmc, false).is_err());
+    }
+
+    #[test]
+    fn manual_management() {
+        let mut c = DriverConfig::manual();
+        assert!(c.is_manual());
+        assert_eq!((c.driver, c.boot_interface), ("manual-management", "ipxe"));
+        assert!(c.interfaces.contains(&("power_interface", "fake")));
+        assert!(c.interfaces.contains(&("management_interface", "noop")));
+        c.set_ca_file("/x");
+        assert_eq!(c.driver_info, json!({}));
+        assert!(
+            !cfg("ipmi://10.0.0.20", BmcProtocol::Ipmi, false)
+                .unwrap()
+                .is_manual()
+        );
     }
 
     #[test]

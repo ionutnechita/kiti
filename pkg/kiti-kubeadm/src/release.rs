@@ -248,6 +248,24 @@ impl Release {
 mod tests {
     use super::*;
 
+    /// The release archives ship the default release's kubectl.
+    #[test]
+    fn release_workflow_bundles_the_default_kubectl() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../.github/workflows/release.yml"
+        );
+        let wf = std::fs::read_to_string(path).unwrap();
+        let d = RELEASES[0];
+        assert!(
+            wf.contains(&format!("KUBECTL_VERSION: {}", d.version)),
+            "bump release.yml"
+        );
+        for sha in d.kubectl {
+            assert!(wf.contains(&format!("kubectl_sha256: {sha}")), "{sha}");
+        }
+    }
+
     #[test]
     fn version_selection() {
         assert_eq!(release(None).unwrap().version, RELEASES[0].version);

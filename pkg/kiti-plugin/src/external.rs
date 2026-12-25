@@ -33,8 +33,8 @@ use crate::{Plugin, PluginContext, PluginError, PluginErrorKind, PluginInfo, Plu
 pub const PROTOCOL_VERSION: u64 = 1;
 
 /// Namespaces of the built-in plugins; external plugins may not use them.
-pub const RESERVED_NAMESPACES: [&str; 7] = [
-    "core", "day0", "executor", "cluster", "service", "os", "kiti",
+pub const RESERVED_NAMESPACES: [&str; 10] = [
+    "core", "day0", "executor", "cluster", "service", "os", "image", "pki", "catalog", "kiti",
 ];
 
 /// How long `describe` and `validate` may take.
@@ -649,7 +649,10 @@ impl Session {
             .lock()
             .expect("stderr tail")
             .back()
-            .map(|l| format!("; last stderr line: {}", clip(l, 300)))
+            .map(|l| {
+                let l = kiti_core::redact::redact(l);
+                format!("; last stderr line: {}", clip(&l, 300))
+            })
             .unwrap_or_default();
         PluginError::fatal(format!("{}: {what} ({status}){last}", self.label))
     }

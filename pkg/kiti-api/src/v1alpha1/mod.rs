@@ -72,6 +72,10 @@ pub struct KitSpec {
     /// Local (or external) registry that mirrors every image and artifact.
     #[serde(default)]
     pub registry: Registry,
+    /// Settings every node of `nodes` inherits; a node's own values win.
+    /// Applied by the loader, so `nodes` already holds the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_defaults: Option<NodeDefaults>,
     /// Machines that become cluster nodes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<Node>,

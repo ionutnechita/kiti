@@ -152,7 +152,17 @@ fn sriov_network_options() {
 #[test]
 fn rt_kernel_and_gpu_options_parse() {
     assert!(
-        codes("{nodeFeatureDiscovery: {rtKernel: false}, gpu: {intel: {resourceManager: true}}}")
+        codes("{nodeFeatureDiscovery: {rtKernel: false}, gpu: {intel: {enableMonitoring: true}}}")
             .is_empty()
     );
+    // Removed upstream (operator 0.37): refused, not silently dropped.
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("k.yaml");
+    std::fs::write(
+        &p,
+        "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: e}\nspec:\n  \
+         cluster: {provider: kind}\n  extensions: {gpu: {intel: {resourceManager: true}}}\n",
+    )
+    .unwrap();
+    assert!(Loader::new().load(&p).is_err());
 }

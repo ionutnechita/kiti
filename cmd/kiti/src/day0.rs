@@ -99,11 +99,14 @@ pub(crate) async fn deinit(
 }
 
 pub(crate) async fn image(cmd: &ImageCommand, output: Output) -> miette::Result<ExitCode> {
-    let ImageCommand::Import { kit, files, name } = cmd;
+    let ImageCommand::Import {
+        kit,
+        files,
+        local,
+        name,
+    } = cmd;
     let loaded = load_valid(kit)?;
-    let access = kiti_day0::registry_access(&loaded)?;
-    let opts = kiti_day0::ImportOptions { name: name.clone() };
-    let images = kiti_day0::import_archives(&loaded, &access, files, &opts).await?;
+    let images = kiti_plugins::image::import(&loaded, files, local, name.clone()).await?;
     match output {
         Output::Json => println!(
             "{}",

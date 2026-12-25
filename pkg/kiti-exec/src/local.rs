@@ -81,7 +81,7 @@ impl Transport for Local {
                 .await
                 .map_err(|_| ExecError::Timeout {
                     target: self.name.clone(),
-                    argv: cmd.argv.join(" "),
+                    argv: cmd.display_argv(),
                     after: t,
                 })?,
             None => wait.await,
@@ -155,6 +155,25 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("boom"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn failure_messages_are_redacted() {
+        let pw = secrecy::SecretString::from("kiti-exec-test-Pw-77".to_owned());
+        kiti_core::redact::register(&pw);
+        let err = Local::default()
+            .run(&Cmd::new([
+                "sh",
+                "-c",
+                "echo \"login kiti-exec-test-Pw-77 rejected, token: abcdef123\" >&2; exit 1",
+                "kiti-exec-test-Pw-77",
+            ]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("kiti-exec-test-Pw-77"), "{err}");
+        assert!(!err.contains("abcdef123"), "{err}");
+        assert!(err.contains("token: ***"), "{err}");
     }
 
     #[tokio::test]

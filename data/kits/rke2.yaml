@@ -31,4 +31,3 @@ spec:
   services:
     selected:
       - name: ingress-nginx
-      - name: node-feature-discovery

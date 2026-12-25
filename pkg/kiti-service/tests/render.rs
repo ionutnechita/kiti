@@ -39,3 +39,47 @@ fn a_final_block_scalar_keeps_its_newline() {
     let r = render_service(&svc, &chart, values, RenderOptions::default()).unwrap();
     assert_eq!(r.objects[0].data["data"]["config"], "[global]\na = 1\n");
 }
+
+/// The sample apps render offline: the `.j2` manifests with the kit's
+/// context, the local chart with the kit's values; images pinned.
+#[test]
+fn sample_apps_render() {
+    let kit = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/apps/kit.yaml");
+    let loaded = kiti_config::Loader::new().load(&kit).unwrap();
+    let services = selected(&loaded).unwrap();
+    for (name, want) in [
+        ("hello", "--name=sample-apps-hello"),
+        ("hello-helm", "--name=hello from Helm"),
+    ] {
+        let svc = services.iter().find(|s| s.name() == name).unwrap();
+        let src = svc
+            .entry
+            .manifests
+            .as_ref()
+            .or(svc.entry.chart.as_ref())
+            .unwrap();
+        let local = svc
+            .base_dir
+            .as_ref()
+            .unwrap()
+            .join(src.path.as_ref().unwrap());
+        let ro = RenderOptions {
+            context: kiti_service::executor_context(&loaded),
+            ..RenderOptions::default()
+        };
+        let r = render_service(svc, &local, svc.values.clone(), ro).unwrap();
+        let deploy = r
+            .objects
+            .iter()
+            .find(|o| o.types.as_ref().unwrap().kind == "Deployment")
+            .unwrap();
+        let c = &deploy.data["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["args"][1], want, "{name}");
+        assert!(c["image"].as_str().unwrap().contains("@sha256:"), "{name}");
+        assert!(
+            r.objects
+                .iter()
+                .any(|o| o.types.as_ref().unwrap().kind == "Ingress")
+        );
+    }
+}

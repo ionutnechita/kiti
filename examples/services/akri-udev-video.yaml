@@ -1,0 +1,29 @@
+# Values for the `akri` service: discover the nodes' video devices
+# (`/dev/video*`, USB cameras) through udev.
+#
+#   services:
+#     selected:
+#       - name: akri
+#         valuesFiles: [akri-udev-video.yaml]
+#
+# Each camera becomes an Akri `Instance` (`kubectl get akrii -n akri`) and
+# a node resource `akri.sh/akri-udev-video-<id>` with `capacity` slots.
+# Without a broker image nothing else runs; with one, the controller
+# starts one broker pod per camera, given the device.
+udev:
+  discovery:
+    enabled: true           # the udev discovery handler on every node
+  configuration:
+    enabled: true
+    name: akri-udev-video
+    capacity: 1
+    discoveryDetails:
+      # udev rules (`man udev`), each match is a device.
+      udevRules:
+        - 'KERNEL=="video[0-9]*"'
+    # Optional sample broker that serves frames over gRPC. Its last
+    # release is 0.13.8; pinned by digest like every image.
+    # brokerPod:
+    #   image:
+    #     repository: ghcr.io/project-akri/akri/udev-video-broker
+    #     tag: "v0.13.8@sha256:1ea43f3d8dc6372585073b57ec4d4dc0c18c5ad236aae5c709c03980623c0e5c"

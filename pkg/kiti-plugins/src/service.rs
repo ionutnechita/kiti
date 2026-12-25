@@ -105,3 +105,55 @@ impl TypedPlugin for List {
         out(&r)
     }
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PinInput {
+    /// Helm repository URL (the directory holding `index.yaml`).
+    repo: String,
+    /// Chart name.
+    chart: String,
+    /// Chart version.
+    version: String,
+}
+
+/// Output of `catalog.pin`.
+#[derive(Debug, serde::Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PinOutput {
+    name: String,
+    version: String,
+    /// Archive URL.
+    url: String,
+    /// `sha256:<hex>` of the archive.
+    digest: String,
+    /// The catalog entry (YAML) to review and paste under `spec.services`.
+    entry: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct Pin;
+
+#[async_trait]
+impl TypedPlugin for Pin {
+    type Input = PinInput;
+    type Output = PinOutput;
+    const NAME: &'static str = "catalog.pin";
+    const DESCRIPTION: &'static str =
+        "Download a Helm chart, check it and return a catalog entry pinned by digest.";
+    // The repository may change what a version points to: always re-check.
+    const REUSABLE: bool = false;
+
+    async fn run(&self, _: &PluginContext, i: PinInput) -> Result<PinOutput, PluginError> {
+        let p = kiti_service::pin_chart(&i.repo, &i.chart, &i.version)
+            .await
+            .map_err(|e| PluginError::fatal("pinning the chart").with_source(e))?;
+        Ok(PinOutput {
+            entry: p.catalog_entry(),
+            name: p.name,
+            version: p.version,
+            url: p.url.to_string(),
+            digest: p.digest,
+        })
+    }
+}

@@ -15,11 +15,9 @@ pub(crate) async fn run(kit: Option<&Path>, output: Output) -> miette::Result<Ex
     let cwd = std::env::current_dir().into_diagnostic()?;
     let report = kiti_doctor::run(kit, &cwd).await;
     match output {
-        Output::Json => println!(
-            "{}",
-            serde_json::to_string_pretty(&report).into_diagnostic()?
-        ),
-        Output::Text => print!("{}", render(&report)),
+        // Check details can quote command output: redact.
+        Output::Json => println!("{}", crate::redacted_json(&report)?),
+        Output::Text => print!("{}", kiti_core::redact::redact(&render(&report))),
     }
     Ok(if report.failed() {
         ExitCode::from(EXIT_CHECK_FAILED)

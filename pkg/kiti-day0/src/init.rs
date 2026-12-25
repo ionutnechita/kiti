@@ -289,7 +289,7 @@ async fn local_harbor(
         }
         .into());
     }
-    let harbor = harbor_for(ws);
+    let harbor = harbor_for(ws).with_trivy(reg.trivy);
     let compose = harbor.check_compose().await?;
     tracing::info!(docker = runtime.version(), compose = %compose, "container runtime");
 
@@ -320,10 +320,11 @@ async fn local_harbor(
         tls_key: leaf.key_path().to_owned(),
         admin_password: creds.password.clone(),
         db_password,
+        trivy: reg.trivy,
     };
     let cfg = kiti_registry::harbor_config(layout, &settings)?;
     let mut changed = write_if_changed(&layout.config_file(), cfg.as_bytes(), MODE_SECRET)?;
-    let ovr = kiti_registry::harbor_compose_override(harbor.project(), host, reg.port);
+    let ovr = kiti_registry::harbor_compose_override(harbor.project(), host, reg.port, reg.trivy);
     changed |= write_if_changed(&layout.override_file(), ovr.as_bytes(), MODE_PUBLIC)?;
     // `prepare` copies the certificate, so a new one needs a new prepare.
     changed |= matches!(leaf.status(), LeafStatus::Issued(_));
@@ -473,6 +474,8 @@ pub async fn deinit_with(
         runtime.remove(&c.name, true).await?;
         report.removed_containers.push(c.name);
     }
+    // The provisioning address, if Ironic put it on the interface.
+    crate::netaddr::remove_added_address(&ws).await?;
     if purge {
         if harbor_present {
             // Harbor's files belong to other uids; remove them from a container.

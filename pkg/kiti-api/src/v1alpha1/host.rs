@@ -85,12 +85,30 @@ pub struct HostPki {
     /// e.g. the organisation's root) and be valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<CertKeyPair>,
+    /// Key algorithm of the CA kiti generates (default `ecdsa-p384`);
+    /// certificates follow their CA. An existing CA keeps its algorithm
+    /// until `kiti pki rotate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<PkiAlgorithm>,
 }
 
 impl HostPki {
     pub fn is_empty(&self) -> bool {
-        self.ca.is_none() && self.registry.is_none() && self.issuer.is_none()
+        self.ca.is_none()
+            && self.registry.is_none()
+            && self.issuer.is_none()
+            && self.algorithm.is_none()
     }
+}
+
+/// Key algorithm of generated keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PkiAlgorithm {
+    /// ECDSA on NIST P-256 with SHA-256.
+    EcdsaP256,
+    /// ECDSA on NIST P-384 with SHA-384.
+    EcdsaP384,
 }
 
 /// A PEM certificate file and its private key.

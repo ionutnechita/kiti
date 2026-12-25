@@ -4,9 +4,9 @@
 
 use std::net::IpAddr;
 
-use kiti_api::v1alpha1::CertKeyPair;
+use kiti_api::v1alpha1::{CertKeyPair, PkiAlgorithm};
 use kiti_config::LoadedKit;
-use kiti_pki::{Ca, CaOptions, Leaf, Pki};
+use kiti_pki::{Ca, CaOptions, KeyAlgorithm, Leaf, Pki};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::Day0Error;
@@ -16,7 +16,16 @@ use crate::error::io;
 pub fn ca_options(loaded: &LoadedKit) -> CaOptions {
     CaOptions {
         organization: Some(loaded.kit.metadata.name.clone()),
+        algorithm: loaded.kit.spec.host.pki.algorithm.map(key_algorithm),
         ..CaOptions::default()
+    }
+}
+
+/// The kit's algorithm in [`kiti_pki`] terms.
+pub fn key_algorithm(a: PkiAlgorithm) -> KeyAlgorithm {
+    match a {
+        PkiAlgorithm::EcdsaP256 => KeyAlgorithm::EcdsaP256,
+        PkiAlgorithm::EcdsaP384 => KeyAlgorithm::EcdsaP384,
     }
 }
 
@@ -34,13 +43,21 @@ pub fn read_pair(
 /// The workspace CA: the kit's (`spec.host.pki.ca`), imported on first use
 /// and required to stay the same afterwards, or kiti's own.
 pub fn workspace_ca(loaded: &LoadedKit, pki: &Pki) -> Result<Ca, Day0Error> {
-    match &loaded.kit.spec.host.pki.ca {
-        Some(pair) => {
-            let (cert, key) = read_pair(loaded, pair)?;
-            Ok(pki.import_ca(&cert, key.expose_secret())?)
-        }
-        None => Ok(pki.ensure_ca(&ca_options(loaded))?),
+    if let Some(pair) = &loaded.kit.spec.host.pki.ca {
+        let (cert, key) = read_pair(loaded, pair)?;
+        return Ok(pki.import_ca(&cert, key.expose_secret())?);
     }
+    let opts = ca_options(loaded);
+    let ca = pki.ensure_ca(&opts)?;
+    if let Some(want) = opts.algorithm
+        && ca.key_algorithm() != Some(want)
+    {
+        tracing::warn!(
+            wanted = %want,
+            "spec.host.pki.algorithm: the existing CA keeps its key; `kiti pki rotate` changes it"
+        );
+    }
+    Ok(ca)
 }
 
 /// The kit's registry certificate (`spec.host.pki.registry`) as the

@@ -76,6 +76,15 @@ pub(crate) async fn run(cmd: &ClusterCommand, output: Output) -> miette::Result<
             )?;
         }
         ClusterCommand::Kubeconfig(args) => kubeconfig(args, output)?,
+        ClusterCommand::JoinCommand(args) => {
+            let loaded = crate::day0::load_valid(&args.kit)?;
+            let ttl = std::time::Duration::from_hours(u64::from(args.ttl_hours));
+            let j = kiti_cluster::join_command(&loaded, args.node.as_deref(), ttl).await?;
+            match output {
+                Output::Json => println!("{}", serde_json::to_string_pretty(&j).into_diagnostic()?),
+                Output::Text => print!("{}", j.script()),
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

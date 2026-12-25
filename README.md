@@ -10,7 +10,7 @@ providers (KIND, RKE2, kubeadm, Cluster API + Metal3), native Helm, and safety
 by default (strict SSH host keys, verified downloads, secrets never written to
 disk or logs).
 
-> **Status: early development (phase 8).** Kits load and validate; `kiti init`
+> **Status: early development (phase 9).** Kits load and validate; `kiti init`
 > brings up the Day-0 host (PKI + local TLS registry, zot or Harbor);
 > `kiti cluster build` creates KIND clusters that pull through that registry;
 > `kiti service build/deploy` mirrors and installs Helm charts rendered natively
@@ -21,7 +21,9 @@ disk or logs).
 > builds RKE2 clusters with Cluster API + Metal3 from empty machines;
 > extensions add SR-IOV, Intel GPU, NFD and the CPU manager. Workflows can use
 > external plugins in any language (pinned by SHA-256); `kiti doctor` checks
-> readiness and `kiti status` shows what exists. Documentation:
+> readiness and `kiti status` shows what exists. Bare-metal nodes without a
+> BMC, hand-prepared nodes (`kiti cluster join-command`) and third-party cluster
+> providers (`provider: plugin`) are covered too. Documentation:
 > <https://ionutnechita.github.io/kiti/>; see also
 > [doc/architecture.md](doc/architecture.md) and [doc/roadmap.md](doc/roadmap.md).
 

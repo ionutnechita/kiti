@@ -25,7 +25,8 @@ use kiti_day0::{CERTS_D, RegistryAccess, containerd_hosts, mirror_images, oci_cl
 use kiti_exec::Cmd;
 use kiti_kube::{ApplyOptions, KubeClient, ObjectRef, WaitOptions};
 use kiti_nodes::{
-    ClusterNode, ClusterOutcome, ClusterReport, NodeAction, NodeReport, NodesError, kubeconfig,
+    ClusterNode, ClusterOutcome, ClusterReport, JoinFile, JoinInstructions, NodeAction, NodeReport,
+    NodesError, kubeconfig,
 };
 use kube::Api;
 use kube::api::{DeleteParams, Patch, PatchParams};
@@ -79,6 +80,13 @@ pub enum KubeadmError {
         help("run `kiti cluster build` first, or include the first control-plane node `{0}`")
     )]
     NotCreated(String),
+
+    #[error("the cluster has no admin kubeconfig in this workspace")]
+    #[diagnostic(
+        code(kiti::kubeadm::no_kubeconfig),
+        help("run `kiti cluster build` first")
+    )]
+    NoKubeconfig,
 
     #[error("refusing to remove every control-plane node")]
     #[diagnostic(
@@ -434,6 +442,57 @@ impl Kubeadm {
         Ok(self.report(outcome, release.version, reports))
     }
 
+    /// What a worker kiti does not install (another architecture, a
+    /// machine prepared by hand) needs to join: a fresh bootstrap token
+    /// valid for `ttl`, the CA pin, and containerd's configuration with
+    /// the Day-0 registry mirrors. The node must run containerd and this
+    /// release's kubeadm and kubelet.
+    pub async fn join_command(
+        &self,
+        access: &RegistryAccess,
+        node_name: Option<&str>,
+        ttl: Duration,
+    ) -> Result<JoinInstructions, KubeadmError> {
+        let release = release::release(self.spec.version.as_deref())?;
+        let kc_path = kubeconfig::path(&self.ws);
+        let admin = match std::fs::read(&kc_path) {
+            Ok(a) => a,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(KubeadmError::NoKubeconfig);
+            }
+            Err(source) => {
+                return Err(KubeadmError::Io {
+                    path: kc_path,
+                    source,
+                });
+            }
+        };
+        let ca_hash = secrets::ca_cert_hash(&admin)?;
+        let doc: serde_norway::Value =
+            serde_norway::from_slice(&admin).map_err(|e| KubeadmError::Ca(e.to_string()))?;
+        let api = doc["clusters"][0]["cluster"]["server"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("https://"))
+            .ok_or_else(|| KubeadmError::Ca("no https server in the kubeconfig".into()))?
+            .trim_end_matches('/')
+            .to_owned();
+        let kube = KubeClient::from_kubeconfig_file(&kc_path, None).await?;
+        let token = secrets::new_token();
+        let ttl = time::Duration::try_from(ttl).map_err(|e| KubeadmError::Render(e.to_string()))?;
+        let expires = apply_token(&kube, &token, ttl).await?;
+        let mut j = join_instructions(
+            &release.pause_image(),
+            access,
+            &api,
+            &token,
+            &ca_hash,
+            node_name,
+        );
+        release.version.clone_into(&mut j.version);
+        j.expires = Some(expires);
+        Ok(j)
+    }
+
     async fn init(
         &self,
         node: &ClusterNode,
@@ -769,12 +828,24 @@ async fn upload_certs(
 
 /// (Re)create the bootstrap token, valid for one hour from now.
 async fn refresh_token(kube: &KubeClient, secrets: &JoinSecrets) -> Result<(), KubeadmError> {
-    let exp = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+    apply_token(kube, &secrets.token, time::Duration::hours(1))
+        .await
+        .map(drop)
+}
+
+/// Create or renew bootstrap token `token`, valid for `ttl` from now.
+/// Returns its expiry (RFC 3339).
+async fn apply_token(
+    kube: &KubeClient,
+    token: &str,
+    ttl: time::Duration,
+) -> Result<String, KubeadmError> {
+    let exp = (time::OffsetDateTime::now_utc() + ttl)
         .replace_nanosecond(0)
         .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
         .format(&time::format_description::well_known::Rfc3339)
         .map_err(|e| KubeadmError::Render(e.to_string()))?;
-    let obj = secrets::bootstrap_secret(&secrets.token, &exp);
+    let obj = secrets::bootstrap_secret(token, &exp);
     let name = obj["metadata"]["name"]
         .as_str()
         .unwrap_or_default()
@@ -787,7 +858,73 @@ async fn refresh_token(kube: &KubeClient, secrets: &JoinSecrets) -> Result<(), K
     )
     .await
     .map_err(KubeadmError::Api)?;
-    Ok(())
+    Ok(exp)
+}
+
+/// [`JoinInstructions`] of a worker joining through `api` (`host:port`)
+/// with bootstrap `token`, pinning the cluster CA by `ca_hash` (`version`
+/// and `expires` left for the caller).
+fn join_instructions(
+    pause_image: &str,
+    access: &RegistryAccess,
+    api: &str,
+    token: &str,
+    ca_hash: &str,
+    node_name: Option<&str>,
+) -> JoinInstructions {
+    let file = |path: &str, mode: &str, content: String| JoinFile {
+        path: path.to_owned(),
+        mode: mode.to_owned(),
+        content,
+    };
+    let mut files = vec![
+        file(MODULES_FILE, "0644", render::modules_file()),
+        file(SYSCTL_FILE, "0644", render::sysctl_file()),
+        file(
+            CONTAINERD_CONFIG,
+            "0644",
+            render::containerd_config(pause_image),
+        ),
+    ];
+    for (rel, data) in containerd_hosts(access) {
+        files.push(file(
+            &format!("{CERTS_D}/{rel}"),
+            "0600",
+            String::from_utf8_lossy(&data).into_owned(),
+        ));
+    }
+    let argv = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut join = argv(&[
+        "kubeadm",
+        "join",
+        api,
+        "--token",
+        token,
+        "--discovery-token-ca-cert-hash",
+        ca_hash,
+        "--cri-socket",
+        CRI_SOCKET,
+    ]);
+    if let Some(n) = node_name {
+        join.extend(argv(&["--node-name", n]));
+    }
+    let mut commands = MODULES
+        .iter()
+        .map(|m| argv(&["modprobe", m]))
+        .collect::<Vec<_>>();
+    commands.extend([
+        argv(&["sysctl", "--system"]),
+        argv(&["systemctl", "restart", "containerd"]),
+        argv(&["systemctl", "enable", "kubelet"]),
+        join,
+    ]);
+    JoinInstructions {
+        provider: "kubeadm".into(),
+        version: String::new(),
+        files,
+        commands,
+        expires: None,
+    }
 }
 
 /// The kit's `labels` of each node, merged into its Node object.
@@ -858,4 +995,62 @@ async fn uninstall(n: &ClusterNode) -> Result<bool, KubeadmError> {
     r.remove(NODE_PATHS).await?;
     r.systemctl(&["daemon-reload"]).await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_instructions_for_a_manual_worker() {
+        let access = RegistryAccess {
+            host: "10.0.0.1:9000".into(),
+            ca_pem: Some(b"PEM".to_vec()),
+            credentials: kiti_registry::Credentials {
+                username: "admin".into(),
+                password: "pw".to_owned().into(),
+            },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: kiti_day0::Upstream::default(),
+            mirrors: std::collections::BTreeSet::new(),
+            mirrors_file: None,
+        };
+        let j = join_instructions(
+            "registry.k8s.io/pause:3.10",
+            &access,
+            "10.0.0.10:6443",
+            "abcdef.0123456789abcdef",
+            "sha256:00",
+            Some("arm-1"),
+        );
+        let join = j.commands.last().unwrap();
+        assert_eq!(
+            join,
+            &[
+                "kubeadm",
+                "join",
+                "10.0.0.10:6443",
+                "--token",
+                "abcdef.0123456789abcdef",
+                "--discovery-token-ca-cert-hash",
+                "sha256:00",
+                "--cri-socket",
+                CRI_SOCKET,
+                "--node-name",
+                "arm-1",
+            ]
+        );
+        let paths: Vec<&str> = j.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&CONTAINERD_CONFIG));
+        assert!(paths.contains(&"/etc/containerd/certs.d/docker.io/hosts.toml"));
+        assert!(paths.contains(&"/etc/containerd/certs.d/10.0.0.1:9000/ca.crt"));
+        // The registry login is only in 0600 files.
+        for f in &j.files {
+            if f.content.contains("Authorization") {
+                assert_eq!(f.mode, "0600", "{}", f.path);
+            }
+        }
+        assert!(format!("{j:?}").contains("redacted"));
+        assert!(secrets::is_token(&secrets::new_token()));
+    }
 }
