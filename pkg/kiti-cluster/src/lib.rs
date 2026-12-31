@@ -213,6 +213,20 @@ fn provider(loaded: &LoadedKit) -> Result<Provider, ClusterError> {
     })
 }
 
+/// The Kubernetes version the kit's cluster runs, when the kit tells: the
+/// release kiti pins for the provider or, for a cluster kiti does not
+/// build, `spec.cluster.version`.
+pub fn kubernetes_version(cluster: &Cluster) -> Result<Option<String>, ClusterError> {
+    let version = cluster.version();
+    Ok(match cluster {
+        Cluster::Kind(_) => Some(kiti_kind::kubernetes_version(version)?.to_owned()),
+        Cluster::Rke2(_) => Some(kiti_rke2::release(version)?.version.to_owned()),
+        Cluster::Kubeadm(_) => Some(kiti_kubeadm::kubernetes_version(version)?.to_owned()),
+        Cluster::Capi(_) => Some(kiti_capi::release(version)?.version.to_owned()),
+        Cluster::Existing(_) | Cluster::Plugin(_) => version.map(str::to_owned),
+    })
+}
+
 async fn nodes(loaded: &LoadedKit, opts: Options) -> Result<Vec<ClusterNode>, ClusterError> {
     Ok(connect_nodes(loaded, opts.unknown_hosts).await?)
 }
@@ -580,6 +594,34 @@ mod tests {
             "metadata": {"name": name, "labels": labels},
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_kits_kubernetes_version() {
+        use serde_json::json;
+
+        let version =
+            |v: serde_json::Value| kubernetes_version(&serde_json::from_value(v).unwrap()).unwrap();
+        assert_eq!(
+            version(json!({"provider": "kind", "version": "1.35"})).as_deref(),
+            Some("v1.35.8")
+        );
+        assert_eq!(
+            version(json!({"provider": "kind"})).as_deref(),
+            Some(kiti_kind::NODE_IMAGES[0].0)
+        );
+        assert_eq!(
+            version(json!({"provider": "kubeadm"})).as_deref(),
+            Some("v1.35.12")
+        );
+        assert_eq!(
+            version(json!({"provider": "rke2", "version": "v1.34.13+rke2r1"})).as_deref(),
+            Some("v1.34.13+rke2r1")
+        );
+        assert_eq!(
+            version(json!({"provider": "existing", "kubeconfig": {"file": "k"}})),
+            None
+        );
     }
 
     #[test]

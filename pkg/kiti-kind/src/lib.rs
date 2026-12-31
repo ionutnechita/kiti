@@ -18,5 +18,6 @@ pub use cluster::{BuildOutcome, BuildReport, Kind};
 pub use config::{INGRESS_READY_LABEL, kind_config};
 pub use error::KindError;
 pub use tool::{
-    KIND_VERSION, LOAD_BALANCER_IMAGE, LOAD_BALANCER_TAG, NODE_IMAGES, host_images, node_image,
+    KIND_VERSION, LOAD_BALANCER_IMAGE, LOAD_BALANCER_TAG, NODE_IMAGES, host_images,
+    kubernetes_version, node_image,
 };

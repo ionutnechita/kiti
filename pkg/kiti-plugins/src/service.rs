@@ -28,7 +28,9 @@ impl TypedPlugin for Build {
 
     async fn run(&self, ctx: &PluginContext, _: NoInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;
-        let r = crate::with_node_mirrors(kit, kiti_service::build(kit))
+        let version = kiti_cluster::kubernetes_version(&kit.kit.spec.cluster)
+            .map_err(|e| PluginError::fatal("the cluster version").with_source(e))?;
+        let r = crate::with_node_mirrors(kit, kiti_service::build(kit, version.as_deref()))
             .await
             .map_err(|e| PluginError::retryable("building services").with_source(e))?;
         out(&r)

@@ -69,8 +69,17 @@ pub fn host_images(node_image: &str, control_planes: u8) -> Vec<&str> {
 /// The node image for a requested Kubernetes version: exact (`v1.36.4`)
 /// or by minor (`1.36`, `v1.36`). `None` selects the default.
 pub fn node_image(version: Option<&str>) -> Result<&'static str, KindError> {
+    Ok(release(version)?.1)
+}
+
+/// The Kubernetes version of the node image [`node_image`] selects.
+pub fn kubernetes_version(version: Option<&str>) -> Result<&'static str, KindError> {
+    Ok(release(version)?.0)
+}
+
+fn release(version: Option<&str>) -> Result<(&'static str, &'static str), KindError> {
     let Some(v) = version else {
-        return Ok(NODE_IMAGES[0].1);
+        return Ok(NODE_IMAGES[0]);
     };
     let want = if v.starts_with('v') {
         v.to_owned()
@@ -80,7 +89,7 @@ pub fn node_image(version: Option<&str>) -> Result<&'static str, KindError> {
     NODE_IMAGES
         .iter()
         .find(|(k, _)| *k == want || k.strip_prefix(&want).is_some_and(|r| r.starts_with('.')))
-        .map(|(_, img)| *img)
+        .copied()
         .ok_or_else(|| KindError::UnsupportedVersion {
             requested: v.to_owned(),
             kind: KIND_VERSION,

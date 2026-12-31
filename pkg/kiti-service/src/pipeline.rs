@@ -203,7 +203,12 @@ pub struct ServiceBuild {
 /// Day-0 registry, so `deploy` needs no internet access. Secret
 /// placeholders in values render as a fixed string: nothing `build`
 /// produces holds a secret. A service's executor `build` spec runs first.
-pub async fn build(loaded: &LoadedKit) -> Result<Vec<ServiceBuild>, ServiceError> {
+/// Charts render for `kube_version`, the cluster's, or for Helm's default
+/// when the kit does not tell it.
+pub async fn build(
+    loaded: &LoadedKit,
+    kube_version: Option<&str>,
+) -> Result<Vec<ServiceBuild>, ServiceError> {
     let access = kiti_day0::registry_access(loaded)?;
     let oci = oci_client(&access)?;
     let mut out = Vec::new();
@@ -224,6 +229,7 @@ pub async fn build(loaded: &LoadedKit) -> Result<Vec<ServiceBuild>, ServiceError
         let rendered = match materialize(loaded, &svc, Some(&oci)).await? {
             Some(local) => {
                 let ro = RenderOptions {
+                    kube_version: kube_version.map(str::to_owned),
                     context: crate::executor_context(loaded),
                     ..RenderOptions::default()
                 };

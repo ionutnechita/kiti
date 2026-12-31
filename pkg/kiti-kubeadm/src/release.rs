@@ -143,6 +143,12 @@ pub(crate) fn release(version: Option<&str>) -> Result<&'static Release, Kubeadm
         })
 }
 
+/// The Kubernetes version a kit asking for `version` gets (`None`: the
+/// newest).
+pub fn kubernetes_version(version: Option<&str>) -> Result<&'static str, KubeadmError> {
+    Ok(release(version)?.version)
+}
+
 impl Release {
     /// The images `kubeadm config images list` prints for this version.
     pub(crate) fn images(&self) -> BTreeSet<String> {

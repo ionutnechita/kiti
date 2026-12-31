@@ -281,7 +281,11 @@ An entry may have only `executor`. Templates see the kit context plus
 
 `kiti service build` renders each selected service (charts natively, see
 below) and finds every container image in the result (containers, init and
-ephemeral containers of any pod template, plus `images`). Each image is
+ephemeral containers of any pod template, plus `images`). Charts render
+for the cluster's Kubernetes version (`spec.cluster.version`, or the
+provider's default release); for an `existing` or plugin cluster without
+`version`, for Helm's default. The cluster's API versions are not known at
+build time, so `.Capabilities.APIVersions` lists Helm's defaults only. Each image is
 copied into the Day-0 registry at `<registry>/<source-host>/<repository>`
 with all platforms, so digests and digest-pinned references stay valid.
 Copies are incremental: an up-to-date mirror costs a few HEAD requests.

@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,
   as in Helm.
+- `kiti service build` renders charts for the cluster's Kubernetes version instead of
+  Helm's default.
 
 ## [0.1.0] - 2026-12-25
 

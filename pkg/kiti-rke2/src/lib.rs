@@ -28,7 +28,7 @@ use secrecy::SecretString;
 
 pub use config::{RESERVED_KEYS, is_server};
 pub use error::Rke2Error;
-pub use release::{RELEASES, Release};
+pub use release::{RELEASES, Release, release};
 
 use crate::config::{
     BIN, CONFIG, CONFIG_DIR, KILLALL, KUBECONFIG, PREFIX, REGISTRIES, REGISTRY_CA, STAGE_DIR,

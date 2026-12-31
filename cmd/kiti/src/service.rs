@@ -38,8 +38,12 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
         }
         ServiceCommand::Build(kit) => {
             let loaded = crate::day0::load_valid(kit)?;
-            let report =
-                kiti_plugins::with_node_mirrors(&loaded, kiti_service::build(&loaded)).await?;
+            let version = kiti_cluster::kubernetes_version(&loaded.kit.spec.cluster)?;
+            let report = kiti_plugins::with_node_mirrors(
+                &loaded,
+                kiti_service::build(&loaded, version.as_deref()),
+            )
+            .await?;
             if output == Output::Json {
                 return json(&report).map(|()| ExitCode::SUCCESS);
             }

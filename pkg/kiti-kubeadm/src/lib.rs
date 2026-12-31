@@ -14,6 +14,8 @@ mod release;
 mod render;
 mod secrets;
 
+pub use release::kubernetes_version;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 

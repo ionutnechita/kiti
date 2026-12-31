@@ -72,7 +72,7 @@ pub const RELEASES: &[Release] = &[
 ];
 
 /// The release for `spec.cluster.version` (`None`: the default).
-pub(crate) fn release(version: Option<&str>) -> Result<&'static Release, Rke2Error> {
+pub fn release(version: Option<&str>) -> Result<&'static Release, Rke2Error> {
     let Some(v) = version else {
         return Ok(&RELEASES[0]);
     };
