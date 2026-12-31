@@ -153,6 +153,17 @@ fn format_pending(pending: &[NotReady]) -> String {
 }
 
 impl KubeError {
+    /// Whether the API server refused the credentials (401) or the request
+    /// (403): asking again will not help.
+    pub fn is_denied(&self) -> bool {
+        matches!(
+            self,
+            Self::Api { source: kube::Error::Api(s), .. }
+            | Self::Discovery { source: kube::Error::Api(s) }
+                if matches!(s.code, 401 | 403)
+        )
+    }
+
     /// The message with its cause, on one line.
     pub fn with_cause(&self) -> String {
         match std::error::Error::source(self) {

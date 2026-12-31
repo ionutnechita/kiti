@@ -348,28 +348,68 @@ async fn run_hooks(
         };
         if h.delete_before {
             let refs = refs_of(&h.objects, &svc.namespace)?;
-            delete_hook_objects(client, refs).await?;
+            delete_hook_objects(client, refs, opts).await?;
         }
         let applied = client.apply(h.objects.clone(), &apply).await?;
         let refs: Vec<ObjectRef> = applied.into_iter().map(|r| r.object).collect();
-        let (runs, others): (Vec<ObjectRef>, Vec<ObjectRef>) = refs
-            .iter()
-            .cloned()
-            .partition(|r| matches!(r.kind.as_str(), "Job" | "Pod"));
-        let mut wait = WaitOptions::with_timeout(svc.timeout);
-        if let Some(c) = &opts.cancel {
-            wait = wait.cancel_on(c.clone());
-        }
-        client.wait_ready(&others, &wait).await?;
-        for run in &runs {
-            wait_hook_run(client, run, svc.timeout, opts.cancel.as_ref()).await?;
+        if let Err(e) = wait_hook(client, svc, &refs, opts).await {
+            // As Helm does: `hook-failed` for this hook, `hook-succeeded`
+            // for those before it, which did succeed. A cancelled hook has
+            // not failed: the next deploy waits for it again.
+            if is_hook_failure(&e) {
+                let failed = if h.delete_on_failure {
+                    refs
+                } else {
+                    Vec::new()
+                };
+                for refs in [failed, succeeded] {
+                    if let Err(error) = delete_hook_objects(client, refs, opts).await {
+                        tracing::warn!(service = %svc.name(), hook = %h.name, %error,
+                            "cannot clean up after the failed hook");
+                    }
+                }
+            }
+            return Err(e);
         }
         if h.delete_on_success {
             succeeded.extend(refs);
         }
         tracing::info!(service = %svc.name(), hook = %h.name, "hook done");
     }
-    delete_hook_objects(client, succeeded).await
+    delete_hook_objects(client, succeeded, opts).await
+}
+
+/// Wait until the objects of one hook are ready, its Jobs and Pods complete.
+async fn wait_hook(
+    client: &KubeClient,
+    svc: &ResolvedService,
+    refs: &[ObjectRef],
+    opts: &DeployOptions,
+) -> Result<(), ServiceError> {
+    let (runs, others): (Vec<ObjectRef>, Vec<ObjectRef>) = refs
+        .iter()
+        .cloned()
+        .partition(|r| matches!(r.kind.as_str(), "Job" | "Pod"));
+    let mut wait = WaitOptions::with_timeout(svc.timeout);
+    if let Some(c) = &opts.cancel {
+        wait = wait.cancel_on(c.clone());
+    }
+    client.wait_ready(&others, &wait).await?;
+    for run in &runs {
+        wait_hook_run(client, run, svc.timeout, opts.cancel.as_ref()).await?;
+    }
+    Ok(())
+}
+
+/// Whether a hook failed or ran out of time, rather than kiti being
+/// cancelled.
+fn is_hook_failure(e: &ServiceError) -> bool {
+    use kiti_kube::KubeError::{WaitFailed, WaitTimeout};
+    matches!(
+        e,
+        ServiceError::HookFailed { .. }
+            | ServiceError::Kube(WaitFailed { .. } | WaitTimeout { .. })
+    )
 }
 
 /// Delete objects of hooks, as a delete policy asks. Never CRDs, like Helm:
@@ -377,56 +417,69 @@ async fn run_hooks(
 async fn delete_hook_objects(
     client: &KubeClient,
     mut refs: Vec<ObjectRef>,
+    opts: &DeployOptions,
 ) -> Result<(), ServiceError> {
     refs.retain(|r| r.kind != "CustomResourceDefinition");
     if !refs.is_empty() {
-        client.delete(refs, &DeleteOptions::default()).await?;
+        let mut delete = DeleteOptions::default();
+        delete.wait.cancel.clone_from(&opts.cancel);
+        client.delete(refs, &delete).await?;
     }
     Ok(())
 }
 
 /// Wait for a hook Job or Pod to complete. One that disappears after it was
 /// created counts as finished, as in Helm (a Job is removed by
-/// `ttlSecondsAfterFinished`).
+/// `ttlSecondsAfterFinished`). API errors say nothing about the hook: they
+/// count as "not complete yet", unless access is denied.
 async fn wait_hook_run(
     client: &KubeClient,
     run: &ObjectRef,
     timeout: std::time::Duration,
     cancel: Option<&CancellationToken>,
 ) -> Result<(), ServiceError> {
+    let failed = |reason| ServiceError::HookFailed {
+        hook: run.to_string(),
+        reason,
+    };
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut last;
-    loop {
-        match client.get(run).await? {
-            None => return Ok(()),
-            Some(obj) => {
-                let value = serde_json::to_value(&obj).expect("object serializes");
-                match kiti_kube::completion(&value) {
-                    kiti_kube::Readiness::Ready => return Ok(()),
-                    kiti_kube::Readiness::Failed(why) => {
-                        return Err(ServiceError::HookFailed {
-                            hook: run.to_string(),
-                            reason: why,
-                        });
+    let mut last = "no answer from the API server".to_owned();
+    let mut warned = false;
+    let poll = async {
+        while let Ok(got) = tokio::time::timeout_at(deadline, client.get(run)).await {
+            match got {
+                Ok(None) => return Ok(()),
+                Ok(Some(obj)) => {
+                    let value = serde_json::to_value(&obj).expect("object serializes");
+                    match kiti_kube::completion(&value) {
+                        kiti_kube::Readiness::Ready => return Ok(()),
+                        kiti_kube::Readiness::Failed(why) => return Err(failed(why)),
+                        kiti_kube::Readiness::Pending(why) => last = why,
                     }
-                    kiti_kube::Readiness::Pending(why) => last = why,
+                }
+                Err(e) if e.is_denied() => return Err(e.into()),
+                Err(e) => {
+                    last = format!("API error: {}", e.with_cause());
+                    if !warned {
+                        tracing::warn!(hook = %run, "{last}; asking again until the timeout");
+                        warned = true;
+                    }
                 }
             }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(ServiceError::HookFailed {
-                hook: run.to_string(),
-                reason: format!("not complete after {}s: {last}", timeout.as_secs()),
-            });
-        }
-        let tick = tokio::time::sleep(std::time::Duration::from_secs(1));
-        match cancel {
-            Some(c) => tokio::select! {
-                () = tick => {}
-                () = c.cancelled() => return Err(ServiceError::Cancelled),
-            },
-            None => tick.await,
-        }
+        let secs = timeout.as_secs();
+        Err(failed(format!("not complete after {secs}s: {last}")))
+    };
+    match cancel {
+        Some(c) => tokio::select! {
+            r = poll => r,
+            () = c.cancelled() => Err(ServiceError::Cancelled),
+        },
+        None => poll.await,
     }
 }
 

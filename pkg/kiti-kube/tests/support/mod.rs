@@ -74,6 +74,11 @@ struct State {
     lingering: BTreeSet<String>,
     /// How long lists take for each object they return.
     list_delay: Duration,
+    /// URL paths whose `DELETE` is refused.
+    protected: BTreeSet<String>,
+    /// Error code, and how many more times reading an existing object
+    /// returns it, by URL path.
+    get_errors: BTreeMap<String, (u16, usize)>,
 }
 
 impl State {
@@ -247,6 +252,16 @@ impl Respond for Handler {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let mut state = self.0.lock().unwrap();
         let path = req.url.path();
+        if req.method.as_str() == "DELETE" && state.protected.contains(path) {
+            return failure(403, "Forbidden", &format!("{path} is protected"));
+        }
+        if req.method.as_str() == "GET"
+            && state.objects.contains_key(path)
+            && let Some((code, left)) = state.get_errors.get_mut(path).filter(|(_, n)| *n > 0)
+        {
+            *left -= 1;
+            return failure(*code, "Refused", "no answers today");
+        }
         let found = match req.method.as_str() {
             "GET" if path == "/api" || path == "/apis" => Some(state.discovery(path == "/api")),
             "GET" if path == "/version" => Some(json!({
@@ -351,6 +366,17 @@ impl FakeApi {
     /// Discovery no longer knows `kind`.
     pub fn hide_kind(&self, kind: &str) {
         self.state().hidden.insert(kind.to_owned());
+    }
+
+    /// Requests to delete `path` are refused.
+    pub fn refuse_delete(&self, path: &str) {
+        self.state().protected.insert(path.to_owned());
+    }
+
+    /// Reading `path` fails with `code` `times` times once it exists.
+    pub fn get_errors(&self, path: &str, code: u16, times: usize) {
+        let mut state = self.state();
+        state.get_errors.insert(path.to_owned(), (code, times));
     }
 
     pub fn exists(&self, path: &str) -> bool {

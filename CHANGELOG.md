@@ -73,6 +73,10 @@ All notable changes to this project are documented here. The format follows
   `deploy` list what they left. Removing cert-manager thus leaves its CRDs, with the
   certificates and issuers outside its own namespace.
 - A chart hook that is a Pod is awaited until it succeeded, not only until it is ready.
+- The `hook-failed` delete policy is honoured: a failed hook Job no longer makes every later
+  deploy fail until it is deleted by hand.
+- A passing API error while a chart hook runs no longer fails the deploy; kiti polls the hook
+  until its timeout.
 
 ## [0.1.0] - 2026-12-25
 

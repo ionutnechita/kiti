@@ -16,6 +16,8 @@ pub struct HookStep {
     pub objects: Vec<DynamicObject>,
     /// Delete the hook's objects once they succeeded.
     pub delete_on_success: bool,
+    /// Delete the hook's objects when it failed.
+    pub delete_on_failure: bool,
     /// Delete leftovers of an earlier run before applying (Helm's default).
     pub delete_before: bool,
 }
@@ -141,6 +143,7 @@ pub fn render_service(
             weight: h.weight,
             objects: parse(&h.content, &h.source)?,
             delete_on_success: h.delete_policies.iter().any(|p| p == "hook-succeeded"),
+            delete_on_failure: h.delete_policies.iter().any(|p| p == "hook-failed"),
             delete_before: h.delete_policies.is_empty()
                 || h.delete_policies
                     .iter()
