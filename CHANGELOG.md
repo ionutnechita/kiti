@@ -27,6 +27,7 @@ All notable changes to this project are documented here. The format follows
   validation (`host.ntp.server`) instead of ending up in the nodes' time configuration.
 - An object whose status a controller updated while kiti applied it is reported as unchanged,
   not as configured.
+- A token server stating a huge, negative or malformed token lifetime no longer stops kiti.
 
 ## [0.1.0] - 2026-12-25
 

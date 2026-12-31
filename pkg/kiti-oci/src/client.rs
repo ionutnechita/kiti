@@ -515,12 +515,12 @@ impl Client {
             let body = read_limited(resp, MAX_TOKEN_BODY, &shown).await?;
             let parsed: TokenResponse = serde_json::from_slice(&body)
                 .map_err(|e| token_err(format!("bad token response: {e}")))?;
+            let lifetime = parsed.lifetime();
             let value = parsed
                 .token
                 .filter(|t| !t.is_empty())
                 .or(parsed.access_token)
                 .ok_or_else(|| token_err("no token in response".into()))?;
-            let lifetime = Duration::from_secs(parsed.expires_in.unwrap_or(60).max(1));
             tracing::debug!(realm = %shown, scope = %scope.key(), "obtained registry token");
             let value = SecretString::from(value);
             kiti_core::redact::register(&value);

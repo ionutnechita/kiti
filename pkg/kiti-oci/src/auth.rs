@@ -203,8 +203,13 @@ pub(crate) struct Token {
     expires: Instant,
 }
 
+/// Tokens are fetched again after this long, whatever lifetime the server
+/// states.
+const MAX_LIFETIME: Duration = Duration::from_hours(24);
+
 impl Token {
     pub(crate) fn new(value: SecretString, lifetime: Duration) -> Self {
+        let lifetime = lifetime.min(MAX_LIFETIME);
         // Refresh a little early; tokens with tiny lifetimes are still used once.
         let margin = Duration::from_secs(10).min(lifetime / 2);
         Self {
@@ -270,7 +275,20 @@ pub(crate) struct TokenResponse {
     #[serde(default)]
     pub(crate) access_token: Option<String>,
     #[serde(default)]
-    pub(crate) expires_in: Option<u64>,
+    pub(crate) expires_in: serde_json::Value,
+}
+
+impl TokenResponse {
+    /// How long the token is valid: a minute unless the server states a
+    /// whole number of seconds, a second when that says it already expired.
+    pub(crate) fn lifetime(&self) -> Duration {
+        let stated = &self.expires_in;
+        let secs = stated
+            .as_u64()
+            .or_else(|| stated.is_i64().then_some(0))
+            .unwrap_or(60);
+        Duration::from_secs(secs.max(1))
+    }
 }
 
 #[cfg(test)]
@@ -354,5 +372,41 @@ mod tests {
         assert!(st.token("r", &Scope::push("x")).is_none());
         st.forget_token("r", &sc);
         assert!(st.token("r", &sc).is_none());
+        // Any lifetime a server may send.
+        st.store_token(
+            "r",
+            &sc,
+            Token::new(SecretString::from("t".to_owned()), Duration::MAX),
+        );
+        assert!(st.token("r", &sc).is_some());
+    }
+
+    #[test]
+    fn token_lifetimes() {
+        let parse = |s: &str| serde_json::from_str::<TokenResponse>(s).map(|t| t.lifetime());
+        for (body, secs) in [
+            (r#"{"token":"t"}"#, 60),
+            (r#"{"token":"t","expires_in":null}"#, 60),
+            (r#"{"token":"t","expires_in":0}"#, 1),
+            (r#"{"token":"t","expires_in":-5}"#, 1),
+            (r#"{"token":"t","expires_in":300}"#, 300),
+            (
+                r#"{"token":"t","expires_in":18446744073709551615}"#,
+                u64::MAX,
+            ),
+        ] {
+            assert_eq!(parse(body).unwrap(), Duration::from_secs(secs), "{body}");
+        }
+        for unusable in [
+            "\"soon\"",
+            "\"300\"",
+            "300.5",
+            "1e30",
+            "99999999999999999999",
+            "[]",
+        ] {
+            let body = format!(r#"{{"token":"t","expires_in":{unusable}}}"#);
+            assert_eq!(parse(&body).unwrap(), Duration::from_mins(1), "{body}");
+        }
     }
 }
