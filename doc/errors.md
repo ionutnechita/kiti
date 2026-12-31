@@ -347,6 +347,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 |---|---|---|
 | `kiti::plugins::io` | cannot use `{}` |  |
 | `kiti::plugins::no_ca` | the workspace has no CA yet: run `kiti init` first |  |
+| `kiti::plugins::restart_pending` | not restarted with their new certificate: {} | run `kiti init` for the registry and `kiti os provision`/`kiti cluster build` for `ironic`, or pass `--force` to stop trusting the previous CA anyway |
 
 ## registry
 

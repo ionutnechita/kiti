@@ -414,3 +414,38 @@ async fn finish_completes_an_interrupted_replacement() {
     rotate(&k, RotateAction::Finish, false).await.unwrap();
     assert_eq!(pki.load_ca().unwrap().unwrap().cert_pem(), new.cert_pem());
 }
+
+#[tokio::test]
+async fn a_rotation_is_not_finished_before_the_services_restarted() {
+    use kiti_day0::StartedWith;
+    use kiti_plugins::pki::{RotateAction, rotate};
+    let certs = kiti_pki::CaOptions::default();
+    let leaf = kiti_pki::LeafOptions::new("s", kiti_pki::Usage::ServerAuth).dns("localhost");
+    let ws = tempfile::tempdir().unwrap();
+    let k = kit(ws.path());
+    let pki = kiti_pki::Pki::for_workspace(&Workspace::new(ws.path()));
+    let old = pki.ensure_ca(&certs).unwrap();
+    for bundle in ["registry", "ironic"] {
+        pki.ensure_leaf(&old, bundle, &leaf).unwrap();
+    }
+    rotate(&k, RotateAction::Ca, false).await.unwrap();
+    // Each run writes the new certificate, then is interrupted.
+    let new = pki.load_ca().unwrap().unwrap();
+    let dir = |service: &str| ws.path().join(".kiti").join(service);
+    let cert = |bundle| pki.bundle_dir(bundle).unwrap().join("tls.crt");
+    let services = ["registry", "ironic"].map(|name| {
+        let started = StartedWith::open(&dir(name), vec![cert(name)]).unwrap();
+        pki.ensure_leaf(&new, name, &leaf).unwrap();
+        started
+    });
+    let e = rotate(&k, RotateAction::Finish, false).await.unwrap_err();
+    assert!(e.to_string().contains("registry, ironic"), "{e}");
+    assert!(pki.rotating());
+
+    // Ironic was removed, the registry restarted.
+    std::fs::remove_dir_all(dir("ironic")).unwrap();
+    let digests = services[0].restart_needed().unwrap().unwrap();
+    services[0].save(&digests).unwrap();
+    rotate(&k, RotateAction::Finish, false).await.unwrap();
+    assert!(!pki.rotating());
+}

@@ -56,6 +56,22 @@ async fn init_is_idempotent_and_deinit_cleans_up() {
         assert_eq!(second.registry.action.as_deref(), Some("unchanged"));
         assert_eq!(first.ca_spki_sha256, second.ca_spki_sha256);
 
+        // Interrupted between the new certificate and the restart: the next
+        // run restarts, once.
+        let pki = kiti_pki::Pki::open(root.join(".kiti/pki"));
+        pki.rotate_leaves().unwrap();
+        let ca = pki.load_ca().unwrap().unwrap();
+        let mut opts = kiti_pki::LeafOptions::new("kiti registry", kiti_pki::Usage::ServerAuth)
+            .ip("127.0.0.1".parse().unwrap())
+            .ip("::1".parse().unwrap())
+            .dns("localhost");
+        opts.organization = Some("day0-test".into());
+        pki.ensure_leaf(&ca, "registry", &opts).unwrap();
+        for want in ["started", "unchanged"] {
+            let r = init(&loaded, &InitOptions::default()).await.unwrap();
+            assert_eq!(r.registry.action.as_deref(), Some(want));
+        }
+
         let state = Day0State::load(&root.join(".kiti/run")).unwrap().unwrap();
         assert_eq!(state.kit, "day0-test");
         assert!(state.registry.starts_with("127.0.0.1:"));

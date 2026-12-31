@@ -9,6 +9,16 @@ pub enum OpsError {
     #[diagnostic(code(kiti::plugins::no_ca))]
     NoCa,
 
+    #[error("not restarted with their new certificate: {}", bundles.join(", "))]
+    #[diagnostic(
+        code(kiti::plugins::restart_pending),
+        help(
+            "run `kiti init` for the registry and `kiti os provision`/`kiti cluster build` for \
+             `ironic`, or pass `--force` to stop trusting the previous CA anyway"
+        )
+    )]
+    RestartPending { bundles: Vec<String> },
+
     #[error("cannot use `{}`", path.display())]
     #[diagnostic(code(kiti::plugins::io))]
     Io {

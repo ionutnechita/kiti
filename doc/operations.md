@@ -210,7 +210,8 @@ layers and other media types are refused.
   replaced only once the new key and certificate are both on disk.
 - `kiti pki rotate --finish` ends the rotation and stops trusting the previous
   CA. It is refused while a certificate is still signed by the previous CA, and
-  names those certificates; `--force` finishes anyway. Run `kiti cluster build`
+  names those certificates, or while the registry or Ironic did not restart
+  with its new one yet; `--force` finishes anyway. Run `kiti cluster build`
   once more. A second `rotate` is refused until the first is finished.
 
 ## Deinit

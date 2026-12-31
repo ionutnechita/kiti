@@ -16,7 +16,7 @@ use secrecy::ExposeSecret;
 use serde::Serialize;
 
 use crate::error::io;
-use crate::{Day0Error, Day0State};
+use crate::{Day0Error, Day0State, StartedWith};
 
 #[derive(Clone, Debug)]
 pub struct InitOptions {
@@ -139,27 +139,14 @@ async fn local_zot(
 ) -> Result<RegistryReport, Day0Error> {
     let kit = &loaded.kit;
     let reg = &kit.spec.registry;
-    let leaf = registry_leaf(loaded, pki, ca, host)?;
-    let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
-
-    let layout = ZotLayout {
-        config_dir: ws.state_dir().join("registry/config"),
-        tls_dir: pki.bundle_dir("registry")?,
-        data_dir: ws.state_dir().join("registry/data"),
-    };
-    for dir in [&layout.config_dir, &layout.data_dir] {
-        ensure_dir(dir, MODE_DIR_PRIVATE).map_err(io(dir))?;
-    }
-    let cfg_path = layout.config_dir.join("config.json");
-    let cfg = serde_json::to_vec_pretty(&kiti_registry::zot_config()).expect("config serializes");
-    // zot reads its configuration and htpasswd at start only.
-    let mut files_changed = write_if_changed(&cfg_path, &cfg, MODE_SECRET)?;
-    let htpasswd = layout.config_dir.join("htpasswd");
-    if !htpasswd_matches(&htpasswd, &creds) {
-        let line = kiti_registry::htpasswd_line(&creds)?;
-        write_atomic(&htpasswd, line.as_bytes(), MODE_SECRET).map_err(io(&htpasswd))?;
-        files_changed = true;
-    }
+    let RegistryFiles {
+        creds,
+        pw_file,
+        generated,
+        started,
+        ..
+    } = zot_files(loaded, ws, pki, ca, host)?;
+    let layout = zot_layout(ws, pki)?;
 
     // Container.
     let runtime = Runtime::connect(runtime_pref(kit)).await?;
@@ -177,12 +164,14 @@ async fn local_zot(
         .ensure_image(kiti_registry::ZOT_IMAGE, opts.pull, None)
         .await?;
     let mut outcome = runtime.ensure_running(&spec).await?;
-    let reissued = matches!(leaf.status(), LeafStatus::Issued(_));
-    if (reissued || files_changed) && matches!(outcome, EnsureOutcome::Unchanged) {
-        // Same container, new certificate or configuration on disk:
-        // restart to load it.
-        runtime.stop(&name, Duration::from_secs(10)).await?;
-        outcome = runtime.ensure_running(&spec).await?;
+    if let Some(digests) = started.restart_needed()? {
+        if matches!(outcome, EnsureOutcome::Unchanged) {
+            // Same container, new certificate or configuration on disk:
+            // restart to load it.
+            runtime.stop(&name, Duration::from_secs(10)).await?;
+            outcome = runtime.ensure_running(&spec).await?;
+        }
+        started.save(&digests)?;
     }
     runtime.wait_healthy(&name, Duration::from_secs(30)).await?;
 
@@ -200,6 +189,63 @@ async fn local_zot(
         password_file: password_file(generated, pw_file, reg.password.is_none()),
         container: Some(name),
         action: Some(describe(&outcome)),
+    })
+}
+
+/// What a registry is started with, up to date on disk.
+struct RegistryFiles {
+    leaf: kiti_pki::Leaf,
+    creds: Credentials,
+    pw_file: PathBuf,
+    generated: bool,
+    started: StartedWith,
+}
+
+fn zot_layout(ws: &Workspace, pki: &Pki) -> Result<ZotLayout, Day0Error> {
+    Ok(ZotLayout {
+        config_dir: ws.state_dir().join("registry/config"),
+        tls_dir: pki.bundle_dir("registry")?,
+        data_dir: ws.state_dir().join("registry/data"),
+    })
+}
+
+/// Write zot's certificate, configuration and htpasswd: it reads them at
+/// start only.
+fn zot_files(
+    loaded: &LoadedKit,
+    ws: &Workspace,
+    pki: &Pki,
+    ca: &kiti_pki::Ca,
+    host: IpAddr,
+) -> Result<RegistryFiles, Day0Error> {
+    let layout = zot_layout(ws, pki)?;
+    let cfg_path = layout.config_dir.join("config.json");
+    let htpasswd = layout.config_dir.join("htpasswd");
+    let started = StartedWith::open(
+        &ws.state_dir().join("registry"),
+        vec![
+            layout.tls_dir.join(kiti_pki::TLS_CERT),
+            cfg_path.clone(),
+            htpasswd.clone(),
+        ],
+    )?;
+    let leaf = registry_leaf(loaded, pki, ca, host)?;
+    let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
+    for dir in [&layout.config_dir, &layout.data_dir] {
+        ensure_dir(dir, MODE_DIR_PRIVATE).map_err(io(dir))?;
+    }
+    let cfg = serde_json::to_vec_pretty(&kiti_registry::zot_config()).expect("config serializes");
+    write_if_changed(&cfg_path, &cfg, MODE_SECRET)?;
+    if !htpasswd_matches(&htpasswd, &creds) {
+        let line = kiti_registry::htpasswd_line(&creds)?;
+        write_atomic(&htpasswd, line.as_bytes(), MODE_SECRET).map_err(io(&htpasswd))?;
+    }
+    Ok(RegistryFiles {
+        leaf,
+        creds,
+        pw_file,
+        generated,
+        started,
     })
 }
 
@@ -269,6 +315,67 @@ pub fn harbor_for(ws: &Workspace) -> Harbor {
     )
 }
 
+/// Write Harbor's certificate and configuration.
+fn harbor_files(
+    loaded: &LoadedKit,
+    ws: &Workspace,
+    pki: &Pki,
+    ca: &kiti_pki::Ca,
+    host: IpAddr,
+    harbor: &Harbor,
+) -> Result<RegistryFiles, Day0Error> {
+    let reg = &loaded.kit.spec.registry;
+    let layout = harbor.layout();
+    // `prepare` copies the certificate, so a new one needs a new prepare.
+    let started = StartedWith::open(
+        layout.root(),
+        vec![
+            pki.bundle_dir("registry")?.join(kiti_pki::TLS_CERT),
+            layout.config_file(),
+            layout.override_file(),
+        ],
+    )?;
+    let leaf = registry_leaf(loaded, pki, ca, host)?;
+    let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
+    let db_store = secrets_dir(ws).join("harbor-db-password");
+    let (db_password, _) =
+        kiti_registry::load_or_generate_password(None, &loaded.base_dir, &db_store)?;
+
+    for dir in [layout.root().to_owned(), layout.compose_dir()] {
+        ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
+    }
+    // Harbor's containers take these over (other uids): create, never chmod.
+    for dir in [
+        layout.generated_config_dir(),
+        layout.data_dir(),
+        layout.log_dir(),
+    ] {
+        if !dir.exists() {
+            ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
+        }
+    }
+    let settings = HarborSettings {
+        hostname: kiti_registry::harbor_hostname(host),
+        port: reg.port,
+        tls_cert: leaf.cert_path().to_owned(),
+        tls_key: leaf.key_path().to_owned(),
+        admin_password: creds.password.clone(),
+        db_password,
+        trivy: reg.trivy,
+    };
+    let cfg = kiti_registry::harbor_config(layout, &settings)?;
+    write_if_changed(&layout.config_file(), cfg.as_bytes(), MODE_SECRET)?;
+    let ovr = kiti_registry::harbor_compose_override(harbor.project(), host, reg.port, reg.trivy);
+    write_if_changed(&layout.override_file(), ovr.as_bytes(), MODE_PUBLIC)?;
+    Ok(RegistryFiles {
+        leaf,
+        creds,
+        pw_file,
+        generated,
+        started,
+    })
+}
+
 async fn local_harbor(
     loaded: &LoadedKit,
     ws: &Workspace,
@@ -298,41 +405,14 @@ async fn local_harbor(
     let compose = harbor.check_compose().await?;
     tracing::info!(docker = runtime.version(), compose = %compose, "container runtime");
 
-    let leaf = registry_leaf(loaded, pki, ca, host)?;
-    let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
-    let db_store = secrets_dir(ws).join("harbor-db-password");
-    let (db_password, _) =
-        kiti_registry::load_or_generate_password(None, &loaded.base_dir, &db_store)?;
-
+    let RegistryFiles {
+        leaf,
+        creds,
+        pw_file,
+        generated,
+        started,
+    } = harbor_files(loaded, ws, pki, ca, host, &harbor)?;
     let layout = harbor.layout();
-    for dir in [layout.root().to_owned(), layout.compose_dir()] {
-        ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
-    }
-    // Harbor's containers take these over (other uids): create, never chmod.
-    for dir in [
-        layout.generated_config_dir(),
-        layout.data_dir(),
-        layout.log_dir(),
-    ] {
-        if !dir.exists() {
-            ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
-        }
-    }
-    let settings = HarborSettings {
-        hostname: kiti_registry::harbor_hostname(host),
-        port: reg.port,
-        tls_cert: leaf.cert_path().to_owned(),
-        tls_key: leaf.key_path().to_owned(),
-        admin_password: creds.password.clone(),
-        db_password,
-        trivy: reg.trivy,
-    };
-    let cfg = kiti_registry::harbor_config(layout, &settings)?;
-    let mut changed = write_if_changed(&layout.config_file(), cfg.as_bytes(), MODE_SECRET)?;
-    let ovr = kiti_registry::harbor_compose_override(harbor.project(), host, reg.port, reg.trivy);
-    changed |= write_if_changed(&layout.override_file(), ovr.as_bytes(), MODE_PUBLIC)?;
-    // `prepare` copies the certificate, so a new one needs a new prepare.
-    changed |= matches!(leaf.status(), LeafStatus::Issued(_));
     let prepared = layout.compose_file().exists();
 
     let url = format!("https://{}", socket(host, reg.port));
@@ -341,8 +421,9 @@ async fn local_harbor(
         timeout: Duration::from_secs(10),
         ..ProbeOptions::default()
     };
+    let restart = started.restart_needed()?;
     let mut action = None;
-    if prepared && !changed {
+    if prepared && restart.is_none() {
         if !harbor.running().await? {
             harbor.up(opts.pull, false).await?;
             action = Some("started");
@@ -370,6 +451,9 @@ async fn local_harbor(
             // Force a fresh `prepare` next time.
             let _ = std::fs::remove_file(layout.compose_file());
             return Err(e.into());
+        }
+        if let Some(digests) = restart {
+            started.save(&digests)?;
         }
         if prepared {
             "recreated (configuration changed)"
@@ -518,6 +602,15 @@ pub fn registry_data_dir(ws: &Workspace, backend: RegistryBackend) -> Option<Pat
     }
 }
 
+/// Directory of the local registry of `ws` (`None` for an external one).
+pub fn registry_service_dir(ws: &Workspace, backend: RegistryBackend) -> Option<PathBuf> {
+    match backend {
+        RegistryBackend::Zot => Some(ws.state_dir().join("registry")),
+        RegistryBackend::Harbor => Some(harbor_for(ws).layout().root().to_owned()),
+        RegistryBackend::External => None,
+    }
+}
+
 fn secrets_dir(ws: &Workspace) -> PathBuf {
     ws.state_dir().join("secrets")
 }
@@ -555,13 +648,12 @@ fn owner(_dir: &Path) -> Result<String, Day0Error> {
     Ok("0:0".into())
 }
 
-/// Write `data` unless `path` already holds exactly it; true if written.
-fn write_if_changed(path: &Path, data: &[u8], mode: u32) -> Result<bool, Day0Error> {
+/// Write `data` unless `path` already holds exactly it.
+fn write_if_changed(path: &Path, data: &[u8], mode: u32) -> Result<(), Day0Error> {
     if std::fs::read(path).is_ok_and(|old| old == data) {
-        return Ok(false);
+        return Ok(());
     }
-    write_atomic(path, data, mode).map_err(io(path))?;
-    Ok(true)
+    write_atomic(path, data, mode).map_err(io(path))
 }
 
 /// True if `path` already holds a line for `creds` that verifies, so the
@@ -614,5 +706,63 @@ mod deinit_tests {
         let e = deinit(&loaded, true).await.unwrap_err();
         assert!(matches!(e, Day0Error::StateRemains(_)), "{e:?}");
         assert!(ws.state_dir().exists());
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    /// Files as an older kiti left them, then written by runs of this one
+    /// that end before the restart.
+    #[test]
+    fn a_restart_is_needed_for_new_files_only() {
+        for backend in ["zot", "harbor"] {
+            let d = tempfile::tempdir().unwrap();
+            let kit: Kit = serde_json::from_value(serde_json::json!({
+                "apiVersion": "kiti.dev/v1alpha1", "kind": "Kit", "metadata": {"name": "t"},
+                "spec": {"cluster": {"provider": "kind"}, "registry": {"backend": backend}}
+            }))
+            .unwrap();
+            let loaded = LoadedKit {
+                kit,
+                base_dir: d.path().to_owned(),
+                sources: Vec::new(),
+            };
+            let ws = Workspace::new(d.path());
+            ensure_dir(&secrets_dir(&ws), MODE_DIR_PRIVATE).unwrap();
+            let pki = Pki::for_workspace(&ws);
+            let ca = pki.ensure_ca(&kiti_pki::CaOptions::default()).unwrap();
+            let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+            let run = || {
+                if backend == "zot" {
+                    zot_files(&loaded, &ws, &pki, &ca, host).unwrap()
+                } else {
+                    harbor_files(&loaded, &ws, &pki, &ca, host, &harbor_for(&ws)).unwrap()
+                }
+                .started
+            };
+            let forget = || {
+                let dir = registry_service_dir(&ws, loaded.kit.spec.registry.backend).unwrap();
+                std::fs::remove_file(dir.join("started-with")).unwrap();
+            };
+            assert!(run().restart_needed().unwrap().is_some(), "{backend}: new");
+
+            // No record, unchanged files.
+            forget();
+            assert!(run().restart_needed().unwrap().is_none(), "{backend}");
+            assert!(run().restart_needed().unwrap().is_none(), "{backend}");
+
+            // No record, a new certificate, interrupted twice.
+            forget();
+            pki.rotate_leaves().unwrap();
+            for _ in 0..2 {
+                assert!(run().restart_needed().unwrap().is_some(), "{backend}");
+            }
+            let started = run();
+            let digests = started.restart_needed().unwrap().unwrap();
+            started.save(&digests).unwrap();
+            assert!(run().restart_needed().unwrap().is_none(), "{backend}");
+        }
     }
 }

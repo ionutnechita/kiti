@@ -17,6 +17,7 @@ mod mirror;
 mod netaddr;
 mod pki;
 mod proxy;
+mod started;
 mod state;
 mod trivy;
 
@@ -34,7 +35,8 @@ pub use host_image::{HostImageSource, ensure_host_image};
 pub use import::{ImportOptions, ImportedImage, import_archives};
 pub use init::{
     DeinitOptions, DeinitReport, InitOptions, InitReport, RegistryReport, deinit, deinit_with,
-    harbor_for, init, registry_container_name, registry_data_dir, remaining_state,
+    harbor_for, init, registry_container_name, registry_data_dir, registry_service_dir,
+    remaining_state,
 };
 pub use mirror::{MirroredImage, mirror_images, oci_client};
 pub use netaddr::{
@@ -44,6 +46,7 @@ pub use pki::{ca_options, key_algorithm, read_pair, workspace_ca};
 pub use proxy::{
     NodeProxyFiles, no_proxy_list, node_proxy_files, proxy_config, proxy_env, resolve_proxy,
 };
+pub use started::{StartedWith, restart_pending};
 pub use state::{DAY0_STATE_FILE, Day0State};
 
 /// Compile-time check: the lifecycle futures can run on a multi-threaded

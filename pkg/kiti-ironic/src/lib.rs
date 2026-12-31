@@ -35,8 +35,8 @@ use kiti_container::{
 };
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
-use kiti_day0::RegistryAccess;
-use kiti_pki::{LeafOptions, LeafStatus, Pki, Usage};
+use kiti_day0::{RegistryAccess, StartedWith};
+use kiti_pki::{LeafOptions, Pki, Usage};
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
@@ -261,6 +261,36 @@ impl Ironic {
         })
     }
 
+    /// Write the API's certificate and login. The services read them, and
+    /// the deploy ramdisk, only when they start.
+    fn write_login(
+        &self,
+        pki: &Pki,
+        ca: &kiti_pki::Ca,
+        layout: &services::Layout,
+        endpoint: &IronicEndpoint,
+    ) -> Result<StartedWith, IronicError> {
+        let htpasswd = layout.auth_dir.join("htpasswd");
+        let mut files = vec![layout.tls_dir.join(kiti_pki::TLS_CERT), htpasswd.clone()];
+        files.extend(release::ipa_files().map(|(_, _, name)| self.images().join(name)));
+        let started = StartedWith::open(&self.dir(), files)?;
+
+        let mut leaf_opts =
+            LeafOptions::new("kiti ironic", Usage::ServerAuth).ip(self.network.address);
+        leaf_opts.organization = Some("kiti".into());
+        pki.ensure_leaf(ca, "ironic", &leaf_opts)?;
+
+        let current = std::fs::read_to_string(&htpasswd).unwrap_or_default();
+        if !htpasswd_matches(&current, &endpoint.password) {
+            let line = kiti_registry::htpasswd_line(&kiti_registry::Credentials {
+                username: API_USER.to_owned(),
+                password: endpoint.password.clone(),
+            })?;
+            write_atomic(&htpasswd, line.as_bytes(), MODE_SECRET).map_err(io(&htpasswd))?;
+        }
+        Ok(started)
+    }
+
     /// Start (or reconcile) the services. Idempotent: unchanged containers
     /// keep running; a changed configuration, certificate or password
     /// restarts them (Ironic's state then starts empty).
@@ -291,23 +321,8 @@ impl Ironic {
             write_atomic(&p, pem, kiti_core::fs::MODE_PUBLIC).map_err(io(&p))?;
         }
 
-        let mut leaf_opts =
-            LeafOptions::new("kiti ironic", Usage::ServerAuth).ip(self.network.address);
-        leaf_opts.organization = Some("kiti".into());
-        let leaf = pki.ensure_leaf(&ca, "ironic", &leaf_opts)?;
-        let mut changed = matches!(leaf.status(), LeafStatus::Issued(_));
-
         let endpoint = self.endpoint()?;
-        let htpasswd = layout.auth_dir.join("htpasswd");
-        let current = std::fs::read_to_string(&htpasswd).unwrap_or_default();
-        if !htpasswd_matches(&current, &endpoint.password) {
-            let line = kiti_registry::htpasswd_line(&kiti_registry::Credentials {
-                username: API_USER.to_owned(),
-                password: endpoint.password.clone(),
-            })?;
-            write_atomic(&htpasswd, line.as_bytes(), MODE_SECRET).map_err(io(&htpasswd))?;
-            changed = true;
-        }
+        let started = self.write_login(&pki, &ca, &layout, &endpoint)?;
 
         // The deploy ramdisk must be in place before Ironic starts: it
         // picks the files up at start.
@@ -317,7 +332,7 @@ impl Ironic {
             let digest: Digest = format!("sha256:{sha}").parse()?;
             let url: Url = url.parse().expect("static URL");
             let cached = cache.get_or_fetch(&downloader, &url, &digest).await?;
-            changed |= self.place(&cached, name)?;
+            self.place(&cached, name)?;
         }
 
         let runtime = Runtime::connect(RuntimePreference::Docker).await?;
@@ -348,9 +363,10 @@ impl Ironic {
             services::httpd_container(&layout, &settings),
             services::dnsmasq_container(&settings),
         ];
+        let restart = started.restart_needed()?;
         for spec in &specs {
             let outcome = runtime.ensure_running(spec).await?;
-            if changed
+            if restart.is_some()
                 && matches!(outcome, EnsureOutcome::Unchanged)
                 && spec.name() != specs[2].name()
             {
@@ -358,6 +374,9 @@ impl Ironic {
                 runtime.ensure_running(spec).await?;
             }
             tracing::info!(container = spec.name(), ?outcome, "ironic service");
+        }
+        if let Some(digests) = restart {
+            started.save(&digests)?;
         }
 
         let client = IronicClient::new(&endpoint)?;
@@ -681,6 +700,58 @@ mod tests {
         assert!(htpasswd_matches(&line, &pw));
         assert!(!htpasswd_matches(&line, &SecretString::from("other")));
         assert!(!htpasswd_matches("", &pw));
+    }
+
+    /// Files as an older kiti left them, then written by runs of this one
+    /// that end before the restart.
+    #[test]
+    fn a_restart_is_needed_for_new_files_only() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(d.path());
+        let net: ProvisioningNetwork = serde_json::from_value(serde_json::json!({
+            "interface": "p", "address": "10.0.0.1",
+            "rangeStart": "10.0.0.100", "rangeEnd": "10.0.0.199"
+        }))
+        .unwrap();
+        let ironic = Ironic::new(&ws, &net);
+        let pki = Pki::for_workspace(&ws);
+        let ca = pki.ensure_ca(&kiti_pki::CaOptions::default()).unwrap();
+        let layout = ironic.layout(&pki).unwrap();
+        for dir in [
+            &ws.state_dir().join("secrets"),
+            &layout.auth_dir,
+            &ironic.images(),
+        ] {
+            ensure_dir(dir, MODE_DIR_PRIVATE).unwrap();
+        }
+        let kernel = ironic.images().join("ironic-python-agent.kernel");
+        std::fs::write(&kernel, "v1").unwrap();
+        let run = || {
+            let endpoint = ironic.endpoint().unwrap();
+            ironic.write_login(&pki, &ca, &layout, &endpoint).unwrap()
+        };
+        let needed = || run().restart_needed().unwrap();
+        let forget = || std::fs::remove_file(ironic.dir().join("started-with")).unwrap();
+        assert!(needed().is_some(), "new");
+
+        // No record, unchanged files: a restart would empty Ironic.
+        forget();
+        assert_eq!(needed(), None);
+        assert_eq!(needed(), None);
+
+        // No record, a new certificate or ramdisk, interrupted twice.
+        for ramdisk in [false, true] {
+            forget();
+            if ramdisk {
+                run();
+                std::fs::write(&kernel, "v2").unwrap();
+            } else {
+                pki.rotate_leaves().unwrap();
+            }
+            assert!(needed().is_some() && needed().is_some());
+            run().save(&needed().unwrap()).unwrap();
+            assert_eq!(needed(), None);
+        }
     }
 
     #[tokio::test]

@@ -120,6 +120,9 @@ All notable changes to this project are documented here. The format follows
   error. The old CA stays trusted when only its key is damaged; otherwise the command says
   who no longer trusts the workspace and what to run. Interrupted while it writes the new CA,
   it can be run again; before, the old key was lost and the pair did not match.
+- `kiti init` (zot, Harbor) and Ironic: a restart that a new certificate or configuration needs
+  is no longer lost when a run is interrupted before it; the next run does it, and
+  `kiti pki rotate --finish` waits for it.
 
 ## [0.1.0] - 2026-12-25
 

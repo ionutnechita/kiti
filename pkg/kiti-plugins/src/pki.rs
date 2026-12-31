@@ -86,6 +86,34 @@ fn redeploy_hint(name: &str) -> String {
     format!("`{name}` is reissued by {how}")
 }
 
+/// Bundles whose service did not restart with the current certificate yet,
+/// when ending the rotation would drop a CA the older one may need.
+fn not_restarted(loaded: &LoadedKit, pki: &Pki) -> Result<Vec<String>, OpsError> {
+    let current = pki.load_ca()?.map(|ca| ca.cert_pem().to_owned());
+    if pki.trust_bundle()? == current {
+        return Ok(Vec::new());
+    }
+    let ws = Workspace::new(&loaded.base_dir);
+    let mut out = Vec::new();
+    for (name, dir) in [
+        (
+            "registry",
+            kiti_day0::registry_service_dir(&ws, loaded.kit.spec.registry.backend),
+        ),
+        // `Ironic::down` deletes it.
+        ("ironic", Some(ws.state_dir().join("ironic"))),
+    ] {
+        let cert = pki.bundle_dir(name)?.join(kiti_pki::TLS_CERT);
+        if let Some(dir) = dir
+            && cert.exists()
+            && kiti_day0::restart_pending(&dir, &cert)?
+        {
+            out.push(name.to_owned());
+        }
+    }
+    Ok(out)
+}
+
 /// Who is affected when the previous CA could not be kept.
 fn untrusted_note(loaded: &LoadedKit) -> String {
     let nodes: Vec<&str> = loaded
@@ -149,6 +177,12 @@ pub async fn rotate(
         loaded => drop(loaded?),
     }
     if action == RotateAction::Finish {
+        if !force {
+            let bundles = not_restarted(loaded, &pki)?;
+            if !bundles.is_empty() {
+                return Err(OpsError::RestartPending { bundles });
+            }
+        }
         let had = pki.finish_rotation(force)?;
         return Ok(RotateReport {
             action: "finish",
