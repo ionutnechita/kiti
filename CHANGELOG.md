@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
   used to be lost on every deploy.
 - `spec.host.ntp` entries that are neither an IP address nor a host name are refused by
   validation (`host.ntp.server`) instead of ending up in the nodes' time configuration.
+- An object whose status a controller updated while kiti applied it is reported as unchanged,
+  not as configured.
 
 ## [0.1.0] - 2026-12-25
 

@@ -81,7 +81,8 @@ fn crd_provides(obj: &DynamicObject) -> Option<(String, String)> {
     ))
 }
 
-/// Strips fields that change on every write so results can be compared.
+/// Strips fields that change on every write, and `status`, which controllers
+/// write at any time, so results can be compared.
 fn comparable(obj: &DynamicObject) -> serde_json::Value {
     let mut v = serde_json::to_value(obj).unwrap_or_default();
     if let Some(meta) = v
@@ -90,6 +91,9 @@ fn comparable(obj: &DynamicObject) -> serde_json::Value {
     {
         meta.remove("managedFields");
         meta.remove("resourceVersion");
+    }
+    if let Some(top) = v.as_object_mut() {
+        top.remove("status");
     }
     v
 }
@@ -320,6 +324,24 @@ mod tests {
         assert_eq!(
             judge(Some(&obj("1", 1)), &obj("2", 1), false),
             ApplyAction::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_status_written_in_between_is_not_a_change() {
+        let with_status = |rv: &str, replicas, ready: i64| {
+            let mut o = obj(rv, replicas);
+            o.data["status"] = serde_json::json!({"readyReplicas": ready});
+            o
+        };
+        let before = with_status("1", 1, 0);
+        assert_eq!(
+            judge(Some(&before), &with_status("2", 1, 1), false),
+            ApplyAction::Unchanged
+        );
+        assert_eq!(
+            judge(Some(&before), &with_status("2", 2, 1), false),
+            ApplyAction::Configured
         );
     }
 
