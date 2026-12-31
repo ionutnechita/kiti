@@ -11,14 +11,20 @@ const OLD: &str = "/api/v1/namespaces/apps/configmaps/old";
 const CLAIM: &str = "---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n  \
                      annotations: {helm.sh/resource-policy: keep}\n";
 
-fn config_map(name: &str, value: &str) -> String {
+pub(super) fn config_map(name: &str, value: &str) -> String {
     format!(
         "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {{name: {name}}}\ndata: {{k: {value}}}\n"
     )
 }
 
 /// A kit of the services `app` and `web`, both in namespace `apps`.
-fn kit(api: &FakeApi, dir: &std::path::Path, selected: &str, app: &str, web: &str) -> LoadedKit {
+pub(super) fn kit(
+    api: &FakeApi,
+    dir: &std::path::Path,
+    selected: &str,
+    app: &str,
+    web: &str,
+) -> LoadedKit {
     let write = |path: &str, text: &str| {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -66,7 +72,7 @@ fn assert_dry(api: &FakeApi, since: usize) {
     }
 }
 
-async fn preview(api: &FakeApi, loaded: &LoadedKit) -> Value {
+pub(super) async fn preview(api: &FakeApi, loaded: &LoadedKit) -> Value {
     let before = api.writes().len();
     let r = deploy(loaded, true, None).await.unwrap();
     assert_dry(api, before);

@@ -36,6 +36,7 @@ mod client;
 mod error;
 mod inventory;
 mod manifest;
+mod namespace;
 mod pods;
 mod status;
 mod wait;
@@ -51,6 +52,7 @@ pub use manifest::{
     INVENTORY_LABEL, MANAGED_BY_LABEL, MANAGED_BY_VALUE, ObjectRef, Tier, parse_manifests,
     set_labels, sort_for_apply, validate_inventory_name,
 };
+pub use namespace::NamespaceOwner;
 pub use pods::ContainerLogs;
 pub use status::{Readiness, WaitFor, completion, readiness};
 pub use wait::WaitOptions;

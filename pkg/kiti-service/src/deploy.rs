@@ -3,8 +3,8 @@
 
 use kiti_kube::{
     ApplyAction, ApplyOptions, ApplySetOptions, ApplySetReport, DeleteAction, DeleteOptions,
-    DeleteResult, DynamicObject, Expected, Inventory, InventoryRecord, KubeClient, ObjectRef,
-    Planned, WaitOptions,
+    DeleteResult, DynamicObject, Expected, Inventory, InventoryRecord, KubeClient, NamespaceOwner,
+    ObjectRef, Planned, WaitOptions,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -125,8 +125,8 @@ pub(crate) fn is_webhook_kind(kind: &str) -> bool {
 /// Apply `objects` (a rendered service) as the service's apply set,
 /// prune what the previous version had and this one has not, then wait
 /// until every workload is ready. With `own_namespace` the service's
-/// namespace joins the set (unless the chart has it or it is a system
-/// namespace). A first installation stays incomplete in the set's record
+/// namespace joins the set (unless the chart has it, it is a system
+/// namespace, or it was there without kiti). A first installation stays incomplete in the set's record
 /// until [`KubeClient::complete_set`]: hooks may follow.
 pub async fn deploy_service(
     client: &KubeClient,
@@ -145,11 +145,19 @@ pub async fn deploy_service(
         && !ns_present
         && !kiti_kube::SYSTEM_NAMESPACES.contains(&svc.namespace.as_str())
     {
-        let ns: DynamicObject = serde_json::from_value(json!({
-            "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": svc.namespace},
-        }))
-        .expect("static namespace object");
-        objects.insert(0, ns);
+        if client.namespace_owner(&svc.namespace).await? == NamespaceOwner::Other {
+            tracing::warn!(
+                service = %svc.name(),
+                namespace = %svc.namespace,
+                "the namespace exists already: used, but not removed with the service"
+            );
+        } else {
+            let ns: DynamicObject = serde_json::from_value(json!({
+                "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": svc.namespace},
+            }))
+            .expect("static namespace object");
+            objects.insert(0, ns);
+        }
     }
     let report = apply_inventory(
         client,

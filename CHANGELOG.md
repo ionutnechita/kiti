@@ -171,6 +171,10 @@ All notable changes to this project are documented here. The format follows
 - `kiti os provision` creates the network port of a node when an interrupted run did not.
 - `kiti os provision` stops with `kiti::os::other_image` when Ironic installed another image than
   the kit's now, instead of recording the kit's.
+- `cluster remove` with `cluster.management`, and `service remove`, no longer delete a
+  namespace that was there before kiti, with everything in it: kiti uses it and says so.
+  Namespaces 0.1.0 already took over keep its label; doc/services.md and doc/clusters.md say
+  how to keep them.
 
 ## [0.1.0] - 2026-12-25
 

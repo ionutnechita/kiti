@@ -347,7 +347,13 @@ with it) is left installed, unlike a deselected one: `deploy` warns about it, an
 
 A namespace used by several services belongs to the first of them in deploy
 order (usually the one the others depend on), so removing the others keeps
-it. Services the kit no longer selects are removed dependents first. Within a
+it. A namespace that was there before, created without kiti, belongs to none:
+kiti uses it, says so, and never deletes it. kiti 0.1.0 took such a namespace
+into the service's set; to keep it, remove its labels `kiti.dev/inventory` and
+`app.kubernetes.io/managed-by` before the next `deploy` or `remove`. A chart that
+contains the namespace itself does take it over.
+
+Services the kit no longer selects are removed dependents first. Within a
 set, custom resources are deleted before the operators that act on them. They
 are deleted in the background, so their finalizers run while the workloads
 they own still exist. Custom resources of the set's CRDs that kiti did not

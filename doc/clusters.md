@@ -686,10 +686,14 @@ cluster:
 With `management`, kiti starts no local KIND cluster: it installs its pinned
 providers into that cluster and applies the hosts and cluster objects there.
 `kiti cluster remove` deletes the workload cluster's objects (and so
-deprovisions the hosts) but never the management cluster or its providers. The
-cluster must reach the Day-0 host (Ironic on its API and HTTP ports, 6385 and
-6180 by default); its own nodes pull images from wherever they are configured
-to. Use a cluster with no other Cluster API providers installed.
+deprovisions the hosts) but never the management cluster or its providers. These
+objects live in a namespace named like the kit. When one of that name was there
+already, kiti uses it, says so, and does not delete it; the label
+`kiti.dev/inventory: capi-<kit>` marks the one that goes with the cluster. kiti
+0.1.0 also put that label on a namespace it only found: to keep such a one,
+remove the label before `cluster remove`. The cluster must reach the Day-0 host
+(Ironic on its API and HTTP ports, 6385 and 6180 by default); its own nodes pull
+images from wherever they are configured to. Use a cluster with no other Cluster API providers installed.
 
 ## Existing clusters (`provider: existing`)
 

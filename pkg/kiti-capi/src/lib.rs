@@ -25,6 +25,8 @@ mod fetch;
 pub mod hostkeys;
 #[cfg(test)]
 mod mock;
+#[cfg(test)]
+mod namespace_tests;
 pub mod providers;
 pub mod render;
 pub mod status;
@@ -46,7 +48,7 @@ use kiti_ironic::{Ironic, IronicEndpoint};
 use kiti_kind::{BuildOutcome, Kind};
 use kiti_kube::{
     ApplyAction, ApplyOptions, ApplySetOptions, DeleteOptions, DynamicObject, Inventory,
-    KubeClient, ObjectRef, Propagation, WaitOptions,
+    KubeClient, NamespaceOwner, ObjectRef, Propagation, WaitOptions,
 };
 use kiti_nodes::{Arch, ClusterOutcome, ClusterReport, NodeAction, NodeReport};
 use kiti_rke2::{RELEASES, Release};
@@ -351,7 +353,7 @@ impl Capi {
             return Err(CapiError::NoCluster(self.name.clone()));
         }
         let present = self.built(only, &existing);
-        let mut objects = vec![render::namespace(self.namespace())];
+        let mut objects = Vec::new();
         for n in &present {
             let bmc = n.bmc.as_ref().expect("checked above");
             let password = bmc.password.resolve(self.ws.root())?;
@@ -527,14 +529,28 @@ impl Capi {
         Ok(changed)
     }
 
-    /// Apply the cluster's objects as an inventory set (webhooks may need a
-    /// moment after their controllers are ready). Returns whether anything changed.
+    /// Apply the cluster's namespace and `objects` as an inventory set
+    /// (webhooks may need a moment after their controllers are ready).
+    /// Returns whether anything changed.
     async fn apply_workload(
         &self,
         kube: &KubeClient,
-        objects: Vec<Value>,
+        mut objects: Vec<Value>,
     ) -> Result<bool, CapiError> {
         let inv = self.inventory()?;
+        // A namespace that is not this set's stays out of it: `remove` would
+        // delete it with everything others have in it.
+        let namespace = self.namespace();
+        match kube.namespace_owner(namespace).await? {
+            NamespaceOwner::Set(set) if set == inv.name() => {
+                objects.insert(0, render::namespace(namespace));
+            }
+            NamespaceOwner::Nobody => objects.insert(0, render::namespace(namespace)),
+            _ => tracing::warn!(
+                namespace,
+                "the namespace exists already: used, but not removed with the cluster"
+            ),
+        }
         let opts = ApplySetOptions::default();
         let report = retry(|| kube.apply_set(&inv, to_dynamic(&objects), &opts)).await?;
         Ok(any_change(&report.applied))

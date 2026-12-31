@@ -880,6 +880,9 @@ mod hook_tests;
 mod install_tests;
 
 #[cfg(test)]
+mod namespace_tests;
+
+#[cfg(test)]
 mod preview_tests;
 
 #[cfg(test)]
