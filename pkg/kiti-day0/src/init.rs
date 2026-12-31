@@ -518,7 +518,12 @@ pub fn remaining_state(ws: &Workspace) -> Vec<String> {
     if run.join("capi").exists() {
         out.push("a Cluster API management cluster (`kiti cluster remove`)".to_owned());
     }
-    if run.join("kubeconfig").exists() || run.join("kind").exists() {
+    // Generated when a build begins, deleted by `cluster remove`: without a
+    // kubeconfig they are all that is left of a half-built cluster.
+    let join_secrets = ["rke2-token", "kubeadm-token", "kubeadm-certificate-key"]
+        .iter()
+        .any(|f| secrets_dir(ws).join(f).exists());
+    if run.join("kubeconfig").exists() || run.join("kind").exists() || join_secrets {
         out.push("a cluster (`kiti cluster remove`)".to_owned());
     }
     let mut nodes: Vec<String> = std::fs::read_dir(ws.state_dir().join("os"))
@@ -676,6 +681,28 @@ fn htpasswd_matches(path: &Path, creds: &Credentials) -> bool {
 #[cfg(test)]
 mod deinit_tests {
     use super::*;
+
+    #[test]
+    fn a_half_built_cluster_is_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(d.path());
+        let secrets = secrets_dir(&ws);
+        std::fs::create_dir_all(&secrets).unwrap();
+        // What `init` alone leaves can be purged.
+        for f in ["registry-password", "harbor-db-password"] {
+            std::fs::write(secrets.join(f), "x").unwrap();
+        }
+        assert!(remaining_state(&ws).is_empty());
+        for f in ["rke2-token", "kubeadm-token", "kubeadm-certificate-key"] {
+            std::fs::write(secrets.join(f), "x").unwrap();
+            assert_eq!(
+                remaining_state(&ws),
+                ["a cluster (`kiti cluster remove`)"],
+                "{f}"
+            );
+            std::fs::remove_file(secrets.join(f)).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn purge_refuses_while_state_remains() {

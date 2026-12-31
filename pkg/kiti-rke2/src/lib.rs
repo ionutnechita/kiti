@@ -465,11 +465,12 @@ impl Rke2 {
             done.push((n.node.name.clone(), uninstall(n).await?));
         }
         let mut local = false;
-        let mut files = vec![self.kubeconfig(), self.ws.run_dir().join("rke2")];
-        if self.spec.token.is_none() {
-            files.push(self.token_file());
-        }
-        for f in files {
+        // The token file holds a generated token only, never the kit's.
+        for f in [
+            self.kubeconfig(),
+            self.ws.run_dir().join("rke2"),
+            self.token_file(),
+        ] {
             let res = if f.is_dir() {
                 std::fs::remove_dir_all(&f)
             } else {
@@ -864,6 +865,17 @@ mod tests {
         pending.done().await.unwrap();
         run().await.unwrap();
         assert!(!f.ran("tar -xzf"));
+    }
+
+    #[tokio::test]
+    async fn remove_forgets_a_generated_token_the_kit_no_longer_uses() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = cluster(d.path());
+        c.token().unwrap();
+        assert!(c.token_file().exists());
+        c.spec.token = Some(kiti_core::SecretRef::Env("UNUSED".into()));
+        c.remove(&[]).await.unwrap();
+        assert!(!c.token_file().exists());
     }
 
     #[tokio::test]

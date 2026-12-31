@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 - `kiti init` (zot, Harbor) and Ironic: a restart that a new certificate or configuration needs
   is no longer lost when a run is interrupted before it; the next run does it, and
   `kiti pki rotate --finish` waits for it.
+- `kiti deinit --purge` also refuses while an RKE2 or kubeadm cluster is half built: it deleted
+  the join token its nodes already use. `kiti cluster remove` deletes a generated RKE2 token
+  even when the kit now sets its own.
 
 ## [0.1.0] - 2026-12-25
 

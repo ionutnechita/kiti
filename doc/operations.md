@@ -216,10 +216,12 @@ layers and other media types are refused.
 
 ## Deinit
 
-`kiti deinit --purge` refuses while the workspace still records a cluster, a
-Cluster API management cluster or provisioned nodes, and names the command
-that removes each. `--force` purges anyway: their kubeconfigs, tokens and keys
-are then lost.
+`kiti deinit --purge` refuses while the workspace still records a cluster (also one
+whose build did not finish), a Cluster API management cluster or provisioned
+nodes, and names the command that removes each. `--force` purges anyway: their
+kubeconfigs, tokens and keys are then lost. After `spec.cluster.provider` was
+changed on a half-built cluster, `cluster remove` leaves the old provider's
+join token: go back to that provider to remove the cluster, or use `--force`.
 
 ## Log file
 
