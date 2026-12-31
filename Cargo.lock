@@ -2524,6 +2524,7 @@ dependencies = [
  "kiti-registry",
  "miette",
  "reqwest",
+ "rustls",
  "secrecy",
  "serde",
  "serde_json",

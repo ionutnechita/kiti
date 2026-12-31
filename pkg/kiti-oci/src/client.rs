@@ -16,6 +16,7 @@ use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
 use kiti_artifact::{Digest, Hasher, ProxyConfig, redact_url};
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
+use reqwest::redirect::Policy;
 use reqwest::{Method, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::io::AsyncWriteExt;
@@ -149,6 +150,9 @@ pub struct Client {
 #[derive(Debug)]
 struct Inner {
     http: reqwest::Client,
+    /// For requests that change the registry: like `http`, but a redirect
+    /// from HTTPS to plain HTTP is not followed.
+    uploads: reqwest::Client,
     opts: ClientOptions,
     auth: AuthState,
 }
@@ -211,7 +215,31 @@ impl Req {
 impl Client {
     pub fn new(opts: ClientOptions) -> Result<Self, OciError> {
         kiti_core::tls::ensure_crypto_provider();
+        let http = Self::http_client(&opts, Policy::default())?;
+        let uploads = Self::http_client(
+            &opts,
+            Policy::custom(|attempt| {
+                let https = attempt.previous().last().map(Url::scheme) == Some("https");
+                if https && attempt.url().scheme() != "https" {
+                    attempt.stop()
+                } else {
+                    Policy::default().redirect(attempt)
+                }
+            }),
+        )?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                http,
+                uploads,
+                opts,
+                auth: AuthState::default(),
+            }),
+        })
+    }
+
+    fn http_client(opts: &ClientOptions, redirects: Policy) -> Result<reqwest::Client, OciError> {
         let mut builder = reqwest::Client::builder()
+            .redirect(redirects)
             .user_agent(format!("kiti/{}", kiti_core::VERSION))
             .connect_timeout(opts.connect_timeout)
             .read_timeout(opts.read_timeout);
@@ -232,16 +260,9 @@ impl Client {
             std::env::var(k).ok()
         })
         .map_err(|reason| OciError::Proxy { reason })?;
-        let http = builder
+        builder
             .build()
-            .map_err(|e| OciError::Client(e.without_url()))?;
-        Ok(Self {
-            inner: Arc::new(Inner {
-                http,
-                opts,
-                auth: AuthState::default(),
-            }),
-        })
+            .map_err(|e| OciError::Client(e.without_url()))
     }
 
     pub fn options(&self) -> &ClientOptions {
@@ -260,6 +281,13 @@ impl Client {
         Url::parse(&format!("{scheme}://{api_host}/v2/")).expect("validated registry host")
     }
 
+    /// The API base of `registry`, as named in references. Its login is only
+    /// ever sent to this origin (scheme, host and port).
+    fn registry_base(&self, registry: &str) -> Result<Url, OciError> {
+        let probe = Reference::new(registry, "x")?;
+        Ok(self.base(probe.registry(), probe.api_host()))
+    }
+
     fn repo_url(&self, r: &Reference, tail: &str) -> Url {
         let base = self.base(r.registry(), r.api_host());
         base.join(&format!("{}/{tail}", r.repository()))
@@ -270,22 +298,33 @@ impl Client {
 
     async fn send(&self, mut req: Req) -> Result<reqwest::Response, OciError> {
         let shown = redact_url(&req.url);
+        // An upload `Location` may lead to another origin: it gets the
+        // request, not the registry's login. Redirects that reqwest follows
+        // drop the header by the same rule.
+        let home = self.registry_base(&req.registry)?.origin();
+        let at_home = req.url.origin() == home;
+        let read_only = matches!(req.method, Method::GET | Method::HEAD);
+        let http = if read_only {
+            &self.inner.http
+        } else {
+            &self.inner.uploads
+        };
         let max = self.inner.opts.max_attempts.max(1);
         let mut attempt: u32 = 1;
         let mut reauthed = false;
         loop {
-            let auth = self.authorization(&req.registry, &req.scope).await?;
+            let auth = if at_home {
+                self.authorization(&req.registry, &req.scope).await?
+            } else {
+                None
+            };
             let Some(body) = req.body.next() else {
                 return Err(OciError::Protocol {
                     url: shown,
                     reason: "a streamed request body cannot be replayed".into(),
                 });
             };
-            let mut rb = self
-                .inner
-                .http
-                .request(req.method.clone(), req.url.clone())
-                .body(body);
+            let mut rb = http.request(req.method.clone(), req.url.clone()).body(body);
             for (k, v) in &req.headers {
                 rb = rb.header(k, v);
             }
@@ -315,7 +354,27 @@ impl Client {
             };
             let status = resp.status();
             tracing::debug!(method = %req.method, url = %shown, status = status.as_u16(), "registry request");
+            if !read_only
+                && status.is_redirection()
+                && resp.url().scheme() == "https"
+                && let Some(next) = header_str(resp.headers(), header::LOCATION.as_str())
+                    .and_then(|l| resp.url().join(l).ok())
+                    .filter(|n| n.scheme() != "https")
+            {
+                return Err(OciError::InsecureUpload {
+                    registry: req.registry,
+                    url: redact_url(&next),
+                });
+            }
             if status == StatusCode::UNAUTHORIZED {
+                // Another origin (an upload location, a redirect target) may
+                // not say where the registry's login goes.
+                if resp.url().origin() != home {
+                    return Err(OciError::OtherOrigin {
+                        registry: req.registry,
+                        url: redact_url(resp.url()),
+                    });
+                }
                 let challenge = resp
                     .headers()
                     .get_all(header::WWW_AUTHENTICATE)
@@ -849,7 +908,31 @@ impl Client {
             .await?,
         )
         .await?;
-        location(&resp)
+        self.upload_location(r, resp.url(), resp.headers())
+    }
+
+    /// Where the response of `from` says the upload continues. A registry
+    /// reached over HTTPS cannot move it to plain HTTP.
+    fn upload_location(
+        &self,
+        r: &Reference,
+        from: &Url,
+        headers: &HeaderMap,
+    ) -> Result<Url, OciError> {
+        let next = header_str(headers, header::LOCATION.as_str())
+            .and_then(|l| from.join(l).ok())
+            .ok_or_else(|| OciError::Protocol {
+                url: redact_url(from),
+                reason: "upload response without a usable Location".into(),
+            })?;
+        let https = self.base(r.registry(), r.api_host()).scheme() == "https";
+        if https && next.scheme() != "https" {
+            return Err(OciError::InsecureUpload {
+                registry: r.registry().to_owned(),
+                url: redact_url(&next),
+            });
+        }
+        Ok(next)
     }
 
     async fn patch_chunks(
@@ -885,7 +968,9 @@ impl Client {
                 .header(header::CONTENT_RANGE, &format!("{offset}-{end}"));
                 let resp = check(self.send(req.body(ReqBody::Bytes(chunk))).await?).await?;
                 offset = end + 1;
-                location = location_or(&resp, location)?;
+                if resp.headers().contains_key(header::LOCATION) {
+                    location = self.upload_location(r, resp.url(), resp.headers())?;
+                }
             }
         }
         Ok(location)
@@ -928,9 +1013,8 @@ impl Client {
             #[serde(default)]
             repositories: Option<Vec<String>>,
         }
-        let probe = Reference::new(registry, "x")?;
         let mut url = self
-            .base(probe.registry(), probe.api_host())
+            .registry_base(registry)?
             .join("_catalog")
             .expect("static path");
         url.query_pairs_mut()
@@ -1194,24 +1278,6 @@ fn header_str<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     h.get(name).and_then(|v| v.to_str().ok())
 }
 
-fn location(resp: &reqwest::Response) -> Result<Url, OciError> {
-    let base = resp.url().clone();
-    header_str(resp.headers(), header::LOCATION.as_str())
-        .and_then(|l| base.join(l).ok())
-        .ok_or_else(|| OciError::Protocol {
-            url: redact_url(&base),
-            reason: "upload response without a usable Location".into(),
-        })
-}
-
-fn location_or(resp: &reqwest::Response, current: Url) -> Result<Url, OciError> {
-    if resp.headers().contains_key(header::LOCATION) {
-        location(resp)
-    } else {
-        Ok(current)
-    }
-}
-
 /// The `rel="next"` target of a `Link` header.
 fn next_link(link: &str) -> Option<String> {
     link.split(',').find_map(|part| {
@@ -1278,6 +1344,52 @@ mod tests {
             Some("MANIFEST_UNKNOWN: manifest unknown")
         );
         assert_eq!(error_detail(b"<html>"), None);
+    }
+
+    #[test]
+    fn upload_locations() {
+        let c = Client::new(ClientOptions {
+            plain_http: vec!["plain:5000".into()],
+            proxy: ProxyConfig::Direct,
+            ..ClientOptions::default()
+        })
+        .unwrap();
+        let at = |registry: &str, location: &str| {
+            let r = Reference::new(registry, "a/b").unwrap();
+            let headers = HeaderMap::from_iter([(header::LOCATION, location.parse().unwrap())]);
+            c.upload_location(&r, &c.repo_url(&r, "blobs/uploads/"), &headers)
+        };
+        let home = |registry: &str| c.registry_base(registry).unwrap().origin();
+        // The registry's own origin, whichever way it is written.
+        for (registry, location) in [
+            ("r.example", "/v2/a/b/blobs/uploads/1"),
+            ("r.example", "https://r.example:443/v2/a/b/blobs/uploads/1"),
+            ("r.example:443", "https://r.example/v2/a/b/blobs/uploads/1"),
+            ("R.example:5000", "https://r.example:5000/up/1"),
+            ("plain:5000", "http://plain:5000/up/1"),
+            ("docker.io", "https://registry-1.docker.io/up/1"),
+            ("index.docker.io", "/up/1"),
+        ] {
+            let url = at(registry, location).unwrap();
+            assert_eq!(url.origin(), home(registry), "{registry} {location}");
+        }
+        // Allowed, but another origin.
+        for (registry, location) in [
+            ("r.example", "https://store.example/up/1"),
+            ("r.example", "https://r.example:8443/up/1"),
+            ("plain:5000", "https://plain:5000/up/1"),
+            ("plain:5000", "http://store:5000/up/1"),
+        ] {
+            let url = at(registry, location).unwrap();
+            assert_ne!(url.origin(), home(registry), "{registry} {location}");
+        }
+        // Never from HTTPS to plain HTTP.
+        for location in ["http://r.example/up/1?s=x", "http://r.example:443/up/1?s=x"] {
+            let err = at("r.example", location).unwrap_err();
+            assert!(matches!(err, OciError::InsecureUpload { .. }), "{err:?}");
+            assert!(!err.is_transient());
+            assert!(!err.to_string().contains("s=x"), "{err}");
+        }
     }
 
     #[test]

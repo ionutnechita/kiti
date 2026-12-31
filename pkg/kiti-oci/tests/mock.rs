@@ -546,3 +546,185 @@ async fn explicit_proxy_with_login_is_used() {
     let r = Reference::new("registry.invalid:5000", "a/b").unwrap();
     assert_eq!(client.list_tags(&r).await.unwrap(), ["p"]);
 }
+
+/// Options with a login for `server`.
+fn opts_with_login(server: &MockServer) -> ClientOptions {
+    let mut o = opts(server);
+    o.credentials.insert(
+        host(server),
+        Credentials::new("u", SecretString::from("pw".to_owned())),
+    );
+    o
+}
+
+/// A registry that wants a `Basic` login and opens uploads at `location`.
+async fn registry_uploading_to(location: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(header("authorization", "Basic dTpwdw=="))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v2/a/b/blobs/uploads/"))
+        .and(header("authorization", "Basic dTpwdw=="))
+        .respond_with(ResponseTemplate::new(202).insert_header("location", location))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="r""#),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn the_login_does_not_follow_an_upload_to_another_origin() {
+    let data = Bytes::from_static(b"0123456789");
+    let d = sha(&data);
+    for upload in [
+        UploadMode::Monolithic,
+        UploadMode::Chunked { chunk_size: 4 },
+    ] {
+        let store = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(202))
+            .mount(&store)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(1)
+            .mount(&store)
+            .await;
+        let server = registry_uploading_to(&format!("{}/up/1", store.uri())).await;
+        let client = Client::new(ClientOptions {
+            upload,
+            ..opts_with_login(&server)
+        })
+        .unwrap();
+        let out = client
+            .push_blob(&repo(&server), &d, data.clone())
+            .await
+            .unwrap();
+        assert_eq!(out, PushOutcome::Uploaded { bytes: 10 });
+        for q in store.received_requests().await.unwrap() {
+            assert!(
+                !q.headers.contains_key("authorization"),
+                "{upload:?}: login sent to another origin with {} {}",
+                q.method,
+                q.url
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_upload_elsewhere_that_wants_a_login_is_explained() {
+    let store = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="s""#),
+        )
+        .expect(1)
+        .mount(&store)
+        .await;
+    let server = registry_uploading_to(&format!("{}/up/1", store.uri())).await;
+    let data = Bytes::from_static(b"0123456789");
+    let err = Client::new(opts_with_login(&server))
+        .unwrap()
+        .push_blob(&repo(&server), &sha(&data), data)
+        .await
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains(&host(&server)) && text.contains(&host(&store)),
+        "{text}"
+    );
+    assert!(!err.is_transient(), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_challenge_from_a_redirect_target_is_not_answered() {
+    let d = sha(b"blob");
+    let token_server = MockServer::start().await;
+    for challenge in [
+        format!(r#"Bearer realm="{}/token""#, token_server.uri()),
+        r#"Basic realm="cdn""#.to_owned(),
+    ] {
+        let cdn = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(401).insert_header("www-authenticate", challenge.as_str()),
+            )
+            .expect(1)
+            .mount(&cdn)
+            .await;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/blob", cdn.uri()).as_str()),
+            )
+            .mount(&server)
+            .await;
+        let err = Client::new(opts_with_login(&server))
+            .unwrap()
+            .get_blob_bytes(&repo(&server), &d, None)
+            .await
+            .unwrap_err();
+        assert!(
+            token_server.received_requests().await.unwrap().is_empty(),
+            "login sent to a realm the redirect target chose"
+        );
+        assert!(err.to_string().contains(&host(&cdn)), "{err}");
+        // Not remembered as the registry's scheme either.
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_followed_redirect_carries_the_login_only_within_the_origin() {
+    let blob = b"hello blob";
+    let d = sha(blob);
+    let cdn = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(blob.as_slice()))
+        .expect(1)
+        .mount(&cdn)
+        .await;
+    let server = MockServer::start().await;
+    let redirect = |to: String| ResponseTemplate::new(307).insert_header("location", to.as_str());
+    for (p, to) in [
+        (format!("/v2/a/b/blobs/{d}"), "/moved".to_owned()),
+        ("/moved".to_owned(), format!("{}/blob", cdn.uri())),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .and(header("authorization", "Basic dTpwdw=="))
+            .respond_with(redirect(to))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="r""#),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    let got = Client::new(opts_with_login(&server))
+        .unwrap()
+        .get_blob_bytes(&repo(&server), &d, None)
+        .await
+        .unwrap();
+    assert_eq!(&got[..], blob);
+    let reqs = cdn.received_requests().await.unwrap();
+    assert!(!reqs[0].headers.contains_key("authorization"));
+}

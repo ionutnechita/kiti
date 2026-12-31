@@ -84,6 +84,26 @@ pub enum OciError {
     )]
     Unauthorized { url: String, status: u16 },
 
+    #[error(
+        "registry `{registry}` passed the request on to `{url}`, which wants a login of its own (HTTP 401)"
+    )]
+    #[diagnostic(
+        code(kiti::oci::other_origin),
+        help(
+            "a registry's login is only sent to the scheme, host and port the kit names; if both are the same registry, use the name it answers with, or make its proxy pass on `Host` and `X-Forwarded-Proto`"
+        )
+    )]
+    OtherOrigin { registry: String, url: String },
+
+    #[error("registry `{registry}` is reached over HTTPS but wants the upload at `{url}`")]
+    #[diagnostic(
+        code(kiti::oci::insecure_upload),
+        help(
+            "nothing was uploaded there; make the proxy in front of the registry pass on `X-Forwarded-Proto: https`, or set the registry's external URL to `https://`"
+        )
+    )]
+    InsecureUpload { registry: String, url: String },
+
     #[error("cannot obtain a token from `{realm}`: {reason}")]
     #[diagnostic(code(kiti::oci::token))]
     Token { realm: String, reason: String },

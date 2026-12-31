@@ -30,6 +30,7 @@ url.workspace = true
 tar.workspace = true
 kiti-pki.workspace = true
 kiti-registry.workspace = true
+rustls.workspace = true
 wiremock.workspace = true
 
 [lints]

@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- A registry's login is only sent to that registry's own scheme, host and port: not to another
+  host an upload or a redirect continues on, nor to a token server such a host names. An upload
+  moved from HTTPS to plain HTTP, by its location or by a redirect, is refused.
 - Files copied by the executor's `fetch` are private to the user running kiti (mode 0600, was
   0644).
 

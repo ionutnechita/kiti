@@ -200,6 +200,14 @@ Both local backends serve HTTPS with the kiti registry certificate on `host.addr
 (`port`, default 9000). The password comes from `password` (a secret reference) or is
 generated into `.kiti/secrets/registry-password` (0600).
 
+kiti sends a registry's login only to the scheme, host and port the kit names (and to the
+token server that registry names). When an upload or a redirect continues on another
+`https://` host, kiti follows it without the login; if that host asks for one, the error is
+`kiti::oci::other_origin`. A registry behind a proxy must therefore answer with the name used
+in `url`, and with `https://`: moving an upload from HTTPS to `http://` is refused
+(`kiti::oci::insecure_upload`), while the download of a blob may be redirected there, since its
+digest is checked. Passing on `Host` and `X-Forwarded-Proto` is usually enough.
+
 **Harbor** (v2.16.0). kiti writes `.kiti/registry/harbor/harbor.yml` (0600) itself:
 `hostname` is the host address (`localhost` for a loopback address, which Harbor refuses),
 the admin is always `admin` (`username` must be `admin`), and the internal database password
