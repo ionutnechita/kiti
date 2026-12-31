@@ -545,6 +545,7 @@ impl Transport for SshTransport {
                         target: self.cfg.name.clone(),
                         argv: cmd.display_argv(),
                         after: t,
+                        running: Vec::new(),
                     })
                 }
             }

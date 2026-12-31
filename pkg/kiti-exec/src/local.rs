@@ -5,6 +5,7 @@ use std::process::Stdio;
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 
+use crate::end::{EndOnDrop, TIMEOUT_GRACE, Tree};
 use crate::{Cmd, ExecError, Output, Transport, create_private, valid_env_name};
 
 /// The local host (`day0`).
@@ -62,6 +63,29 @@ fn place(data: &[u8], dst: &Path, mode: u32) -> Cmd {
     Cmd::new(["sh", "-c", PLACE, "sh", &*dst, &mode, &size]).stdin(data)
 }
 
+/// End `tree`, whose command `wait` waits for; the processes that still run.
+/// Its output is read meanwhile, so that it can clean up.
+async fn end<T>(
+    mut tree: Tree,
+    mut wait: std::pin::Pin<&mut impl Future<Output = T>>,
+) -> Vec<String> {
+    let mut ending =
+        tokio::task::spawn_blocking(move || tree.terminate().then(|| tree.finish(TIMEOUT_GRACE)));
+    let mut finished = false;
+    let running = loop {
+        tokio::select! {
+            _ = &mut wait, if !finished => finished = true,
+            r = &mut ending => break r.ok().flatten(),
+        }
+    };
+    match running {
+        Some(running) => running,
+        None if finished => Vec::new(),
+        // The command ended, but its output is still open.
+        None => vec!["a process it left in the background".into()],
+    }
+}
+
 #[async_trait]
 impl Transport for Local {
     fn target(&self) -> &str {
@@ -93,13 +117,15 @@ impl Transport for Local {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
+            // Otherwise `EndOnDrop` does it.
+            .kill_on_drop(!Tree::supported())
             .spawn()
             .map_err(|source| ExecError::Spawn {
                 target: self.name.clone(),
                 program: program.clone(),
                 source,
             })?;
+        let mut tree = EndOnDrop::new(child.id());
 
         if let Some(data) = &cmd.stdin {
             let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -110,18 +136,28 @@ impl Transport for Local {
             });
         }
 
-        let wait = child.wait_with_output();
+        let mut wait = std::pin::pin!(child.wait_with_output());
         let out = match cmd.timeout {
-            Some(t) => tokio::time::timeout(t, wait)
-                .await
-                .map_err(|_| ExecError::Timeout {
-                    target: self.name.clone(),
-                    argv: cmd.display_argv(),
-                    after: t,
-                })?,
+            Some(t) => {
+                if let Ok(out) = tokio::time::timeout(t, &mut wait).await {
+                    out
+                } else {
+                    let running = match tree.take() {
+                        Some(tree) => end(tree, wait).await,
+                        None => Vec::new(),
+                    };
+                    return Err(ExecError::Timeout {
+                        target: self.name.clone(),
+                        argv: cmd.display_argv(),
+                        after: t,
+                        running,
+                    });
+                }
+            }
             None => wait.await,
         }
         .map_err(|e| self.io(format!("waiting for `{program}`"), e))?;
+        tree.take();
 
         Ok(Output {
             code: out.status.code(),
@@ -258,6 +294,64 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ExecError::Timeout { .. }));
+    }
+
+    /// Whether the process whose number is in `file` runs.
+    fn runs(file: &Path) -> bool {
+        let pid = std::fs::read_to_string(file).unwrap();
+        std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+            .is_ok_and(|s| !s.contains(") Z "))
+    }
+
+    /// Run `script` in `dir` with a timeout; how it ended.
+    async fn time_out(dir: &Path, script: &str) -> String {
+        let script = format!("cd \"$0\"; {script}");
+        let cmd = Cmd::new(["sh", "-c", &*script, &*dir.to_string_lossy()]);
+        let err = Local::default()
+            .exec(&cmd.timeout(Duration::from_millis(500)))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ExecError::Timeout { .. }), "{err}");
+        err.to_string()
+    }
+
+    #[tokio::test]
+    async fn a_timeout_ends_what_the_command_started() {
+        let d = tempfile::tempdir().unwrap();
+        for ignore in ["", "trap '' TERM;"] {
+            let script = format!("{ignore} (sleep 60 & echo $! > pid; wait); :");
+            let err = time_out(d.path(), &script).await;
+            assert!(!runs(&d.path().join("pid")), "`{ignore}` left it running");
+            assert!(!err.contains("still running"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_timed_out_can_clean_up() {
+        let d = tempfile::tempdir().unwrap();
+        let script = "trap 'echo stopping; sleep 0.3; touch cleaned; exit 1' TERM; sleep 60 & wait";
+        time_out(d.path(), script).await;
+        assert!(d.path().join("cleaned").exists());
+    }
+
+    #[tokio::test]
+    async fn a_timeout_names_what_it_cannot_end() {
+        let d = tempfile::tempdir().unwrap();
+        let err = time_out(d.path(), "sleep 3 &").await;
+        assert!(err.contains("still running: a process it left"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_command_ends_with_what_it_started() {
+        let d = tempfile::tempdir().unwrap();
+        let script = "cd \"$0\"; trap '' TERM; (sleep 60 & echo $! > pid; wait); :";
+        let cmd = Cmd::new(["sh", "-c", script, &*d.path().to_string_lossy()]);
+        let l = Local::default();
+        let r = tokio::time::timeout(Duration::from_millis(500), l.exec(&cmd)).await;
+        assert!(r.is_err());
+        // Before a workflow would try the step again.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(!runs(&d.path().join("pid")));
     }
 
     #[tokio::test]

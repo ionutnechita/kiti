@@ -131,6 +131,10 @@ All notable changes to this project are documented here. The format follows
   even when the kit now sets its own.
 - `kiti image import` and `pushImage` refuse an image archive made to exhaust memory or to keep
   kiti busy for ever: too large or too many JSON files, or deeply nested indexes.
+- A local command that times out, or whose workflow step does, is ended with the processes it
+  started: SIGTERM first, which `sudo` passes on, then SIGKILL. Only the command itself was
+  killed, so a script's commands, or with `sudo` everything, went on. What cannot be ended is
+  named in the error.
 
 ## [0.1.0] - 2026-12-25
 

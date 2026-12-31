@@ -99,6 +99,18 @@ in `.kiti/cache` and ends by that signal (a shell reports 128 plus its number), 
 that calls kiti stops too. Running local commands are not killed; Ctrl-C reaches them too, so
 a script can clean up in a `trap`.
 
+A command that reaches its `timeout` on the Day-0 host gets SIGTERM, and SIGKILL 5 seconds
+later, together with the processes it started. kiti cannot end everything:
+
+- With `sudo`, only `sudo` can be signalled; it passes SIGTERM on to its command. What a
+  `script` run as root had started, or a root command that ignores SIGTERM, may go on.
+- Processes that detached themselves (a daemon) are not found.
+
+The error then names what is `still running`, as far as kiti can see it: check these processes
+before you run the step again. To limit a long root command inside a script, use
+`timeout 60 command`, which runs as root itself. On a node, kiti closes the SSH channel at the
+timeout; whether that ends the command depends on the command and the server.
+
 ## SSH
 
 Nodes are reached with their kit `ssh` settings: `key` (a secret reference) or `password`,

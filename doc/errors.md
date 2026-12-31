@@ -121,7 +121,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::exec::failed` | [{target}] `{argv}` failed with {}{} |  |
 | `kiti::exec::io` | [{target}] I/O error: {context} |  |
 | `kiti::exec::spawn` | [{target}] cannot start `{program}` |  |
-| `kiti::exec::timeout` | [{target}] `{argv}` timed out after {after:?} |  |
+| `kiti::exec::timeout` | [{target}] `{argv}` timed out after {after:?}{} |  |
 | `kiti::exec::transport` | [{target}] {message} |  |
 
 ## executor

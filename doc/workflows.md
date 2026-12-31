@@ -74,7 +74,10 @@ other templated string renders to a string. Context:
   reported as `not run`. Exit code 1.
 - A step whose dependency was skipped is skipped too, unless it has its own
   `if` (which can test `steps.<id>.status`).
-- Ctrl-C cancels: running plugins are told to stop and the state is saved.
+- Ctrl-C cancels: running plugins are told to stop and the state is saved. A `core.exec`
+  command gets the Ctrl-C itself; 10 s after a Ctrl-C or the step's `timeout` it is ended with
+  the processes it started, as far as possible (see
+  [Execution and results](executor.md#execution-and-results)). A warning names what is left.
 
 ## State and resume
 

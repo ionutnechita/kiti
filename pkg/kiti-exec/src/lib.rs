@@ -7,6 +7,7 @@
 //! [`Transport`] is the contract every execution target implements
 //! ([`Local`] here, SSH in `kiti-ssh`).
 
+mod end;
 mod local;
 mod quote;
 
@@ -29,7 +30,9 @@ pub struct Cmd {
     pub env: Vec<(String, String)>,
     /// Bytes written to stdin, then stdin is closed.
     pub stdin: Option<Vec<u8>>,
-    /// Kill the command after this long.
+    /// End the command after this long. A local one gets SIGTERM, then
+    /// SIGKILL, with the processes it started; see
+    /// [`ExecError::Timeout::running`].
     pub timeout: Option<Duration>,
     /// Run through `sudo -n --` (non-interactive; fails if a password is needed).
     pub sudo: bool,
@@ -180,12 +183,14 @@ pub enum ExecError {
         source: std::io::Error,
     },
 
-    #[error("[{target}] `{argv}` timed out after {after:?}")]
+    #[error("[{target}] `{argv}` timed out after {after:?}{}", if running.is_empty() { String::new() } else { format!("; still running: {}", running.join(", ")) })]
     #[diagnostic(code(kiti::exec::timeout))]
     Timeout {
         target: String,
         argv: String,
         after: Duration,
+        /// Processes of a local command that could not be ended.
+        running: Vec<String>,
     },
 
     #[error("[{target}] `{argv}` failed with {}{}", code.map_or("a signal".to_owned(), |c| format!("exit code {c}")), if stderr.is_empty() { String::new() } else { format!(":\n{stderr}") })]
