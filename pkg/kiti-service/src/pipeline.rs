@@ -352,15 +352,17 @@ async fn run_hooks(
         }
         let applied = client.apply(h.objects.clone(), &apply).await?;
         let refs: Vec<ObjectRef> = applied.into_iter().map(|r| r.object).collect();
-        let (jobs, others): (Vec<ObjectRef>, Vec<ObjectRef>) =
-            refs.iter().cloned().partition(|r| r.kind == "Job");
+        let (runs, others): (Vec<ObjectRef>, Vec<ObjectRef>) = refs
+            .iter()
+            .cloned()
+            .partition(|r| matches!(r.kind.as_str(), "Job" | "Pod"));
         let mut wait = WaitOptions::with_timeout(svc.timeout);
         if let Some(c) = &opts.cancel {
             wait = wait.cancel_on(c.clone());
         }
         client.wait_ready(&others, &wait).await?;
-        for job in &jobs {
-            wait_hook_job(client, job, svc.timeout, opts.cancel.as_ref()).await?;
+        for run in &runs {
+            wait_hook_run(client, run, svc.timeout, opts.cancel.as_ref()).await?;
         }
         if h.delete_on_success {
             succeeded.extend(refs);
@@ -383,26 +385,27 @@ async fn delete_hook_objects(
     Ok(())
 }
 
-/// Wait for a hook Job to complete. A Job that disappears after it was
-/// created finished and was removed by `ttlSecondsAfterFinished`.
-async fn wait_hook_job(
+/// Wait for a hook Job or Pod to complete. One that disappears after it was
+/// created counts as finished, as in Helm (a Job is removed by
+/// `ttlSecondsAfterFinished`).
+async fn wait_hook_run(
     client: &KubeClient,
-    job: &ObjectRef,
+    run: &ObjectRef,
     timeout: std::time::Duration,
     cancel: Option<&CancellationToken>,
 ) -> Result<(), ServiceError> {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut last;
     loop {
-        match client.get(job).await? {
+        match client.get(run).await? {
             None => return Ok(()),
             Some(obj) => {
                 let value = serde_json::to_value(&obj).expect("object serializes");
-                match kiti_kube::readiness(&value) {
+                match kiti_kube::completion(&value) {
                     kiti_kube::Readiness::Ready => return Ok(()),
                     kiti_kube::Readiness::Failed(why) => {
                         return Err(ServiceError::HookFailed {
-                            hook: job.to_string(),
+                            hook: run.to_string(),
                             reason: why,
                         });
                     }
@@ -412,7 +415,7 @@ async fn wait_hook_job(
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(ServiceError::HookFailed {
-                hook: job.to_string(),
+                hook: run.to_string(),
                 reason: format!("not complete after {}s: {last}", timeout.as_secs()),
             });
         }

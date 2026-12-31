@@ -101,3 +101,40 @@ async fn crd_hooks_are_never_deleted() {
         assert!(api.exists(WIDGET), "{policy:?}");
     }
 }
+
+const POD: &str = "/api/v1/namespaces/apps/pods/migrate";
+const POD_BODY: &str = "spec: {restartPolicy: Never, containers: [{name: c, image: i}]}\n";
+
+/// A hook Pod is done when it succeeded, not while it runs, however ready.
+#[tokio::test]
+async fn hook_pods_run_to_completion() {
+    let ready = json!([{"type": "Ready", "status": "True"}]);
+    for (status, want) in [
+        (json!({"phase": "Succeeded"}), None),
+        (
+            json!({"phase": "Running", "conditions": ready}),
+            Some("not complete after 1s: phase Running"),
+        ),
+        (
+            json!({"phase": "Failed", "message": "boom"}),
+            Some("pod failed: boom"),
+        ),
+    ] {
+        let api = FakeApi::start().await;
+        let client = api.client().await;
+        api.status_on_create(POD, status.clone());
+        let pod = hook("v1", "Pod", "migrate", 0, Some("hook-succeeded"));
+        let (svc, hooks) = chart(&format!("{pod}{POD_BODY}"));
+        let r = run(&client, &svc, &hooks).await;
+        match want {
+            None => assert_eq!(r, Ok(())),
+            Some(why) => assert_eq!(
+                r,
+                Err(format!("hook v1 Pod apps/migrate failed: {why}")),
+                "{status}"
+            ),
+        }
+        // `hook-succeeded` applies once it did.
+        assert_eq!(api.exists(POD), want.is_some());
+    }
+}

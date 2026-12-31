@@ -72,6 +72,7 @@ All notable changes to this project are documented here. The format follows
   their service; the CRD or namespace that holds one stays too, and `kiti service remove` and
   `deploy` list what they left. Removing cert-manager thus leaves its CRDs, with the
   certificates and issuers outside its own namespace.
+- A chart hook that is a Pod is awaited until it succeeded, not only until it is ready.
 
 ## [0.1.0] - 2026-12-25
 

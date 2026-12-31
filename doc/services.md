@@ -300,7 +300,8 @@ Day-0 registry (see [clusters](clusters.md)), so manifests are not rewritten.
 
 For each service, dependencies first:
 
-1. pre-install (or pre-upgrade) hooks, by weight; Jobs are awaited;
+1. pre-install (or pre-upgrade) hooks, by weight; Jobs and Pods are awaited
+   until they complete;
 2. the service's objects, applied server-side as one **apply set**
    (field manager `kiti`, labels `app.kubernetes.io/managed-by: kiti`,
    `kiti.dev/inventory: svc-<name>`); objects of the previous version that

@@ -52,7 +52,7 @@ pub use manifest::{
     set_labels, sort_for_apply, validate_inventory_name,
 };
 pub use pods::ContainerLogs;
-pub use status::{Readiness, WaitFor, readiness};
+pub use status::{Readiness, WaitFor, completion, readiness};
 pub use wait::WaitOptions;
 
 pub use kube::api::DynamicObject;

@@ -97,6 +97,19 @@ pub fn readiness(obj: &Value) -> Readiness {
     }
 }
 
+/// Whether an object that runs to an end has done so: a `Pod` once it
+/// `Succeeded` ([`readiness`] is content with a running one); any other kind
+/// as for [`readiness`] (a `Job` once `Complete`).
+pub fn completion(obj: &Value) -> Readiness {
+    if obj["kind"].as_str() != Some("Pod") {
+        return readiness(obj);
+    }
+    pod_ended(obj).unwrap_or_else(|| {
+        let phase = obj["status"]["phase"].as_str().unwrap_or("unknown");
+        Readiness::Pending(format!("phase {phase}{}", waiting_containers(obj)))
+    })
+}
+
 fn webhooks(obj: &Value) -> Readiness {
     let injected = obj["metadata"]["annotations"].as_object().is_some_and(|a| {
         a.keys()
@@ -305,41 +318,45 @@ fn crd(obj: &Value) -> Readiness {
     condition_is(obj, "Established", "True")
 }
 
-fn pod(obj: &Value) -> Readiness {
+/// The state of a pod that ran to its end.
+fn pod_ended(obj: &Value) -> Option<Readiness> {
     match obj["status"]["phase"].as_str() {
-        Some("Succeeded") => return Readiness::Ready,
-        Some("Failed") => {
-            return Readiness::Failed(format!(
-                "pod failed: {}",
-                obj["status"]["message"].as_str().unwrap_or("no message")
-            ));
-        }
-        _ => {}
+        Some("Succeeded") => Some(Readiness::Ready),
+        Some("Failed") => Some(Readiness::Failed(format!(
+            "pod failed: {}",
+            obj["status"]["message"].as_str().unwrap_or("no message")
+        ))),
+        _ => None,
     }
-    match condition_is(obj, "Ready", "True") {
+}
+
+/// `; waiting containers: …`, empty when none waits.
+fn waiting_containers(obj: &Value) -> String {
+    let waiting: Vec<String> = obj["status"]["containerStatuses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|cs| {
+            let w = &cs["state"]["waiting"];
+            w["reason"]
+                .as_str()
+                .map(|r| format!("{}: {r}", cs["name"].as_str().unwrap_or("?")))
+        })
+        .collect();
+    if waiting.is_empty() {
+        String::new()
+    } else {
+        format!("; waiting containers: {}", waiting.join(", "))
+    }
+}
+
+fn pod(obj: &Value) -> Readiness {
+    pod_ended(obj).unwrap_or_else(|| match condition_is(obj, "Ready", "True") {
         Readiness::Pending(reason) => {
-            let waiting: Vec<String> = obj["status"]["containerStatuses"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|cs| {
-                    let w = &cs["state"]["waiting"];
-                    w["reason"]
-                        .as_str()
-                        .map(|r| format!("{}: {r}", cs["name"].as_str().unwrap_or("?")))
-                })
-                .collect();
-            if waiting.is_empty() {
-                Readiness::Pending(reason)
-            } else {
-                Readiness::Pending(format!(
-                    "{reason}; waiting containers: {}",
-                    waiting.join(", ")
-                ))
-            }
+            Readiness::Pending(format!("{reason}{}", waiting_containers(obj)))
         }
         other => other,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -535,6 +552,11 @@ mod tests {
         assert!(pending(&readiness(&pod)).contains("app: ImagePullBackOff"));
         let pod = json!({"kind": "Pod", "status": {"phase": "Succeeded"}});
         assert_eq!(readiness(&pod), Readiness::Ready);
+
+        let pod = json!({"kind": "Pod", "status": {"phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}]}});
+        assert_eq!(readiness(&pod), Readiness::Ready);
+        assert_eq!(pending(&completion(&pod)), "phase Running");
 
         let ns = json!({"kind": "Namespace", "status": {"phase": "Terminating"}});
         assert_eq!(pending(&readiness(&ns)), "phase Terminating");
