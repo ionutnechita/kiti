@@ -279,6 +279,7 @@ A Day-0 host without internet can receive both artifacts with
 | `registry.ca` | warning | `caFile` ignored for local registries |
 | `registry.harbor-user` | error | `username` must be `admin` for `harbor` |
 | `cluster.version` | error | `vMAJOR.MINOR.PATCH[+suffix]` |
+| `cluster.version-unsupported` | error | the provider has no pinned release for `version` (`kit validate`) |
 | `cluster.control-plane` | error | ≥1 control-plane node for node-based providers |
 | `cluster.quorum` | warning | even number of control planes |
 | `nodes.ignored` | warning | nodes given to `kind` |

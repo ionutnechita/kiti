@@ -40,6 +40,10 @@ fn validate_cmd(args: &KitFile, output: Output) -> miette::Result<ExitCode> {
     // Service selections against the kit's catalogs (local files only).
     findings.extend(kiti_service::check_services(&loaded));
     findings.extend(kiti_service::check_pki(&loaded));
+    // A malformed version already has its own finding.
+    if !findings.iter().any(|f| f.path == "spec.cluster.version") {
+        findings.extend(kiti_cluster::check_version(&loaded.kit.spec.cluster));
+    }
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     let failing = |f: &&Finding| f.severity == Severity::Error || args.strict;
     let valid = !findings.iter().any(|f| failing(&f));

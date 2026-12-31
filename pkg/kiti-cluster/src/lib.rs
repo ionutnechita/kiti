@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use kiti_api::v1alpha1::Cluster;
 use kiti_capi::Capi;
-use kiti_config::LoadedKit;
+use kiti_config::{Finding, LoadedKit, Severity};
 use kiti_core::Workspace;
 use kiti_kind::{BuildOutcome, Kind};
 use kiti_kubeadm::Kubeadm;
@@ -224,6 +224,22 @@ pub fn kubernetes_version(cluster: &Cluster) -> Result<Option<String>, ClusterEr
         Cluster::Kubeadm(_) => Some(kiti_kubeadm::kubernetes_version(version)?.to_owned()),
         Cluster::Capi(_) => Some(kiti_capi::release(version)?.version.to_owned()),
         Cluster::Existing(_) | Cluster::Plugin(_) => version.map(str::to_owned),
+    })
+}
+
+/// `kiti kit validate`: a finding for a `spec.cluster.version` the provider
+/// has no pinned release for.
+pub fn check_version(cluster: &Cluster) -> Option<Finding> {
+    let e = kubernetes_version(cluster).err()?;
+    let message = match miette::Diagnostic::help(&e) {
+        Some(help) => format!("{e}; {help}"),
+        None => e.to_string(),
+    };
+    Some(Finding {
+        severity: Severity::Error,
+        code: "cluster.version-unsupported",
+        path: "spec.cluster.version".into(),
+        message,
     })
 }
 
@@ -622,6 +638,25 @@ mod tests {
             version(json!({"provider": "existing", "kubeconfig": {"file": "k"}})),
             None
         );
+    }
+
+    #[test]
+    fn unpinned_versions_are_findings() {
+        use serde_json::json;
+
+        let check = |v: serde_json::Value| check_version(&serde_json::from_value(v).unwrap());
+        for cluster in [
+            json!({"provider": "kind", "version": "v1.99.0"}),
+            json!({"provider": "kubeadm", "version": "v1.99.0"}),
+            json!({"provider": "rke2", "version": "v1.99.0+rke2r1"}),
+        ] {
+            let f = check(cluster.clone()).expect("a finding");
+            assert_eq!(f.code, "cluster.version-unsupported", "{cluster}");
+            assert!(f.message.contains("v1.99.0"), "{}", f.message);
+            assert!(f.message.contains("v1.35."), "{}", f.message);
+        }
+        assert_eq!(check(json!({"provider": "kubeadm"})), None);
+        assert_eq!(check(json!({"provider": "kind", "version": "1.35"})), None);
     }
 
     #[test]

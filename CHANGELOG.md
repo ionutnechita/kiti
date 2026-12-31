@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
   as in Helm.
 - `kiti service build` renders charts for the cluster's Kubernetes version instead of
   Helm's default.
+- `kiti kit validate` reports a `spec.cluster.version` kiti has no pinned release for
+  (`cluster.version-unsupported`); before, only `cluster build` did.
 
 ## [0.1.0] - 2026-12-25
 
