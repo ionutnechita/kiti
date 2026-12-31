@@ -245,7 +245,13 @@ pub(crate) fn render(report: &StatusReport, now: u64) -> String {
                     .finished_at
                     .map(|t| format!(", last {}", ago(now.saturating_sub(t))))
                     .unwrap_or_default();
-                if failed.is_empty() {
+                if failed.is_empty() && w.unfinished {
+                    format!(
+                        "{}: unfinished (interrupted or still running), {} steps{when}",
+                        w.name,
+                        w.steps.len()
+                    )
+                } else if failed.is_empty() {
                     format!("{}: ok, {} steps{when}", w.name, w.steps.len())
                 } else {
                     format!(
@@ -344,6 +350,7 @@ mod tests {
                 name: "kind".into(),
                 finished_at: Some(900),
                 ok: false,
+                unfinished: false,
                 steps: vec![step("init", true, 800), step("build", false, 900)],
                 error: None,
             }],

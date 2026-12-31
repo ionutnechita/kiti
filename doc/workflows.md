@@ -78,8 +78,9 @@ other templated string renders to a string. Context:
 
 ## State and resume
 
-Each finished step is recorded in `.kiti/run/workflows/<name>.json`
-(mode 0600) in the workspace: the kit's directory with `-k`, otherwise the
+Each finished step, failed ones included, is recorded in
+`.kiti/run/workflows/<name>.json` (mode 0600), and so is a run that did not
+finish. The file is in the workspace: the kit's directory with `-k`, otherwise the
 current directory. A later run **reuses** a step when its plugin and fully
 rendered input are unchanged — so after fixing a failure, a re-run continues
 at the failed step. Exceptions:

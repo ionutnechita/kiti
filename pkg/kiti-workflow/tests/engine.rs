@@ -501,3 +501,43 @@ async fn plugin_notices_reach_the_observer() {
     assert_eq!(status(&report, "a"), StepStatus::Ok);
     assert_eq!(*seen.lock().unwrap(), ["a: power on `bm-1`"]);
 }
+
+#[tokio::test]
+async fn a_step_that_fails_before_running_is_recorded_as_failed() {
+    let f = Fixture::new();
+    let a = Mock::new("t.a").reusable(false);
+    let reg = registry(&[&a]);
+    let lw = f
+        .load(
+            "metadata: {name: w}\nspec:\n  inputs: {v: {default: ok}}\n  steps:\n    - {id: a, uses: t.a, with: {x: \"{{ vars.v.missing.more }}\"}}\n",
+            &reg,
+        )
+        .unwrap();
+    let report = run(&lw, &reg, &f.opts()).await.unwrap();
+    assert!(matches!(status(&report, "a"), StepStatus::Failed(_)));
+    assert!(a.calls().is_empty());
+    let state = StateFile::load(&Workspace::new(f.dir.path()), "w").unwrap();
+    assert!(!state.steps["a"].ok, "{state:?}");
+}
+
+#[tokio::test]
+async fn an_interrupted_run_is_marked_until_one_finishes() {
+    let f = Fixture::new();
+    let a = Mock::new("t.a");
+    let b = Mock::new("t.b").delay(Duration::from_secs(30));
+    let reg = registry(&[&a, &b]);
+    let yaml = "metadata: {name: w}\nspec:\n  steps:\n    - {id: a, uses: t.a}\n    - {id: b, uses: t.b, needs: [a]}\n";
+    let lw = f.load(yaml, &reg).unwrap();
+    let path = StateFile::path(&Workspace::new(f.dir.path()), "w");
+    // Dropping the run is what a killed process leaves behind.
+    let dropped = tokio::time::timeout(Duration::from_millis(500), run(&lw, &reg, &f.opts())).await;
+    assert!(dropped.is_err());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"unfinished\": true"), "{text}");
+
+    let reg = registry(&[&a, &Mock::new("t.b")]);
+    let lw = f.load(yaml, &reg).unwrap();
+    assert!(run(&lw, &reg, &f.opts()).await.unwrap().success());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("unfinished"), "{text}");
+}

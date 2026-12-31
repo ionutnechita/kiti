@@ -444,6 +444,9 @@ pub async fn run(
     state
         .steps
         .retain(|id, _| steps.iter().any(|s| &s.id == id));
+    // Saved before any step starts: a killed run cannot write it later.
+    state.unfinished = true;
+    state.save(&opts.workspace)?;
 
     let mut base = Map::new();
     base.insert("vars".into(), vars);
@@ -484,7 +487,13 @@ pub async fn run(
         while s.stop.is_none() && tasks.len() < concurrency {
             let Some(i) = s.ready.pop_front() else { break };
             match s.prepare(i) {
-                Prepared::Done(st, out) => s.finish(i, st, out),
+                Prepared::Done(st, out) => {
+                    // Failed on its condition or input, without running.
+                    if matches!(st, StepStatus::Failed(_)) {
+                        s.record(i, String::new(), None)?;
+                    }
+                    s.finish(i, st, out);
+                }
                 Prepared::Run {
                     plugin,
                     input,
@@ -551,6 +560,9 @@ pub async fn run(
             () = opts.cancel.cancelled(), if !s.cancelled => s.check_cancelled(),
         }
     }
+
+    s.state.unfinished = s.status.iter().any(Option::is_none);
+    s.state.save(&opts.workspace)?;
 
     let reason = s
         .stop

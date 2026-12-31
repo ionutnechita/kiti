@@ -177,7 +177,11 @@ pub struct WorkflowStatus {
     /// Latest step finish, seconds since the Unix epoch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<u64>,
+    /// The last run finished and every recorded step is ok.
     pub ok: bool,
+    /// The last run did not finish: interrupted, or still running.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
     pub steps: Vec<WorkflowStepStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -694,6 +698,8 @@ fn workflows(ws: &Workspace) -> Vec<WorkflowStatus> {
 #[serde(rename_all = "camelCase")]
 struct StateFile {
     workflow: String,
+    #[serde(default)]
+    unfinished: bool,
     steps: std::collections::BTreeMap<String, StepRecord>,
 }
 
@@ -728,7 +734,8 @@ pub(crate) fn workflow(path: &Path) -> WorkflowStatus {
             WorkflowStatus {
                 name: s.workflow,
                 finished_at: steps.iter().map(|s| s.finished_at).max(),
-                ok: steps.iter().all(|s| s.ok),
+                ok: !s.unfinished && steps.iter().all(|s| s.ok),
+                unfinished: s.unfinished,
                 steps,
                 error: None,
             }
@@ -737,6 +744,7 @@ pub(crate) fn workflow(path: &Path) -> WorkflowStatus {
             name: stem,
             finished_at: None,
             ok: false,
+            unfinished: false,
             steps: Vec::new(),
             error: Some(e),
         },
@@ -792,6 +800,14 @@ mod tests {
             ("kind", false, Some(20))
         );
         assert_eq!(w.steps.len(), 2);
+        // A run that did not finish: what it recorded succeeded, it did not.
+        std::fs::write(
+            &p,
+            r#"{"format":1,"workflow":"kind","unfinished":true,"steps":{
+                "init":{"plugin":"day0.init","inputSha256":"a","ok":true,"finishedAt":10}}}"#,
+        )
+        .unwrap();
+        assert!(!workflow(&p).ok);
         std::fs::write(&p, "{").unwrap();
         let bad = workflow(&p);
         assert!(bad.error.is_some() && bad.name == "kind");

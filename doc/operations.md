@@ -93,8 +93,9 @@ Sections:
   readiness (Deployments, StatefulSets, DaemonSets rolled out, otherwise what
   is pending); `missing` (selected but not deployed) and `extra` (deployed but
   no longer selected).
-- **workflows**: each `.kiti/run/workflows/<name>.json`: ok, or which steps
-  failed; the number of steps; when it last ran.
+- **workflows**: each `.kiti/run/workflows/<name>.json`: ok, which steps
+  failed, or `unfinished` when the last run was interrupted or is still
+  running; the number of steps; when it last ran.
 
 JSON (`-o json`) is the typed report:
 

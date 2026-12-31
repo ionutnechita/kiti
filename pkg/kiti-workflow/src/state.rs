@@ -35,6 +35,10 @@ pub struct StepRecord {
 pub struct StateFile {
     pub format: u32,
     pub workflow: String,
+    /// The last run has not come to the end of its steps: it was cancelled
+    /// or killed, or it is still running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
     pub steps: BTreeMap<String, StepRecord>,
 }
 
@@ -76,6 +80,7 @@ impl StateFile {
         Self {
             format: FORMAT,
             workflow: workflow.to_owned(),
+            unfinished: false,
             steps: BTreeMap::new(),
         }
     }
