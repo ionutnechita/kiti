@@ -309,7 +309,7 @@ pub struct MirrorSync {
     /// Nodes whose mirror configuration was updated (`kind` for all nodes
     /// of a KIND cluster).
     pub nodes: Vec<String>,
-    /// Why the nodes were not updated (they need `kiti cluster build`).
+    /// Why the nodes were not updated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
 }
@@ -317,9 +317,10 @@ pub struct MirrorSync {
 /// Point a built cluster's nodes at registries mirrored since `before`
 /// (see [`mirrored_registries`]): KIND and kubeadm nodes are updated in
 /// place (containerd reads `certs.d` on every pull). RKE2 renders its
-/// containerd configuration at start and CAPI machines are templated, so
-/// those keep a warning to run `kiti cluster build` again. `None` when no
-/// registry was added or there is no cluster yet.
+/// containerd configuration at start, so it keeps a warning to run
+/// `kiti cluster build` again; CAPI machines are templated, so theirs says
+/// that running ones are not updated. `None` when no registry was added or
+/// there is no cluster yet.
 pub async fn sync_registry_mirrors(
     loaded: &LoadedKit,
     before: &BTreeSet<String>,
@@ -351,16 +352,16 @@ pub async fn sync_registry_mirrors(
                 .refresh_registry_hosts(&access, &nodes(loaded, opts).await?)
                 .await?;
         }
-        Provider::Rke2(_) | Provider::Capi(_) => {
+        p @ (Provider::Rke2(_) | Provider::Capi(_)) => {
             if !kubeconfig_path(loaded).exists() {
                 return Ok(None);
             }
-            let why =
-                "RKE2 and CAPI nodes take new registry mirrors only from `kiti cluster build`";
-            tracing::warn!(
-                registries = ?sync.registries,
-                "{why}: run it again so they pull these registries through the Day-0 registry"
-            );
+            let why = if matches!(p, Provider::Capi(_)) {
+                "Cluster API machines get registry mirrors when they are installed; kiti does not update running ones, which may pull from these registries directly (`kiti cluster build` updates the templates only)"
+            } else {
+                "RKE2 nodes take new registry mirrors only from `kiti cluster build`: run it again so they pull from these registries through the Day-0 registry"
+            };
+            tracing::warn!(registries = ?sync.registries, "{why}");
             sync.pending = Some(why.into());
         }
         Provider::Existing(_) | Provider::Plugin(_) => return Ok(None),

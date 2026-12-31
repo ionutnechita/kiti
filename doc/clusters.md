@@ -84,10 +84,14 @@ spec:
   mirrored too; a registry first seen after the cluster was built (by `kiti service build` or
   `kiti image import`) reaches the nodes at once: KIND and kubeadm nodes get its
   `certs.d` entry in place (containerd reads it on every pull, no restart).
-  RKE2 renders its mirror configuration only when it starts, and Cluster API
-  machines come from templates, so for those kiti warns: run
-  `kiti cluster build` again. After
-  `kiti service build` the cluster deploys without internet access.
+  RKE2 renders its mirror configuration only when it starts, so for
+  `provider: rke2` kiti warns: run `kiti cluster build` again. Cluster API
+  machines get theirs when they are installed: `kiti cluster build` updates the
+  templates, but kiti neither writes to running machines nor checks whether
+  they take the change, so it warns that they may keep pulling from the new
+  registry directly. To avoid that, run `kiti service build` before the first
+  `kiti cluster build`. After `kiti service build` the cluster deploys without
+  internet access (with Cluster API, only if the machines know every registry).
 - With more than one control-plane node, `kind` runs a load balancer in front
   of them (`docker.io/envoyproxy/envoy:v1.36.2`, the image the pinned `kind`
   names). kiti pins it by digest and treats it like the node image:

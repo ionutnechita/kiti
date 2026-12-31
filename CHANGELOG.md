@@ -56,6 +56,8 @@ All notable changes to this project are documented here. The format follows
   somebody else's.
 - Cluster API: an interrupted `cluster remove --node` can be run again and finishes. It used
   to stop at a host "not used by a Machine yet".
+- Cluster API: the warning about registries first mirrored after the cluster was built no longer
+  promises that `cluster build` brings them to running machines.
 
 ## [0.1.0] - 2026-12-25
 
