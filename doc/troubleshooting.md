@@ -42,6 +42,7 @@ logs, so a log can be attached to a bug report.
 | BMC refuses the login or TLS | `kiti::os::bmc`, `node.bmc` | check the credentials; for a BMC with its own CA set `bmc.caFile` |
 | a node never PXE-boots | `kiti::ironic::timeout` | check the BMC boot order and that nothing else answers DHCP on the provisioning network; the Ironic log is in `docker logs` of the `kiti-ironic-…` container (`docker ps --filter name=kiti-ironic`) |
 | provisioning fails on the image | `kiti::ironic::checksum` | the OS image does not match its pinned digest |
+| Ironic has to restart but may still need nodes | `kiti::ironic::in_use` | see [Restarting Ironic](os.md#restarting-ironic) |
 | kernel arguments not applied | `kiti::os::kernel_args` | the image needs `grubby` or `update-grub`; see [OS provisioning](os.md) |
 
 ## Services

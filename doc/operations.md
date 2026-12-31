@@ -201,7 +201,8 @@ layers and other media types are refused.
      (or, with `host.pki.issuer`, replaced by the kit's new one), and every
      service certificate it signed is reissued.
   4. On bare metal, `kiti os provision` / `kiti cluster build` restart Ironic
-     with its new certificate.
+     with its new certificate, unless it still works on nodes: see
+     [OS provisioning](os.md#restarting-ironic).
 
   An expired or damaged CA is replaced the same way, also during a rotation.
   When only its key is damaged or missing, its certificate stays trusted. When

@@ -173,6 +173,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::ironic::bmc_address` | BMC address `{address}`: {reason} |  |
 | `kiti::ironic::checksum` | `{}` does not match {expected} |  |
 | `kiti::ironic::http` | Ironic API request failed |  |
+| `kiti::ironic::in_use` | Ironic has to restart but does not answer, and may still need: {} | a restart makes Ironic forget its nodes: an installation still running breaks, and the next run installs the named nodes again. Look at `docker logs {container}`; if the loss is acceptable, `docker rm -f {container}` and run the command again |
 | `kiti::ironic::io` | {}: {source} |  |
 | `kiti::ironic::not_initialized` | the workspace has no CA yet | run `kiti init` first |
 | `kiti::ironic::not_ready` | Ironic at {url} not ready after {waited:?}: {last} | see `docker logs` of the kiti-ironic-* containers |

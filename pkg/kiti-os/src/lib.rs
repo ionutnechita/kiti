@@ -286,6 +286,20 @@ fn marker(ws: &Workspace, node: &str) -> PathBuf {
     node_dir(ws, node).join("provisioned.json")
 }
 
+/// Kit nodes a provisioning run began and did not finish: they have a
+/// directory (with their host key) and no marker.
+fn unfinished(loaded: &LoadedKit) -> Vec<String> {
+    let ws = Workspace::new(&loaded.base_dir);
+    loaded
+        .kit
+        .spec
+        .nodes
+        .iter()
+        .map(|n| n.name.clone())
+        .filter(|n| node_dir(&ws, n).is_dir() && !marker(&ws, n).exists())
+        .collect()
+}
+
 /// A kit node `kiti os provision` installed (its marker in `.kiti/os/<node>/`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -399,11 +413,16 @@ pub async fn provision_with(
         }
     }
     if todo.is_empty() {
+        let applied = apply_pending(loaded, pxe, &ws, false).await;
         return Ok(OsReport {
             kit: loaded.kit.metadata.name.clone(),
             provider: "pxe".into(),
             nodes: reports,
-            ironic: IronicState::Untouched,
+            ironic: if applied {
+                IronicState::Running
+            } else {
+                IronicState::Untouched
+            },
         });
     }
 
@@ -467,6 +486,9 @@ pub async fn provision_with(
     }))
     .await?;
     reports.extend(done);
+    if endpoint.postponed {
+        apply_pending(loaded, pxe, &ws, true).await;
+    }
     reports.sort_by_key(|r| loaded.kit.spec.nodes.iter().position(|n| n.name == r.name));
     Ok(OsReport {
         kit: loaded.kit.metadata.name.clone(),
@@ -554,6 +576,28 @@ pub async fn fetch(loaded: &LoadedKit) -> Result<OsFetchReport, OsError> {
     })
 }
 
+/// Restart Ironic for a change that could not be made while it needed its
+/// nodes: with `postponed` one a run just left, else one that is pending in
+/// a running Ironic. Returns whether Ironic was brought up to date. The
+/// nodes are fine either way, so a failure is only reported; the next run
+/// tries again.
+async fn apply_pending(loaded: &LoadedKit, pxe: &Pxe, ws: &Workspace, postponed: bool) -> bool {
+    let applied = Box::pin(async {
+        let ironic = ironic_for(loaded, pxe, ws)?;
+        let wanted = postponed || (ironic.change_pending()? && ironic.running().await?);
+        if !wanted {
+            return Ok::<_, OsError>(false);
+        }
+        let endpoint = ironic.up(&kiti_day0::registry_access(loaded)?).await?;
+        Ok(!endpoint.postponed)
+    })
+    .await;
+    applied.unwrap_or_else(|error| {
+        tracing::warn!(%error, "Ironic was not restarted for a pending change");
+        false
+    })
+}
+
 fn ironic_for(loaded: &LoadedKit, pxe: &Pxe, ws: &Workspace) -> Result<Ironic, OsError> {
     let mut cas = Vec::new();
     for n in &loaded.kit.spec.nodes {
@@ -564,7 +608,8 @@ fn ironic_for(loaded: &LoadedKit, pxe: &Pxe, ws: &Workspace) -> Result<Ironic, O
     }
     Ok(Ironic::new(ws, &pxe.network)
         .with_macs(loaded.kit.spec.nodes.iter().filter_map(|n| n.mac.clone()))
-        .with_bmc_cas(cas))
+        .with_bmc_cas(cas)
+        .with_unfinished(unfinished(loaded)))
 }
 
 /// Proxy URLs for cloud-init's package manager, from `spec.host.proxy`.
@@ -936,14 +981,17 @@ pub async fn deprovision_with(
         .nodes
         .iter()
         .any(|n| marker(&ws, &n.name).exists());
-    if !left {
+    // Another run may still install a node, which has no marker yet.
+    let ironic = ironic.with_unfinished(unfinished(loaded));
+    let keep = left || ironic.in_use(&endpoint).await?;
+    if !keep {
         ironic.down().await?;
     }
     Ok(OsReport {
         kit: loaded.kit.metadata.name.clone(),
         provider: "pxe".into(),
         nodes: reports,
-        ironic: if left {
+        ironic: if keep {
             IronicState::Running
         } else {
             IronicState::Stopped
@@ -971,6 +1019,20 @@ mod tests {
            ssh: {user: kiti, key: {file: k}}, bmc: {address: 'redfish://b/redfish/v1/Systems/1', username: u, password: {env: P}}}\n    \
         - {name: b, address: 10.0.0.12, roles: [worker], ssh: {user: kiti}}\n    \
         - {name: c, address: 10.0.0.13, mac: '52:54:00:00:00:03', roles: [worker], ssh: {user: kiti, key: {file: k}}}\n";
+
+    #[test]
+    fn unfinished_nodes_have_a_directory_and_no_marker() {
+        let (_d, l) = loaded(KIT);
+        let ws = Workspace::new(&l.base_dir);
+        assert!(unfinished(&l).is_empty());
+        // `gone` was deleted from the kit: no run would ever finish it.
+        for n in ["c", "a", "gone"] {
+            std::fs::create_dir_all(node_dir(&ws, n)).unwrap();
+        }
+        assert_eq!(unfinished(&l), ["a", "c"]);
+        std::fs::write(marker(&ws, "a"), "{}").unwrap();
+        assert_eq!(unfinished(&l), ["c"]);
+    }
 
     #[test]
     fn provisioned_nodes_are_read_from_markers() {

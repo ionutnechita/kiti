@@ -158,6 +158,16 @@ pub struct HostView {
     pub error_count: u64,
 }
 
+impl HostView {
+    /// Whether Ironic is working on the host.
+    pub(crate) fn busy(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "inspecting" | "preparing" | "provisioning" | "deprovisioning" | "deleting"
+        )
+    }
+}
+
 /// A Cluster API `Machine` as `kiti status` shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -355,5 +365,23 @@ mod tests {
         assert_eq!(metal3_machine_of(&json!({"spec": {}})), None);
         let m3m = json!({"metadata": {"ownerReferences": [{"kind": "Other", "name": "x"}, {"kind": "Machine", "name": "m-1"}]}});
         assert_eq!(machine_owner(&m3m), Some("m-1"));
+    }
+
+    #[test]
+    fn hosts_ironic_works_on() {
+        let busy =
+            |state: &str| host_view(&json!({"status": {"provisioning": {"state": state}}})).busy();
+        for s in [
+            "inspecting",
+            "preparing",
+            "provisioning",
+            "deprovisioning",
+            "deleting",
+        ] {
+            assert!(busy(s), "{s}");
+        }
+        for s in ["", "registering", "available", "provisioned"] {
+            assert!(!busy(s), "{s}");
+        }
     }
 }

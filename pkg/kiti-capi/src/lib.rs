@@ -314,7 +314,9 @@ impl Capi {
         self.check_only_grows(&kube, only).await?;
 
         // Ironic and what it serves.
-        let ironic = self.ironic();
+        let ironic = self
+            .ironic()
+            .with_unfinished(self.unfinished_hosts(&kube).await?);
         let endpoint = ironic.up(access).await?;
         let served = self.publish(&ironic).await?;
 
@@ -570,6 +572,25 @@ impl Capi {
         } else {
             Err(CapiError::UnlistedHosts { hosts })
         }
+    }
+
+    /// Hosts Ironic works on for the Bare Metal Operator, which enrolls the
+    /// others again by itself when Ironic lost them.
+    async fn unfinished_hosts(&self, kube: &KubeClient) -> Result<Vec<String>, CapiError> {
+        let hosts = list(
+            kube,
+            "metal3.io/v1alpha1",
+            "BareMetalHost",
+            self.namespace(),
+            &format!("{CLUSTER_LABEL}={}", self.name),
+        )
+        .await?;
+        Ok(hosts
+            .iter()
+            .map(status::host_view)
+            .filter(status::HostView::busy)
+            .map(|h| h.name)
+            .collect())
     }
 
     /// The nodes a build with `only` covers: those it names (all, when

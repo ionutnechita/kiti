@@ -49,7 +49,8 @@ Each node gets a config drive read by cloud-init:
 
 Provisioned nodes are left alone (`Unchanged`) as long as they answer SSH with
 that key. `kiti os deprovision` undeploys the nodes (their disks are not wiped),
-deletes them from Ironic and stops Ironic when no provisioned node is left.
+deletes them from Ironic and stops Ironic when no provisioned node is left and
+no other one is being installed.
 
 ```yaml
 spec:
@@ -127,6 +128,30 @@ Findings: `os.bmc.manual`, `os.node-images`, `ironic.ports`, `os.bmc.address`, `
 
 In workflows, the plugin `os.provision` takes the input `nodes: [..]` (all
 nodes by default).
+
+### Restarting Ironic
+
+A new certificate, API login, deploy ramdisk or Ironic version needs a restart
+of Ironic, which then forgets its nodes: an installation still running would
+break, and a node already installed would be installed again. So `kiti os
+provision`, `os deprovision` and `cluster build` (Cluster API) first ask the
+running Ironic for its nodes. While one is being deployed, cleaned, inspected
+or removed, or is `active` though kiti did not see it finish (its SSH wait timed
+out, say), Ironic keeps running exactly as it is, the command goes on with it
+and warns. `kiti os provision` makes the change once its nodes are finished, also
+when it finds nothing to install; Cluster API: the next `cluster build`. An
+`active` node is finished with `kiti os provision <node>`; one deleted from the
+kit does not count.
+
+If Ironic has to restart but cannot be asked (its certificate expired, its
+password file was replaced, it does not answer) while nodes are unfinished, the
+command stops with `kiti::ironic::in_use` and names them. If they may be
+installed again, run the `docker rm -f` it shows, then the command. Without
+unfinished nodes, Ironic is restarted as before.
+
+When Ironic does not run and every node is installed, nothing reissues its
+certificate. If `kiti pki rotate --finish` names only `ironic`, finish with
+`--force`; the next start of Ironic gets a new certificate.
 
 ## Customising the OS
 

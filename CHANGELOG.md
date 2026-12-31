@@ -140,6 +140,13 @@ All notable changes to this project are documented here. The format follows
 - Ctrl-C during `kiti workflow run` reaches external plugins as the documented `cancel`, with 5
   seconds to clean up; the terminal used to end them at once. A plugin kiti has to kill is
   ended together with the processes it started.
+- Ironic is no longer restarted for a new certificate, login, ramdisk or version while it
+  deploys, cleans, inspects or removes a node, or holds an installed one whose first SSH login
+  timed out: it forgot them, and the next `os provision` wrote the disk again. The change is made
+  once the nodes are finished; when Ironic cannot be asked, the command stops and names them.
+- `kiti os deprovision` keeps Ironic running while another node is being installed.
+- `kiti os provision` with nothing left to install restarts Ironic for a pending certificate,
+  so `kiti pki rotate --finish` no longer needs `--force` on such a kit.
 
 ## [0.1.0] - 2026-12-25
 

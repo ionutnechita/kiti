@@ -64,9 +64,10 @@ pub(crate) fn fault(body: &str) -> String {
 impl IronicClient {
     pub fn new(endpoint: &IronicEndpoint) -> Result<Self, IronicError> {
         kiti_core::tls::ensure_crypto_provider();
-        let ca = reqwest::Certificate::from_pem(&endpoint.ca_pem).map_err(IronicError::Http)?;
+        let cas =
+            reqwest::Certificate::from_pem_bundle(&endpoint.ca_pem).map_err(IronicError::Http)?;
         let http = reqwest::Client::builder()
-            .tls_certs_only([ca])
+            .tls_certs_only(cas)
             .no_proxy()
             // httpd closes idle keep-alive connections after 5 s; a pooled
             // connection reused right then fails. Calls are few: no reuse.
@@ -165,6 +166,20 @@ impl IronicClient {
             .await?
             .map(Self::node_from)
             .transpose()
+    }
+
+    /// Every enrolled node.
+    pub async fn nodes(&self) -> Result<Vec<Node>, IronicError> {
+        let path = "/v1/nodes?fields=uuid,name,provision_state,target_provision_state";
+        let mut v = self.must(Method::GET, path, None).await?;
+        match v["nodes"].take() {
+            Value::Array(nodes) => nodes.into_iter().map(Self::node_from).collect(),
+            _ => Err(IronicError::Api {
+                call: format!("GET {path}"),
+                status: 200,
+                message: "no list of nodes".into(),
+            }),
+        }
     }
 
     /// Enroll a node; `body` is an Ironic node document.
@@ -362,6 +377,17 @@ impl IronicClient {
             .ok_or("GET /v1/nodes returned 404")?;
         Ok(())
     }
+}
+
+/// Whether Ironic must not forget a node in `state`: anything but a state
+/// from which provisioning can simply start again. States kiti does not
+/// know count too.
+pub(crate) fn in_progress(state: &str) -> bool {
+    !is_failure(state)
+        && !matches!(
+            state,
+            "enroll" | "verifying" | "manageable" | "available" | "active"
+        )
 }
 
 fn is_failure(state: &str) -> bool {

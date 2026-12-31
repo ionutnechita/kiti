@@ -47,6 +47,9 @@ pub use release::{
 };
 pub use services::{API_PORT, HTTP_PORT, container_names};
 
+/// How long to wait for a running Ironic to answer before giving up on it.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 /// User name of the API login.
 pub const API_USER: &str = "kiti";
 
@@ -77,6 +80,22 @@ pub enum IronicError {
     #[error("the workspace has no CA yet")]
     #[diagnostic(code(kiti::ironic::not_initialized), help("run `kiti init` first"))]
     NotInitialized,
+    #[error(
+        "Ironic has to restart but does not answer, and may still need: {}",
+        nodes.join(", ")
+    )]
+    #[diagnostic(
+        code(kiti::ironic::in_use),
+        help(
+            "a restart makes Ironic forget its nodes: an installation still running breaks, and \
+             the next run installs the named nodes again. Look at `docker logs {container}`; if \
+             the loss is acceptable, `docker rm -f {container}` and run the command again"
+        )
+    )]
+    InUse {
+        container: String,
+        nodes: Vec<String>,
+    },
     #[error("Ironic API request failed")]
     #[diagnostic(code(kiti::ironic::http))]
     Http(#[source] reqwest::Error),
@@ -149,6 +168,9 @@ pub struct IronicEndpoint {
     /// Deploy ramdisk (IPA) kernel and initramfs on that server.
     pub deploy_kernel: Url,
     pub deploy_ramdisk: Url,
+    /// Whether [`Ironic::up`] left Ironic as it was, since it needs its
+    /// nodes: call it again once they are finished.
+    pub postponed: bool,
 }
 
 impl std::fmt::Debug for IronicEndpoint {
@@ -161,6 +183,7 @@ impl std::fmt::Debug for IronicEndpoint {
             .field("http", &self.http.as_str())
             .field("deploy_kernel", &self.deploy_kernel.as_str())
             .field("deploy_ramdisk", &self.deploy_ramdisk.as_str())
+            .field("postponed", &self.postponed)
             .finish()
     }
 }
@@ -172,6 +195,7 @@ pub struct Ironic {
     network: ProvisioningNetwork,
     macs: Vec<String>,
     bmc_cas: Vec<(String, Vec<u8>)>,
+    unfinished: Vec<String>,
 }
 
 impl Ironic {
@@ -181,6 +205,7 @@ impl Ironic {
             network: network.clone(),
             macs: Vec::new(),
             bmc_cas: Vec::new(),
+            unfinished: Vec::new(),
         }
     }
 
@@ -206,6 +231,15 @@ impl Ironic {
     #[must_use]
     pub fn with_bmc_cas(mut self, cas: Vec<(String, Vec<u8>)>) -> Self {
         self.bmc_cas = cas;
+        self
+    }
+
+    /// Nodes whose installation began and was not seen to finish: losing
+    /// Ironic's state would install them again, even those it calls
+    /// `active`.
+    #[must_use]
+    pub fn with_unfinished(mut self, nodes: Vec<String>) -> Self {
+        self.unfinished = nodes;
         self
     }
 
@@ -257,6 +291,7 @@ impl Ironic {
             password,
             deploy_kernel: file("ironic-python-agent.kernel"),
             deploy_ramdisk: file("ironic-python-agent.initramfs"),
+            postponed: false,
             http,
         })
     }
@@ -291,9 +326,129 @@ impl Ironic {
         Ok(started)
     }
 
+    /// The nodes the running Ironic must not forget, each with its state;
+    /// `None` when it cannot be asked (it does not answer, or not with a
+    /// certificate and login kiti still has).
+    async fn needed_nodes(
+        &self,
+        endpoint: &IronicEndpoint,
+        patience: Duration,
+    ) -> Result<Option<Vec<String>>, IronicError> {
+        let client = IronicClient::new(endpoint)?;
+        let answer = tokio::time::timeout(patience, async {
+            loop {
+                match client.nodes().await {
+                    // It may just have started: the proxy answers first.
+                    Err(e @ (IronicError::Http(_) | IronicError::Api { status: 500.., .. })) => {
+                        tracing::debug!(error = %e, "ironic does not answer");
+                    }
+                    other => return other,
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        })
+        .await;
+        let nodes = match answer {
+            Ok(Ok(nodes)) => nodes,
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "cannot ask Ironic for its nodes");
+                return Ok(None);
+            }
+            Err(_) => {
+                tracing::warn!("Ironic does not answer");
+                return Ok(None);
+            }
+        };
+        Ok(Some(
+            nodes
+                .into_iter()
+                .map(|n| (n.name.unwrap_or(n.uuid), n.provision_state))
+                .filter(|(name, state)| {
+                    // The Bare Metal Operator names them `<namespace>~<host>`.
+                    let host = name.rsplit('~').next().unwrap_or(name);
+                    client::in_progress(state)
+                        || (state == "active" && self.unfinished.iter().any(|u| u == host))
+                })
+                .map(|(name, state)| format!("{name} ({state})"))
+                .collect(),
+        ))
+    }
+
+    /// Whether the Ironic behind `endpoint` must not be stopped now: it
+    /// needs a node, or cannot be asked while there are unfinished ones.
+    pub async fn in_use(&self, endpoint: &IronicEndpoint) -> Result<bool, IronicError> {
+        let nodes = match self.needed_nodes(endpoint, PATIENCE).await? {
+            Some(nodes) => nodes,
+            None => self.unfinished.clone(),
+        };
+        if !nodes.is_empty() {
+            tracing::warn!(
+                nodes = nodes.join(", "),
+                "Ironic keeps running for these nodes"
+            );
+        }
+        Ok(!nodes.is_empty())
+    }
+
+    /// Whether [`Self::up`] would give the service a certificate or login
+    /// it did not start with. Reads files only.
+    pub fn change_pending(&self) -> Result<bool, IronicError> {
+        let pki = Pki::for_workspace(&self.ws);
+        let layout = self.layout(&pki)?;
+        let cert = layout.tls_dir.join(kiti_pki::TLS_CERT);
+        if !cert.exists() {
+            return Ok(false);
+        }
+        let dir = self.dir();
+        Ok(pki.pending()?.iter().any(|b| b == "ironic")
+            || kiti_day0::restart_pending(&dir, &cert)?
+            || kiti_day0::restart_pending(&dir, &layout.auth_dir.join("htpasswd"))?)
+    }
+
+    /// Whether the Ironic container runs.
+    pub async fn running(&self) -> Result<bool, IronicError> {
+        let ws_id = self.ws.id();
+        let [name, _, _] = container_names(&ws_id);
+        let runtime = Runtime::connect(RuntimePreference::Docker).await?;
+        let all = runtime.list_managed(&ws_id).await?;
+        Ok(all.iter().any(|c| c.name == name && c.state == "running"))
+    }
+
+    /// Whether Ironic already serves the deploy `ramdisk` files.
+    async fn serves(&self, ramdisk: &[(PathBuf, &str, &str)]) -> Result<bool, IronicError> {
+        for (cached, sha, name) in ramdisk {
+            let served = self.images().join(name);
+            if !same_file(cached, &served)
+                && (!served.exists() || hash_file(&served).await? != *sha)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Refuse to restart an Ironic that could not be asked while it may
+    /// still need the unfinished nodes.
+    fn refuse_loss(&self) -> Result<(), IronicError> {
+        if self.unfinished.is_empty() {
+            return Ok(());
+        }
+        let [container, _, _] = container_names(&self.ws.id());
+        Err(IronicError::InUse {
+            container,
+            nodes: self.unfinished.clone(),
+        })
+    }
+
     /// Start (or reconcile) the services. Idempotent: unchanged containers
     /// keep running; a changed configuration, certificate or password
     /// restarts them (Ironic's state then starts empty).
+    ///
+    /// While the running Ironic works on nodes, or holds one kiti did not
+    /// see finish ([`Self::with_unfinished`]), it is left exactly as it is
+    /// and the change waits for a later call. When it cannot be asked, a
+    /// restart is refused with [`IronicError::InUse`] if there are
+    /// unfinished nodes.
     ///
     /// The image runs in the host's container engine (Docker; host
     /// networking and DHCP need it), by digest; when the engine lacks it, it
@@ -322,17 +477,14 @@ impl Ironic {
         }
 
         let endpoint = self.endpoint()?;
-        let started = self.write_login(&pki, &ca, &layout, &endpoint)?;
-
-        // The deploy ramdisk must be in place before Ironic starts: it
-        // picks the files up at start.
         let cache = Cache::new(self.ws.cache_dir());
         let downloader = Downloader::new(access.downloader_options())?;
+        let mut ramdisk = Vec::new();
         for (url, sha, name) in release::ipa_files() {
             let digest: Digest = format!("sha256:{sha}").parse()?;
             let url: Url = url.parse().expect("static URL");
             let cached = cache.get_or_fetch(&downloader, &url, &digest).await?;
-            self.place(&cached, name)?;
+            ramdisk.push((cached, sha, name));
         }
 
         let runtime = Runtime::connect(RuntimePreference::Docker).await?;
@@ -363,6 +515,53 @@ impl Ironic {
             services::httpd_container(&layout, &settings),
             services::dnsmasq_container(&settings),
         ];
+
+        // A running Ironic keeps its nodes in memory only: ask before
+        // anything it uses changes.
+        let existing = runtime.list_managed(&ws_id).await?;
+        let running = existing
+            .iter()
+            .find(|c| c.name == specs[0].name() && c.state == "running");
+        let replaced = running.is_some_and(|c| c.spec_hash != Some(specs[0].spec_hash()));
+        let mut needed = Some(Vec::new());
+        if running.is_some() {
+            // During a rotation it may still serve the previous CA's
+            // certificate.
+            let current = IronicEndpoint {
+                ca_pem: pki.trust_bundle()?.unwrap_or_default().into_bytes(),
+                postponed: true,
+                ..endpoint.clone()
+            };
+            needed = self.needed_nodes(&current, PATIENCE).await?;
+            if let Some(nodes) = &needed
+                && !nodes.is_empty()
+            {
+                if replaced || self.change_pending()? || !self.serves(&ramdisk).await? {
+                    tracing::warn!(
+                        nodes = nodes.join(", "),
+                        container = specs[0].name(),
+                        "Ironic still needs its state for these nodes: it keeps running as it is, \
+                     and a new certificate, login, ramdisk or version waits. An `active` one is \
+                     finished with `kiti os provision <node>`; if they may be installed again, \
+                     `docker rm -f <container>`"
+                    );
+                }
+                // It answered, so the proxy runs too. DHCP keeps no state.
+                runtime.ensure_running(&specs[2]).await?;
+                return Ok(current);
+            }
+        }
+
+        // It reads these, and the deploy ramdisk, when it starts.
+        let started = self.write_login(&pki, &ca, &layout, &endpoint)?;
+        if needed.is_none()
+            && (replaced || started.restart_needed()?.is_some() || !self.serves(&ramdisk).await?)
+        {
+            self.refuse_loss()?;
+        }
+        for (cached, _, name) in &ramdisk {
+            self.place(cached, name)?;
+        }
         let restart = started.restart_needed()?;
         for spec in &specs {
             let outcome = runtime.ensure_running(spec).await?;
@@ -752,6 +951,198 @@ mod tests {
             run().save(&needed().unwrap()).unwrap();
             assert_eq!(needed(), None);
         }
+    }
+
+    /// An Ironic answering the list of nodes with `response`.
+    async fn fake(
+        response: wiremock::ResponseTemplate,
+    ) -> (wiremock::MockServer, tempfile::TempDir, IronicEndpoint) {
+        use wiremock::matchers::{basic_auth, method, path};
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/v1/nodes"))
+            .and(basic_auth(API_USER, "pw"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let d = tempfile::tempdir().unwrap();
+        let ca = Pki::open(d.path())
+            .ensure_ca(&kiti_pki::CaOptions::default())
+            .unwrap();
+        let url: Url = server.uri().parse().unwrap();
+        let endpoint = IronicEndpoint {
+            api: url.clone(),
+            ca_pem: ca.cert_pem().as_bytes().to_vec(),
+            username: API_USER.into(),
+            password: SecretString::from("pw"),
+            http: url.clone(),
+            deploy_kernel: url.clone(),
+            deploy_ramdisk: url,
+            postponed: false,
+        };
+        (server, d, endpoint)
+    }
+
+    fn unfinished(ws: &Path, nodes: &[&str]) -> Ironic {
+        let net: ProvisioningNetwork = serde_json::from_value(serde_json::json!({
+            "interface": "p", "address": "10.0.0.1",
+            "rangeStart": "10.0.0.100", "rangeEnd": "10.0.0.199"
+        }))
+        .unwrap();
+        Ironic::new(&Workspace::new(ws), &net)
+            .with_unfinished(nodes.iter().map(|n| (*n).to_owned()).collect())
+    }
+
+    #[tokio::test]
+    async fn nodes_ironic_must_not_forget() {
+        let nodes: Vec<_> = [
+            ("deploying", "deploying"),
+            ("waiting", "wait call-back"),
+            ("cleaning", "clean wait"),
+            ("inspecting", "inspecting"),
+            ("removing", "deleting"),
+            ("future", "some new state"),
+            ("finished", "active"),
+            ("no-ssh", "active"),
+            ("ns~no-ssh", "active"),
+            ("failed", "deploy failed"),
+            ("idle", "available"),
+            ("new", "enroll"),
+        ]
+        .iter()
+        .map(|(n, s)| serde_json::json!({"uuid": "u", "name": n, "provision_state": s}))
+        .collect();
+        let body = serde_json::json!({ "nodes": nodes });
+        let (_s, d, e) = fake(wiremock::ResponseTemplate::new(200).set_body_json(body)).await;
+        let ironic = unfinished(d.path(), &["no-ssh", "failed", "gone"]);
+        let needed = ironic.needed_nodes(&e, Duration::from_secs(9)).await;
+        assert_eq!(
+            needed.unwrap().unwrap(),
+            [
+                "deploying (deploying)",
+                "waiting (wait call-back)",
+                "cleaning (clean wait)",
+                "inspecting (inspecting)",
+                "removing (deleting)",
+                "future (some new state)",
+                "no-ssh (active)",
+                "ns~no-ssh (active)",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ironic_is_not_stopped_while_another_node_needs_it() {
+        let state = |s: &str| {
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "nodes": [{"uuid": "u", "name": "b", "provision_state": s}]
+            }))
+        };
+        // `a` was deprovisioned; `b` has no marker yet.
+        let (_s, d, e) = fake(state("deploying")).await;
+        assert!(unfinished(d.path(), &["b"]).in_use(&e).await.unwrap());
+        let (_s, d, e) = fake(state("active")).await;
+        assert!(unfinished(d.path(), &["b"]).in_use(&e).await.unwrap());
+        // Not of the kit any more, or a failed attempt.
+        assert!(!unfinished(d.path(), &[]).in_use(&e).await.unwrap());
+        let (_s, d, e) = fake(state("deploy failed")).await;
+        assert!(!unfinished(d.path(), &["b"]).in_use(&e).await.unwrap());
+        // It cannot be asked.
+        let (_s, d, e) = fake(wiremock::ResponseTemplate::new(401)).await;
+        assert!(unfinished(d.path(), &["b"]).in_use(&e).await.unwrap());
+        assert!(!unfinished(d.path(), &[]).in_use(&e).await.unwrap());
+    }
+
+    #[test]
+    fn a_change_is_pending_until_ironic_started_with_it() {
+        let d = tempfile::tempdir().unwrap();
+        let ironic = unfinished(d.path(), &[]);
+        let pki = Pki::for_workspace(&ironic.ws);
+        let layout = ironic.layout(&pki).unwrap();
+        for dir in [&ironic.ws.state_dir().join("secrets"), &layout.auth_dir] {
+            ensure_dir(dir, MODE_DIR_PRIVATE).unwrap();
+        }
+        let ca = pki.ensure_ca(&kiti_pki::CaOptions::default()).unwrap();
+        assert!(!ironic.change_pending().unwrap(), "never set up");
+        let write = |ca: &kiti_pki::Ca| {
+            let endpoint = ironic.endpoint().unwrap();
+            ironic.write_login(&pki, ca, &layout, &endpoint).unwrap()
+        };
+        let restarted = |s: &StartedWith| s.save(&s.restart_needed().unwrap().unwrap()).unwrap();
+        restarted(&write(&ca));
+        assert!(!ironic.change_pending().unwrap());
+
+        // `up` was postponed: nothing written, the rotation knows.
+        let ca = pki.rotate_ca(&kiti_pki::CaOptions::default()).unwrap();
+        assert!(ironic.change_pending().unwrap());
+        // Written, then interrupted; then restarted.
+        let started = write(&ca);
+        assert!(ironic.change_pending().unwrap());
+        restarted(&started);
+        assert!(!ironic.change_pending().unwrap());
+        assert!(pki.finish_rotation(false).unwrap());
+
+        // A new login.
+        std::fs::write(layout.auth_dir.join("htpasswd"), "x").unwrap();
+        assert!(ironic.change_pending().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_new_ramdisk_is_seen_before_it_is_placed() {
+        let d = tempfile::tempdir().unwrap();
+        let ironic = unfinished(d.path(), &[]);
+        ensure_dir(&ironic.images(), MODE_DIR_PRIVATE).unwrap();
+        let cached = d.path().join("cached");
+        std::fs::write(&cached, "hello").unwrap();
+        let sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let files = [(cached, sha, "k")];
+        assert!(!ironic.serves(&files).await.unwrap());
+        // The same content, or the same file.
+        std::fs::write(ironic.images().join("k"), "hello").unwrap();
+        assert!(ironic.serves(&files).await.unwrap());
+        std::fs::write(ironic.images().join("k"), "older").unwrap();
+        assert!(!ironic.serves(&files).await.unwrap());
+        ironic.place(&files[0].0, "k").unwrap();
+        assert!(ironic.serves(&files).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_ironic_still_starting_is_asked_again() {
+        use wiremock::{Mock, ResponseTemplate, matchers::method};
+        let body = serde_json::json!({"nodes": [
+            {"uuid": "u", "name": "b", "provision_state": "deploying"}
+        ]});
+        let (server, d, e) = fake(ResponseTemplate::new(200).set_body_json(body)).await;
+        // The proxy runs, the API behind it not yet.
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let needed = unfinished(d.path(), &[])
+            .needed_nodes(&e, Duration::from_secs(20))
+            .await;
+        assert_eq!(needed.unwrap().unwrap(), ["b (deploying)"]);
+    }
+
+    #[tokio::test]
+    async fn an_ironic_that_cannot_be_asked_may_need_the_unfinished_nodes() {
+        let second = Duration::from_secs(1);
+        // Another login, an answer that is no list, nothing listening.
+        let (_s, d, mut e) = fake(wiremock::ResponseTemplate::new(401)).await;
+        let ironic = unfinished(d.path(), &["bm-1"]);
+        assert!(ironic.needed_nodes(&e, second).await.unwrap().is_none());
+        let ok = wiremock::ResponseTemplate::new(200).set_body_string("{}");
+        let (_s2, _d2, e2) = fake(ok).await;
+        assert!(ironic.needed_nodes(&e2, second).await.unwrap().is_none());
+        e.api = "http://127.0.0.1:1".parse().unwrap();
+        assert!(ironic.needed_nodes(&e, second).await.unwrap().is_none());
+
+        let err = ironic.refuse_loss().unwrap_err();
+        assert!(err.to_string().contains("bm-1"), "{err}");
+        // Nothing unfinished: an expired certificate is simply replaced.
+        assert!(unfinished(d.path(), &[]).refuse_loss().is_ok());
     }
 
     #[tokio::test]
