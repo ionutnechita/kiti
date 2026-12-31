@@ -345,7 +345,7 @@ async fn run_hooks(
         };
         if h.delete_before {
             let refs = refs_of(&h.objects, &svc.namespace)?;
-            client.delete(refs, &DeleteOptions::default()).await?;
+            delete_hook_objects(client, refs).await?;
         }
         let applied = client.apply(h.objects.clone(), &apply).await?;
         let refs: Vec<ObjectRef> = applied.into_iter().map(|r| r.object).collect();
@@ -364,8 +364,18 @@ async fn run_hooks(
         }
         tracing::info!(service = %svc.name(), hook = %h.name, "hook done");
     }
-    if !succeeded.is_empty() {
-        client.delete(succeeded, &DeleteOptions::default()).await?;
+    delete_hook_objects(client, succeeded).await
+}
+
+/// Delete objects of hooks, as a delete policy asks. Never CRDs, like Helm:
+/// every custom resource of theirs would go with them.
+async fn delete_hook_objects(
+    client: &KubeClient,
+    mut refs: Vec<ObjectRef>,
+) -> Result<(), ServiceError> {
+    refs.retain(|r| r.kind != "CustomResourceDefinition");
+    if !refs.is_empty() {
+        client.delete(refs, &DeleteOptions::default()).await?;
     }
     Ok(())
 }
@@ -602,6 +612,9 @@ pub async fn remove(loaded: &LoadedKit, name: &str) -> Result<usize, ServiceErro
     let client = ClusterAccess::for_kit(loaded).client().await?;
     remove_one(loaded, &client, name).await
 }
+
+#[cfg(test)]
+mod hook_tests;
 
 #[cfg(test)]
 mod tests {

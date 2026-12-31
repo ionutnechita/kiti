@@ -336,6 +336,7 @@ At deploy time Helm's `lookup` reads the live cluster, and
 `helm template`, so charts should guard their lookups.
 
 Hook delete policies follow Helm (`before-hook-creation`, `hook-succeeded`).
+A CRD that is a hook is never deleted, whatever its policy.
 `--dry-run` validates the objects against the API server (server-side dry
 run) and skips hooks. System namespaces (`kube-system`, `default`, …) are
 never deleted.
