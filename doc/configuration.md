@@ -110,7 +110,8 @@ Docker daemon's own pulls use the daemon's proxy settings.
 
 The servers are applied on every node: chrony (or systemd-timesyncd, or
 chrony installed if neither exists) on RKE2 and kubeadm nodes, and cloud-init
-on PXE and Cluster API nodes.
+on PXE and Cluster API nodes. Each entry is an IP address or a host name,
+without port or options.
 
 ### Your own CA (`spec.host.pki`)
 
@@ -295,6 +296,7 @@ A Day-0 host without internet can receive both artifacts with
 | `service.duplicate` | error | service selected twice |
 | `sriov.num-vfs`, `sriov.selector`, `sriov.resource` | error | SR-IOV policies and networks |
 | `host.ntp` | warning | multi-node cluster without NTP |
+| `host.ntp.server` | error | each NTP server is an IP address or a host name |
 | `secret.inline` | warning | inline secret value |
 | `bmc.insecure` | warning | BMC TLS verification disabled |
 | `rke2.version`, `rke2.roles`, `rke2.config-reserved`, `kubeadm.token`, `kubeadm.etcd`, `kubeadm.reserved`, `kubeadm.preflight` | error | provider settings: pinned version, roles, keys kiti owns, token format, etcd topology, preflight names |

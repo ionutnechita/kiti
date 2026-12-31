@@ -1371,6 +1371,15 @@ impl Validator {
                 "no NTP servers: clock drift between nodes breaks certificates and etcd",
             );
         }
+        for (i, server) in kit.spec.host.ntp.iter().enumerate() {
+            if !is_host(server) {
+                self.error(
+                    "host.ntp.server",
+                    format!("spec.host.ntp[{i}]"),
+                    "must be an IP address or a host name, without port or options",
+                );
+            }
+        }
     }
 
     /// `spec.host.proxy` and `spec.registry.upstream`.
@@ -1607,6 +1616,15 @@ const CPU_POLICY_OPTIONS: &[&str] = &[
 /// DNS-1123 subdomain: dot-separated labels, at most 253 characters.
 fn is_dns_subdomain(s: &str) -> bool {
     s.len() <= 253 && s.split('.').all(is_dns_label)
+}
+
+/// An IP address or a DNS host name (any case, a final dot allowed). A
+/// name whose last label is a number is a mistyped address.
+fn is_host(s: &str) -> bool {
+    let name = s.strip_suffix('.').unwrap_or(s).to_ascii_lowercase();
+    let numeric = |l: &str| l.bytes().all(|c| c.is_ascii_digit());
+    s.parse::<IpAddr>().is_ok()
+        || is_dns_subdomain(&name) && !name.rsplit('.').next().is_some_and(numeric)
 }
 
 fn is_cidr(s: &str) -> bool {

@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
 - Overlapping pod and service networks are reported (`cidr.overlap`), not only equal ones.
 - A CRD that is a chart hook is never deleted by a hook delete policy: its custom resources
   used to be lost on every deploy.
+- `spec.host.ntp` entries that are neither an IP address nor a host name are refused by
+  validation (`host.ntp.server`) instead of ending up in the nodes' time configuration.
 
 ## [0.1.0] - 2026-12-25
 

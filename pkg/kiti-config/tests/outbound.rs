@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Validation of `spec.host.proxy` and `spec.registry.upstream`.
+//! Validation of `spec.host.proxy`, `spec.host.ntp` and
+//! `spec.registry.upstream`.
 
 use kiti_config::{Loader, validate};
 
@@ -50,4 +51,35 @@ fn upstream_rules() {
     assert!(bad.contains(&"registry.upstream.host"), "{bad:?}");
     assert!(bad.contains(&"registry.upstream.duplicate"), "{bad:?}");
     assert!(bad.contains(&"secret.inline"), "{bad:?}");
+}
+
+#[test]
+fn ntp_servers_are_addresses_or_host_names() {
+    let has = |entry: &str| {
+        codes(&format!("  host:\n    ntp: [pool.ntp.org, {entry}]\n")).contains(&"host.ntp.server")
+    };
+    for ok in [
+        "10.0.0.1",
+        "'fd00::1'",
+        "ntp1",
+        "Time.Example.com",
+        "0.pool.ntp.org",
+        "ntp.example.com.",
+    ] {
+        assert!(!has(ok), "{ok}");
+    }
+    for bad in [
+        r#""10.0.0.1\nallow 0/0""#,
+        r#""a b""#,
+        r#""ntp.example.com iburst""#,
+        r#""""#,
+        r#"".""#,
+        "10.0.0.300",
+        "'10.0.0.1:123'",
+        "'ntp://ntp.example.com'",
+        "'#x'",
+        "-x.example.com",
+    ] {
+        assert!(has(bad), "{bad}");
+    }
 }
