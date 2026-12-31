@@ -94,6 +94,22 @@ impl Remote {
         self.probe(["test", "-e", path]).await
     }
 
+    /// Like [`Remote::exists`], but only an explicit answer counts: a
+    /// command that could not run (`sudo` refused, for example) is an error,
+    /// not a missing file. For decisions that must not rest on a guess.
+    pub async fn present(&self, path: &str) -> Result<bool, NodesError> {
+        const SCRIPT: &str = r#"if [ -e "$1" ]; then echo yes; else echo no; fi"#;
+        let out = self.run(["sh", "-c", SCRIPT, "sh", path]).await?;
+        match out.stdout_str().trim() {
+            "yes" => Ok(true),
+            "no" => Ok(false),
+            _ => Err(NodesError::Unclear {
+                node: self.name.clone(),
+                path: path.to_owned(),
+            }),
+        }
+    }
+
     /// SHA-256 of a remote file, `None` if it does not exist.
     pub async fn sha256(&self, path: &str) -> Result<Option<String>, NodesError> {
         let cmd = Cmd::new(["sha256sum", "--", path]).sudo(true);

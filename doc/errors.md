@@ -216,8 +216,10 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::kubeadm::api` | Kubernetes API: {0} |  |
 | `kiti::kubeadm::ca` | cluster CA: {0} |  |
 | `kiti::kubeadm::control_plane` | no node has role `control-plane` |  |
+| `kiti::kubeadm::etcd_health` | without `{node}`, only {healthy} of {voters} etcd members would be healthy: the cluster would stop. Not healthy: {sick} | bring these members back first; for one that is gone for good, follow "A control plane that is gone for good" in doc/clusters.md: remove its etcd member, then its Node, then its entry in the kit |
+| `kiti::kubeadm::etcd_unclear` | [{node}] cannot tell what removing a control plane does to etcd: {reason} | nothing was deleted from the node to remove; etcd must run and have a quorum on a control plane that stays. If the reason is that the node runs an etcd cluster of its own, and nobody needs that cluster, run `kubeadm reset -f` on the node and repeat the command |
 | `kiti::kubeadm::io` | I/O error on `{}` |  |
-| `kiti::kubeadm::last_control_plane` | refusing to remove every control-plane node | use `kiti cluster remove` without `--node` to remove the whole cluster |
+| `kiti::kubeadm::last_control_plane` | refusing to remove every control-plane node still in the cluster | use `kiti cluster remove` without `--node` to remove the whole cluster |
 | `kiti::kubeadm::missing` | [{node}] {what} is missing |  |
 | `kiti::kubeadm::no_kubeconfig` | the cluster has no admin kubeconfig in this workspace | run `kiti cluster build` first |
 | `kiti::kubeadm::not_created` | the cluster does not exist yet | run `kiti cluster build` first, or include the first control-plane node `{0}` |
@@ -238,6 +240,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::nodes::kubeconfig` | kubeconfig: {0} |  |
 | `kiti::nodes::ntp` | [{node}] cannot set up time synchronisation: {reason} | install chrony or systemd-timesyncd in the node image; nodes without a package repository cannot install it |
 | `kiti::nodes::timeout` | [{node}] {what} did not happen within {seconds}s |  |
+| `kiti::nodes::unclear` | [{node}] cannot tell whether `{path}` exists | check that the node's user can run commands with `sudo -n`, then try again |
 
 ## oci
 

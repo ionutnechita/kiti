@@ -240,8 +240,12 @@ kiti cluster remove -k kit.yaml                # every node, workers first
 - `remove --node` cordons, runs `kubeadm reset` (which also leaves etcd
   for control planes), deletes the Node and removes kiti's files,
   `/etc/kubernetes`, `/var/lib/{kubelet,etcd,containerd}` and
-  `/etc/cni/net.d`. Removing every control plane, or more than half of
-  them at once, is refused.
+  `/etc/cni/net.d`. For a control plane, kiti first asks etcd on a control
+  plane that stays (`etcdctl` in its container) for the members and their
+  health, removes the member, and checks that it is gone before it wipes the
+  data. It refuses to remove every control plane, more than half of the etcd
+  members at once, or a member without which the healthy ones would be no
+  majority, and it stops when etcd gives no clear answer.
 - Node prerequisites (not installed by kiti): systemd, `iptables`,
   `conntrack`, `socat`, `ethtool`, `ip`, `modprobe`, `sudo` without
   password, swap off (or `kubelet: {failSwapOn: false, resolvConf: /etc/kiti-test/resolv.conf}`).
@@ -262,6 +266,32 @@ node containers of `cargo xtask nodes`:
     ignorePreflightErrors: [Swap, SystemVerification]
 ```
 
+### A control plane that is gone for good
+
+kiti connects to every node of the kit, so `remove --node` cannot remove a
+machine that no longer answers. Take it out by hand, **in this order**, while
+the other control planes still have an etcd quorum. Until its etcd member is
+removed, a dead node counts against the quorum, also after it left the kit, and
+losing one more control plane can stop the cluster.
+
+The stored kubeconfig and the other nodes use `controlPlaneEndpoint`. Without a
+separate one (a VIP or load balancer) that is the first control plane, so losing
+that node breaks the kubeconfig too: add
+`--server https://<address of a healthy control plane>:6443` to `kubectl`.
+
+```sh
+# 1. The etcd member: on a healthy control plane, as root.
+etcdctl() {
+  crictl exec "$(crictl ps --name '^etcd$' -q)" etcdctl --endpoints https://127.0.0.1:2379 \
+    --cacert /etc/kubernetes/pki/etcd/ca.crt --cert /etc/kubernetes/pki/etcd/server.crt \
+    --key /etc/kubernetes/pki/etcd/server.key "$@"
+}
+etcdctl member list -w table        # the ID of the dead node's member
+etcdctl member remove <ID>
+# 2. The Node object.
+kubectl --kubeconfig .kiti/run/kubeconfig delete node cp-3
+# 3. Its entry in the kit's spec.nodes.
+```
 
 ## Cluster API + Metal3 (`provider: capi`)
 

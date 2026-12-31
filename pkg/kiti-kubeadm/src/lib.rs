@@ -10,6 +10,9 @@
 
 mod artifacts;
 mod cni;
+mod etcd;
+#[cfg(test)]
+mod fake;
 mod release;
 mod render;
 mod secrets;
@@ -90,7 +93,7 @@ pub enum KubeadmError {
     )]
     NoKubeconfig,
 
-    #[error("refusing to remove every control-plane node")]
+    #[error("refusing to remove every control-plane node still in the cluster")]
     #[diagnostic(
         code(kiti::kubeadm::last_control_plane),
         help("use `kiti cluster remove` without `--node` to remove the whole cluster")
@@ -103,6 +106,31 @@ pub enum KubeadmError {
         help("remove control-plane nodes one at a time")
     )]
     Quorum { removing: usize, total: usize },
+
+    #[error(
+        "without `{node}`, only {healthy} of {voters} etcd members would be healthy: the cluster would stop. Not healthy: {sick}"
+    )]
+    #[diagnostic(
+        code(kiti::kubeadm::etcd_health),
+        help(
+            "bring these members back first; for one that is gone for good, follow \"A control plane that is gone for good\" in doc/clusters.md: remove its etcd member, then its Node, then its entry in the kit"
+        )
+    )]
+    EtcdHealth {
+        node: String,
+        healthy: usize,
+        voters: usize,
+        sick: String,
+    },
+
+    #[error("[{node}] cannot tell what removing a control plane does to etcd: {reason}")]
+    #[diagnostic(
+        code(kiti::kubeadm::etcd_unclear),
+        help(
+            "nothing was deleted from the node to remove; etcd must run and have a quorum on a control plane that stays. If the reason is that the node runs an etcd cluster of its own, and nobody needs that cluster, run `kubeadm reset -f` on the node and repeat the command"
+        )
+    )]
+    EtcdUnclear { node: String, reason: String },
 
     #[error("`spec.cluster.token` is not a bootstrap token")]
     #[diagnostic(
@@ -158,6 +186,11 @@ pub enum KubeadmError {
 
 const ADMIN_CONF: &str = "/etc/kubernetes/admin.conf";
 const KUBELET_CONF: &str = "/etc/kubernetes/kubelet.conf";
+/// The static pod of a control plane's etcd member; kubeadm writes it once
+/// the member was added.
+const ETCD_MANIFEST: &str = "/etc/kubernetes/manifests/etcd.yaml";
+/// The data of a control plane's etcd member.
+const ETCD_DATA: &str = "/var/lib/etcd/member";
 const UPLOAD_CONFIG: &str = "/etc/kiti/kubeadm/upload-certs.yaml";
 /// `sudo` may reset PATH to directories without `/usr/local/bin`; kubeadm
 /// looks up crictl, kubelet and runc there.
@@ -635,25 +668,19 @@ impl Kubeadm {
         names: &[String],
     ) -> Result<ClusterReport, KubeadmError> {
         let release = release::release(self.spec.version.as_deref())?;
-        let total = nodes
-            .iter()
-            .filter(|n| n.node.has_role(Role::ControlPlane))
-            .count();
         let mut doomed: Vec<&ClusterNode> = nodes
             .iter()
             .filter(|n| names.contains(&n.node.name))
             .collect();
-        let removing = doomed
-            .iter()
-            .filter(|n| n.node.has_role(Role::ControlPlane))
-            .count();
-        if removing > 0 && removing >= total {
-            return Err(KubeadmError::LastControlPlane);
-        }
-        if removing * 2 > total {
-            return Err(KubeadmError::Quorum { removing, total });
-        }
-        doomed.sort_by_key(|n| n.node.has_role(Role::ControlPlane));
+        // The kit may list nodes removed earlier, and not list members that
+        // still exist: ask the nodes, and etcd.
+        let mut etcd = EtcdRemoval::plan(nodes, &doomed).await?;
+        doomed.sort_by_key(|n| {
+            (
+                n.node.has_role(Role::ControlPlane),
+                etcd.is_healthy(&n.node.name),
+            )
+        });
 
         let kc_path = kubeconfig::path(&self.ws);
         let kube = if kc_path.exists() {
@@ -679,6 +706,8 @@ impl Kubeadm {
                     Err(e) => tracing::warn!(node = %n.node.name, error = %e, "cordon failed"),
                 }
             }
+            // Its data goes only once etcd no longer counts on it.
+            etcd.leave(n).await?;
             let touched = uninstall(n).await?;
             if let Some(api) = &api {
                 match api.delete(&n.node.name, &DeleteParams::default()).await {
@@ -738,6 +767,137 @@ impl Kubeadm {
         secrets::forget(&self.ws)?;
         let reports = node_reports(nodes, &actions);
         Ok(self.report(ClusterOutcome::Removed, &version, reports))
+    }
+}
+
+/// What a node holds of the cluster's etcd.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct EtcdFiles {
+    /// Its data or its static pod: the node may be a member.
+    any: bool,
+    /// Both: it may be asked.
+    complete: bool,
+}
+
+async fn etcd_files(n: &ClusterNode) -> Result<EtcdFiles, KubeadmError> {
+    let manifest = n.remote.present(ETCD_MANIFEST).await?;
+    let data = n.remote.present(ETCD_DATA).await?;
+    Ok(EtcdFiles {
+        any: manifest || data,
+        complete: manifest && data,
+    })
+}
+
+fn refuse(r: etcd::Refusal) -> KubeadmError {
+    match r {
+        etcd::Refusal::Last => KubeadmError::LastControlPlane,
+        etcd::Refusal::TooMany { removing, total } => KubeadmError::Quorum { removing, total },
+        etcd::Refusal::Quorum {
+            member,
+            healthy,
+            voters,
+            sick,
+        } => KubeadmError::EtcdHealth {
+            node: member,
+            healthy,
+            voters,
+            sick: sick.join(", "),
+        },
+    }
+}
+
+/// Taking nodes out of etcd before they are wiped.
+#[derive(Debug, Default)]
+struct EtcdRemoval<'a> {
+    /// Control planes that stay and can be asked.
+    staying: Vec<&'a ClusterNode>,
+    /// The members to remove, by node, and whether they are healthy voters.
+    members: BTreeMap<String, (u64, bool)>,
+}
+
+impl<'a> EtcdRemoval<'a> {
+    /// Refuses, before anything changes, when etcd would not survive losing
+    /// `doomed` or gives no clear answer.
+    async fn plan(nodes: &'a [ClusterNode], doomed: &[&ClusterNode]) -> Result<Self, KubeadmError> {
+        let goes = |n: &ClusterNode| doomed.iter().any(|d| d.node.name == n.node.name);
+        let mut staying = Vec::new();
+        let mut holding = Vec::new();
+        for n in nodes {
+            let files = etcd_files(n).await?;
+            if goes(n) {
+                if files.any {
+                    holding.push(n);
+                }
+            } else if files.complete {
+                staying.push(n);
+            }
+        }
+        let holds = |n: &ClusterNode| holding.iter().any(|h| h.node.name == n.node.name);
+        let candidates: Vec<&&ClusterNode> = doomed
+            .iter()
+            .filter(|n| holds(n) || n.node.has_role(Role::ControlPlane))
+            .collect();
+        if candidates.is_empty() || (staying.is_empty() && holding.is_empty()) {
+            return Ok(Self::default());
+        }
+        let view = match etcd::ask(&staying).await {
+            Ok((_, v)) => v,
+            Err(e) if holding.is_empty() => {
+                tracing::warn!(error = %e, "nothing of etcd is on the nodes to remove, but etcd may still list them");
+                return Ok(Self::default());
+            }
+            Err(e) => return Err(e),
+        };
+        let mut members = BTreeMap::new();
+        for n in candidates {
+            let manifest = n.remote.read(ETCD_MANIFEST).await?.unwrap_or_default();
+            let manifest = String::from_utf8_lossy(&manifest);
+            let mut names = vec![n.node.name.as_str()];
+            names.extend(etcd::manifest_name(&manifest));
+            let unclear = |reason| KubeadmError::EtcdUnclear {
+                node: n.node.name.clone(),
+                reason,
+            };
+            match view.find(&names, n.node.address).map_err(unclear)? {
+                Some(id) => {
+                    members.insert(n.node.name.clone(), (id, view.healthy.contains(&id)));
+                }
+                // Removed earlier, unless it runs: then it is a member of
+                // something the staying nodes do not know.
+                None if holds(n) && etcd::view(&n.remote).await.is_ok() => {
+                    return Err(unclear(
+                        "its etcd runs, but is no member of the cluster of the nodes that stay"
+                            .into(),
+                    ));
+                }
+                None => {}
+            }
+        }
+        // Dead members first: that only helps the quorum.
+        let mut ids: Vec<(bool, u64)> = members.values().map(|(id, well)| (*well, *id)).collect();
+        ids.sort_unstable();
+        let ids: Vec<u64> = ids.into_iter().map(|(_, id)| id).collect();
+        view.check_removal(&ids).map_err(refuse)?;
+        Ok(Self { staying, members })
+    }
+
+    fn is_healthy(&self, node: &str) -> bool {
+        self.members.get(node).is_some_and(|(_, well)| *well)
+    }
+
+    /// Remove `n` from etcd, if it is a member, after a fresh look at the
+    /// others.
+    async fn leave(&mut self, n: &ClusterNode) -> Result<(), KubeadmError> {
+        let Some((id, _)) = self.members.remove(&n.node.name) else {
+            return Ok(());
+        };
+        let (via, view) = etcd::ask(&self.staying).await?;
+        if !view.members.iter().any(|m| m.id == id) {
+            return Ok(());
+        }
+        view.check_removal(&[id]).map_err(refuse)?;
+        tracing::info!(node = %n.node.name, via = %via.node.name, "removing the etcd member");
+        etcd::remove(&via.remote, id).await
     }
 }
 
@@ -1091,7 +1251,192 @@ async fn uninstall(n: &ClusterNode) -> Result<bool, KubeadmError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use crate::fake::{Etcd, Fake, FakeMember, etcd};
+
     use super::*;
+
+    fn cluster(ws: &std::path::Path) -> Kubeadm {
+        Kubeadm {
+            ws: Workspace::new(ws),
+            name: "k".into(),
+            spec: serde_json::from_value(serde_json::json!({})).unwrap(),
+            ntp: Vec::new(),
+            proxy: None,
+        }
+    }
+
+    const CONTROL_PLANE: [&str; 4] = [ADMIN_CONF, KUBELET_CONF, ETCD_MANIFEST, ETCD_DATA];
+
+    fn control_plane() -> Arc<Fake> {
+        Fake::with(&CONTROL_PLANE)
+    }
+
+    /// Control planes `cp-1`… of one cluster with these members.
+    fn control_planes(members: &Etcd) -> Vec<Arc<Fake>> {
+        let ids: Vec<u64> = members.lock().unwrap().iter().map(|m| m.id).collect();
+        ids.into_iter()
+            .map(|id| {
+                let f = Fake {
+                    etcd: Some((Arc::clone(members), id)),
+                    ..Fake::default()
+                };
+                for p in CONTROL_PLANE {
+                    f.touch(p);
+                }
+                Arc::new(f)
+            })
+            .collect()
+    }
+
+    fn as_nodes(fakes: &[Arc<Fake>]) -> Vec<ClusterNode> {
+        fakes
+            .iter()
+            .enumerate()
+            .map(|(i, f)| f.node(&format!("cp-{}", i + 1), Role::ControlPlane))
+            .collect()
+    }
+
+    fn set(members: &Etcd, id: u64, change: impl Fn(&mut FakeMember)) {
+        change(
+            members
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .find(|m| m.id == id)
+                .unwrap(),
+        );
+    }
+
+    #[tokio::test]
+    async fn serial_removals_keep_the_last_live_control_plane() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let members = etcd(3);
+        let fakes = control_planes(&members);
+        // The kit lists all three all along.
+        let nodes = as_nodes(&fakes);
+        k.remove_nodes(&nodes, &["cp-2".into()]).await.unwrap();
+        k.remove_nodes(&nodes, &["cp-3".into()]).await.unwrap();
+        assert!(!fakes[1].has(ETCD_DATA) && !fakes[2].has(ETCD_DATA));
+        assert_eq!(members.lock().unwrap().len(), 1);
+        let e = k.remove_nodes(&nodes, &["cp-1".into()]).await.unwrap_err();
+        assert!(matches!(e, KubeadmError::LastControlPlane), "{e}");
+        assert!(fakes[0].has(ETCD_DATA));
+        // Asked for together, too: the others are gone.
+        let e = k
+            .remove_nodes(&nodes, &["cp-1".into(), "cp-2".into()])
+            .await
+            .unwrap_err();
+        assert!(matches!(e, KubeadmError::LastControlPlane), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_learner_is_no_survivor() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let members = etcd(2);
+        // cp-2's join stopped before its member got a vote.
+        set(&members, 2, |m| m.learner = true);
+        let fakes = control_planes(&members);
+        let nodes = as_nodes(&fakes);
+        assert!(k.remove_nodes(&nodes, &["cp-1".into()]).await.is_err());
+        assert!(fakes[0].has(ETCD_DATA));
+        k.remove_nodes(&nodes, &["cp-2".into()]).await.unwrap();
+        assert_eq!(members.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_dead_member_the_kit_dropped_still_counts() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let members = etcd(3);
+        set(&members, 3, |m| m.healthy = false);
+        let fakes = control_planes(&members);
+        let nodes = as_nodes(&fakes[..2]);
+        let e = k.remove_nodes(&nodes, &["cp-2".into()]).await.unwrap_err();
+        assert!(
+            matches!(&e, KubeadmError::EtcdHealth { healthy: 1, voters: 2, sick, .. } if sick == "cp-3"),
+            "{e}"
+        );
+        assert!(fakes[1].has(ETCD_DATA));
+        assert_eq!(members.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn data_stays_when_the_member_cannot_be_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let members = etcd(3);
+        let fakes = control_planes(&members);
+        let nodes = as_nodes(&fakes);
+        *fakes[0].fail_on.lock().unwrap() = Some("member remove".into());
+        let e = k.remove_nodes(&nodes, &["cp-2".into()]).await.unwrap_err();
+        assert!(matches!(e, KubeadmError::EtcdUnclear { .. }), "{e}");
+        assert!(fakes[1].has(ETCD_DATA));
+        // Without any answer, nothing is touched either.
+        for f in &fakes {
+            *f.fail_on.lock().unwrap() = Some("member list".into());
+        }
+        assert!(k.remove_nodes(&nodes, &["cp-2".into()]).await.is_err());
+        assert!(fakes[1].has(ETCD_DATA));
+        // Interrupted after the member was removed: finished by a rerun.
+        *fakes[0].fail_on.lock().unwrap() = None;
+        members.lock().unwrap().retain(|m| m.id != 2);
+        k.remove_nodes(&nodes, &["cp-2".into()]).await.unwrap();
+        assert!(!fakes[1].has(ETCD_DATA));
+    }
+
+    #[tokio::test]
+    async fn a_member_of_another_cluster_is_not_wiped() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let ours = control_planes(&etcd(1)).remove(0);
+        let other = etcd(2);
+        other.lock().unwrap().remove(0);
+        let theirs = control_planes(&other).remove(0);
+        let nodes = [
+            ours.node("cp-1", Role::ControlPlane),
+            theirs.node("cp-2", Role::ControlPlane),
+        ];
+        let e = k.remove_nodes(&nodes, &["cp-2".into()]).await.unwrap_err();
+        assert!(matches!(e, KubeadmError::EtcdUnclear { .. }), "{e}");
+        assert!(theirs.has(ETCD_DATA));
+    }
+
+    #[tokio::test]
+    async fn a_node_that_never_joined_can_be_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let only = control_planes(&etcd(1)).remove(0);
+        // Prepared, but `kubeadm join` never ran.
+        let fresh = Fake::with(&[CONTAINERD_CONFIG, "/usr/local/bin/containerd"]);
+        let nodes = [
+            only.node("cp-1", Role::ControlPlane),
+            fresh.node("cp-2", Role::ControlPlane),
+        ];
+        k.remove_nodes(&nodes, &["cp-2".into()]).await.unwrap();
+        assert!(!fresh.has(CONTAINERD_CONFIG));
+        assert!(only.has(ETCD_DATA));
+    }
+
+    #[tokio::test]
+    async fn an_unclear_control_plane_stops_the_removal() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let going = control_plane();
+        let mute = Arc::new(Fake {
+            no_sudo: true,
+            ..Fake::default()
+        });
+        let nodes = [
+            going.node("cp-1", Role::ControlPlane),
+            mute.node("cp-2", Role::ControlPlane),
+        ];
+        assert!(k.remove_nodes(&nodes, &["cp-1".into()]).await.is_err());
+        assert!(going.has(ETCD_DATA));
+    }
 
     #[test]
     fn join_instructions_for_a_manual_worker() {

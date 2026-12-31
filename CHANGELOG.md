@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format follows
   reused by every later build.
 - `env` together with `sudo: true` reaches commands on the Day-0 host, as it does over SSH
   (sudo dropped the variables). Variable names are checked there as over SSH.
+- kubeadm: `cluster remove --node` asks etcd for its members and their health before it
+  removes a control plane, instead of counting the ones the kit lists: removing them one by
+  one could delete the last member. The member is removed, and confirmed gone, before its
+  data is wiped.
 
 ## [0.1.0] - 2026-12-25
 

@@ -18,6 +18,13 @@ pub enum NodesError {
         seconds: u64,
     },
 
+    #[error("[{node}] cannot tell whether `{path}` exists")]
+    #[diagnostic(
+        code(kiti::nodes::unclear),
+        help("check that the node's user can run commands with `sudo -n`, then try again")
+    )]
+    Unclear { node: String, path: String },
+
     #[error("I/O error on `{}`", path.display())]
     #[diagnostic(code(kiti::nodes::io))]
     Io {
