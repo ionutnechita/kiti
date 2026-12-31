@@ -68,6 +68,16 @@ pub enum OciError {
         source: reqwest::Error,
     },
 
+    #[error("the registry took no more of the upload to `{url}` for {after:?}")]
+    #[diagnostic(
+        code(kiti::oci::upload_stalled),
+        help("check the registry's load, disk space and network connection, then run it again")
+    )]
+    UploadStalled {
+        url: String,
+        after: std::time::Duration,
+    },
+
     #[error("`{url}` returned HTTP {status}{}", detail.as_ref().map(|d| format!(": {d}")).unwrap_or_default())]
     #[diagnostic(code(kiti::oci::http_status))]
     HttpStatus {
@@ -193,7 +203,7 @@ impl OciError {
     /// overload, an expired token mid-stream).
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Transport { .. } | Self::Protocol { .. } => true,
+            Self::Transport { .. } | Self::UploadStalled { .. } | Self::Protocol { .. } => true,
             Self::HttpStatus { status, .. } => matches!(status, 408 | 429 | 500..=599),
             Self::Unauthorized { status, .. } => *status == 401,
             _ => false,

@@ -77,6 +77,8 @@ All notable changes to this project are documented here. The format follows
   deploy fail until it is deleted by hand.
 - A passing API error while a chart hook runs no longer fails the deploy; kiti polls the hook
   until its timeout.
+- An image layer whose upload to the registry takes longer than a minute no longer fails with
+  a timeout: an upload fails when the registry takes nothing more for a minute.
 
 ## [0.1.0] - 2026-12-25
 

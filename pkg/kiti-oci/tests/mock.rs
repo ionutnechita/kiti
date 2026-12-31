@@ -803,3 +803,152 @@ async fn an_auth_file_login_is_masked_once_used() {
         }
     }
 }
+
+/// A registry that answers the closing `PUT` of an upload after `delay`.
+async fn registry_storing_for(delay: Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(202).insert_header("location", "/up"))
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(202).insert_header("location", "/up"))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(201).set_delay(delay))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Clients for both ways to upload, noticing a stall after `read_timeout`.
+fn uploading_clients(host: &str, read_timeout: Duration) -> [Client; 2] {
+    [
+        UploadMode::Monolithic,
+        UploadMode::Chunked {
+            chunk_size: 16 << 20,
+        },
+    ]
+    .map(|upload| {
+        Client::new(ClientOptions {
+            plain_http: vec![host.to_owned()],
+            proxy: ProxyConfig::Direct,
+            read_timeout,
+            max_attempts: 1,
+            upload,
+            ..ClientOptions::default()
+        })
+        .unwrap()
+    })
+}
+
+#[tokio::test]
+async fn storing_a_large_upload_may_take_longer_than_the_read_timeout() {
+    let server = registry_storing_for(Duration::from_millis(600)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("blob");
+    for client in uploading_clients(&host(&server), Duration::from_millis(200)) {
+        let large = vec![7u8; 8 << 20];
+        std::fs::write(&file, &large).unwrap();
+        let out = client
+            .push_blob_file(&repo(&server), &sha(&large), &file)
+            .await
+            .unwrap();
+        assert_eq!(out, PushOutcome::Uploaded { bytes: 8 << 20 });
+
+        // A registry that stops answering is still noticed.
+        std::fs::write(&file, b"small").unwrap();
+        let err = client
+            .push_blob_file(&repo(&server), &sha(b"small"), &file)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, OciError::UploadStalled { .. }), "{err:?}");
+    }
+}
+
+/// A registry reading uploads at 1 MiB per `pause`, and nothing more after
+/// `stall_after` bytes of one. Its `host:port`; it runs until the test
+/// process ends.
+fn slow_registry(pause: Duration, stall_after: usize) -> String {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(tcp);
+                let (mut verb, mut left) = (String::new(), 0usize);
+                r.read_line(&mut verb)?;
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line)?;
+                    let line = line.trim().to_ascii_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        left = n.trim().parse().unwrap();
+                    }
+                }
+                let (mut buf, mut read) = (vec![0u8; 1 << 20], 0);
+                while left > 0 {
+                    if read >= stall_after {
+                        std::thread::sleep(Duration::from_mins(1));
+                    }
+                    let n = left.min(buf.len());
+                    r.read_exact(&mut buf[..n])?;
+                    (left, read) = (left - n, read + n);
+                    std::thread::sleep(pause);
+                }
+                let status = match verb.split(' ').next().unwrap() {
+                    "HEAD" => 404,
+                    "PUT" => 201,
+                    _ => 202,
+                };
+                write!(
+                    r.get_mut(),
+                    "HTTP/1.1 {status} X\r\nlocation: /up\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                )
+            });
+        }
+    });
+    host
+}
+
+/// Pushes 32 MiB, more than the sockets buffer.
+async fn push_32_mib(client: &Client, host: &str) -> Result<PushOutcome, OciError> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("blob");
+    let data = vec![0u8; 32 << 20];
+    std::fs::write(&file, &data).unwrap();
+    let r = Reference::new(host, "a/b").unwrap();
+    let digest = sha(&data);
+    let push = client.push_blob_file(&r, &digest, &file);
+    tokio::time::timeout(Duration::from_secs(10), push)
+        .await
+        .expect("the stall was not noticed")
+}
+
+#[tokio::test]
+async fn a_slow_but_steady_upload_passes() {
+    let host = slow_registry(Duration::from_millis(50), usize::MAX);
+    for client in uploading_clients(&host, Duration::from_millis(600)) {
+        let out = push_32_mib(&client, &host).await.unwrap();
+        assert_eq!(out, PushOutcome::Uploaded { bytes: 32 << 20 });
+    }
+}
+
+#[tokio::test]
+async fn an_upload_that_stalls_midway_fails_promptly() {
+    let host = slow_registry(Duration::ZERO, 2 << 20);
+    for client in uploading_clients(&host, Duration::from_millis(300)) {
+        let err = push_32_mib(&client, &host).await.unwrap_err();
+        assert!(matches!(err, OciError::UploadStalled { .. }), "{err:?}");
+        assert!(err.is_transient());
+    }
+}

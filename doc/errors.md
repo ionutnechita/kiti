@@ -285,6 +285,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::oci::transport` | request to `{url}` failed | check network connectivity, proxy settings and the registry's TLS certificate |
 | `kiti::oci::unauthorized` | `{url}` refused the credentials (HTTP {status}) | check the registry credentials and that the account may access this repository |
 | `kiti::oci::unsupported_media_type` | unsupported manifest media type `{media_type}` for {what} | supported: OCI image index/manifest and Docker schema 2 manifest/list |
+| `kiti::oci::upload_stalled` | the registry took no more of the upload to `{url}` for {after:?} | check the registry's load, disk space and network connection, then run it again |
 
 ## os
 

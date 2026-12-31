@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use bytes::{Bytes, BytesMut};
@@ -32,6 +32,14 @@ const MAX_ERROR_BODY: u64 = 16 * 1024;
 const MAX_TOKEN_BODY: u64 = 64 * 1024;
 const MAX_LIST_BODY: u64 = 8 * 1024 * 1024;
 const PAGE_SIZE: u32 = 1000;
+/// Once it has all bytes of a blob, a registry gets
+/// [`ClientOptions::read_timeout`] plus the time storing and hashing them
+/// takes at this rate (per second).
+const MIN_STORE_RATE: u64 = 10 * 1024 * 1024;
+/// Blobs in memory are sent in pieces of this size, to see their progress.
+const PIECE: usize = 64 * 1024;
+/// How long to wait for the text of an error response.
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How blobs are uploaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +55,9 @@ pub enum UploadMode {
 pub struct ClientOptions {
     /// Timeout for establishing a TCP/TLS connection.
     pub connect_timeout: Duration,
-    /// Maximum time without receiving data on an established request.
+    /// Maximum time without receiving data on an established request; for
+    /// an upload, without the registry taking any. Storing a blob it has
+    /// received may take longer, by the blob's size.
     pub read_timeout: Duration,
     /// Total attempts per request for transport errors, 408, 429 and 5xx
     /// (1 = no retries).
@@ -151,7 +161,8 @@ pub struct Client {
 struct Inner {
     http: reqwest::Client,
     /// For requests that change the registry: like `http`, but a redirect
-    /// from HTTPS to plain HTTP is not followed.
+    /// from HTTPS to plain HTTP is not followed, and each request has its
+    /// own time limit (the client's would count the time spent sending).
     uploads: reqwest::Client,
     opts: ClientOptions,
     auth: AuthState,
@@ -163,20 +174,88 @@ struct Inner {
 enum ReqBody {
     Empty,
     Bytes(Bytes),
-    Once(Option<reqwest::Body>),
+    Once(Option<BoxStream<'static, Result<Bytes, OciError>>>),
 }
 
 impl ReqBody {
-    fn next(&mut self) -> Option<reqwest::Body> {
+    /// The body to send next; sending a blob is recorded in `progress`.
+    fn next(&mut self, progress: &Arc<Progress>) -> Option<reqwest::Body> {
         match self {
             Self::Empty => Some(reqwest::Body::from(Bytes::new())),
-            Self::Bytes(b) => Some(reqwest::Body::from(b.clone())),
-            Self::Once(b) => b.take(),
+            Self::Bytes(b) if progress.left() == 0 => Some(reqwest::Body::from(b.clone())),
+            Self::Bytes(b) => {
+                let mut b = b.clone();
+                let pieces = std::iter::from_fn(move || {
+                    (!b.is_empty()).then(|| Ok(b.split_to(b.len().min(PIECE))))
+                });
+                Some(progress.track(futures::stream::iter(pieces).boxed()))
+            }
+            Self::Once(b) => b.take().map(|s| progress.track(s)),
         }
     }
 
     fn replayable(&self) -> bool {
         !matches!(self, Self::Once(_))
+    }
+}
+
+/// How far sending a blob got.
+struct Progress(Mutex<Sending>);
+
+struct Sending {
+    /// Bytes not yet handed to the connection.
+    left: u64,
+    /// When the connection last took some; `None` while it waits for more
+    /// from where the blob comes from.
+    last: Option<Instant>,
+}
+
+impl Progress {
+    fn new(left: u64) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Sending {
+            left,
+            last: Some(Instant::now()),
+        })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, Sending> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn left(&self) -> u64 {
+        self.state().left
+    }
+
+    fn track(
+        self: &Arc<Self>,
+        mut stream: BoxStream<'static, Result<Bytes, OciError>>,
+    ) -> reqwest::Body {
+        let progress = Arc::clone(self);
+        reqwest::Body::wrap_stream(futures::stream::poll_fn(move |cx| {
+            let next = stream.poll_next_unpin(cx);
+            let mut s = progress.state();
+            s.last = next.is_ready().then(Instant::now);
+            if let Poll::Ready(Some(Ok(b))) = &next {
+                s.left = s.left.saturating_sub(b.len() as u64);
+            }
+            next
+        }))
+    }
+
+    /// Returns once nothing moved for `idle`, or for `idle + store` when
+    /// everything is sent.
+    async fn stalled(&self, idle: Duration, store: Duration) {
+        loop {
+            let due = {
+                let s = self.state();
+                let limit = if s.left == 0 { idle + store } else { idle };
+                s.last.unwrap_or_else(Instant::now) + limit
+            };
+            if due <= Instant::now() {
+                return;
+            }
+            tokio::time::sleep_until(due.into()).await;
+        }
     }
 }
 
@@ -187,6 +266,8 @@ struct Req {
     scope: Scope,
     headers: Vec<(HeaderName, HeaderValue)>,
     body: ReqBody,
+    /// Bytes of a blob this request sends, or has the registry store.
+    transfer: u64,
 }
 
 impl Req {
@@ -198,6 +279,7 @@ impl Req {
             scope,
             headers: Vec::new(),
             body: ReqBody::Empty,
+            transfer: 0,
         }
     }
 
@@ -212,12 +294,17 @@ impl Req {
         self.body = body;
         self
     }
+
+    fn transfer(mut self, bytes: u64) -> Self {
+        self.transfer = bytes;
+        self
+    }
 }
 
 impl Client {
     pub fn new(opts: ClientOptions) -> Result<Self, OciError> {
         kiti_core::tls::ensure_crypto_provider();
-        let http = Self::http_client(&opts, Policy::default())?;
+        let http = Self::http_client(&opts, Policy::default(), Some(opts.read_timeout))?;
         let uploads = Self::http_client(
             &opts,
             Policy::custom(|attempt| {
@@ -228,6 +315,7 @@ impl Client {
                     Policy::default().redirect(attempt)
                 }
             }),
+            None,
         )?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -240,12 +328,18 @@ impl Client {
         })
     }
 
-    fn http_client(opts: &ClientOptions, redirects: Policy) -> Result<reqwest::Client, OciError> {
+    fn http_client(
+        opts: &ClientOptions,
+        redirects: Policy,
+        read_timeout: Option<Duration>,
+    ) -> Result<reqwest::Client, OciError> {
         let mut builder = reqwest::Client::builder()
             .redirect(redirects)
             .user_agent(format!("kiti/{}", kiti_core::VERSION))
-            .connect_timeout(opts.connect_timeout)
-            .read_timeout(opts.read_timeout);
+            .connect_timeout(opts.connect_timeout);
+        if let Some(t) = read_timeout {
+            builder = builder.read_timeout(t);
+        }
         if let Some(pem) = &opts.extra_ca_pem {
             let certs = reqwest::Certificate::from_pem_bundle(pem).map_err(|e| {
                 OciError::InvalidCaBundle {
@@ -328,13 +422,27 @@ impl Client {
             } else {
                 None
             };
-            let Some(body) = req.body.next() else {
+            // Bytes of a blob in this request's own body.
+            let sending = match &req.body {
+                ReqBody::Bytes(b) if req.transfer > 0 => b.len() as u64,
+                ReqBody::Once(_) => req.transfer,
+                _ => 0,
+            };
+            let progress = Progress::new(sending);
+            let Some(body) = req.body.next(&progress) else {
                 return Err(OciError::Protocol {
                     url: shown,
                     reason: "a streamed request body cannot be replayed".into(),
                 });
             };
             let mut rb = http.request(req.method.clone(), req.url.clone()).body(body);
+            let idle = self.inner.opts.read_timeout;
+            if matches!(req.body, ReqBody::Once(_)) || sending > 0 {
+                rb = rb.header(header::CONTENT_LENGTH, sending);
+            }
+            if !read_only && req.transfer == 0 {
+                rb = rb.timeout(idle);
+            }
             for (k, v) in &req.headers {
                 rb = rb.header(k, v);
             }
@@ -343,15 +451,25 @@ impl Client {
                 rb = rb.header(header::AUTHORIZATION, v);
             }
             let retry_ok = attempt < max && req.body.replayable();
-            let resp = match rb.send().await {
-                Ok(r) => r,
-                Err(e) => {
+            let store = Duration::from_millis(req.transfer.saturating_mul(1000) / MIN_STORE_RATE);
+            let sent = tokio::select! {
+                sent = rb.send() => sent.map_err(|e| {
                     let transient =
                         e.is_connect() || e.is_timeout() || e.is_request() || e.is_body();
                     let error = OciError::Transport {
                         url: shown.clone(),
                         source: e.without_url(),
                     };
+                    (transient, error)
+                }),
+                () = progress.stalled(idle, store), if req.transfer > 0 => {
+                    let url = shown.clone();
+                    Err((true, OciError::UploadStalled { url, after: idle }))
+                }
+            };
+            let resp = match sent {
+                Ok(r) => r,
+                Err((transient, error)) => {
                     if transient && retry_ok {
                         let delay = self.backoff(attempt);
                         tracing::warn!(url = %shown, attempt, delay_ms = delay.as_millis(), error = %error, "registry request failed; retrying");
@@ -874,7 +992,7 @@ impl Client {
             UploadMode::Monolithic => {
                 let b = match body {
                     BlobBody::Bytes(b) => ReqBody::Bytes(b),
-                    BlobBody::Stream(s) => ReqBody::Once(Some(reqwest::Body::wrap_stream(s))),
+                    BlobBody::Stream(s) => ReqBody::Once(Some(s)),
                 };
                 (location, Some(b))
             }
@@ -888,11 +1006,9 @@ impl Client {
         url.query_pairs_mut()
             .append_pair("digest", &digest.to_string());
         let mut req = Req::new(Method::PUT, url, r.registry(), Scope::push(r.repository()))
-            .header(header::CONTENT_TYPE, "application/octet-stream");
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .transfer(size);
         if let Some(b) = put_body {
-            if matches!(b, ReqBody::Once(_)) {
-                req = req.header(header::CONTENT_LENGTH, &size.to_string());
-            }
             req = req.body(b);
         }
         let resp = check(self.send(req).await?).await?;
@@ -975,7 +1091,8 @@ impl Client {
                     Scope::push(r.repository()),
                 )
                 .header(header::CONTENT_TYPE, "application/octet-stream")
-                .header(header::CONTENT_RANGE, &format!("{offset}-{end}"));
+                .header(header::CONTENT_RANGE, &format!("{offset}-{end}"))
+                .transfer(chunk.len() as u64);
                 let resp = check(self.send(req.body(ReqBody::Bytes(chunk))).await?).await?;
                 offset = end + 1;
                 if resp.headers().contains_key(header::LOCATION) {
@@ -1213,9 +1330,11 @@ async fn check(resp: reqwest::Response) -> Result<reqwest::Response, OciError> {
             status: status.as_u16(),
         });
     }
-    let detail = read_limited(resp, MAX_ERROR_BODY, &url)
+    let text = read_limited(resp, MAX_ERROR_BODY, &url);
+    let detail = tokio::time::timeout(ERROR_BODY_TIMEOUT, text)
         .await
         .ok()
+        .and_then(Result::ok)
         .and_then(|b| error_detail(&b));
     Err(OciError::HttpStatus {
         url,
