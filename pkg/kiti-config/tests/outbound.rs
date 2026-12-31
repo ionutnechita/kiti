@@ -65,6 +65,7 @@ fn ntp_servers_are_addresses_or_host_names() {
         "Time.Example.com",
         "0.pool.ntp.org",
         "ntp.example.com.",
+        "ntp_1.example.com",
     ] {
         assert!(!has(ok), "{ok}");
     }
@@ -79,6 +80,7 @@ fn ntp_servers_are_addresses_or_host_names() {
         "'ntp://ntp.example.com'",
         "'#x'",
         "-x.example.com",
+        "'_ 0'",
     ] {
         assert!(has(bad), "{bad}");
     }

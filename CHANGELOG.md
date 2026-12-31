@@ -46,6 +46,8 @@ All notable changes to this project are documented here. The format follows
   used to be lost on every deploy.
 - `spec.host.ntp` entries that are neither an IP address nor a host name are refused by
   validation (`host.ntp.server`) instead of ending up in the nodes' time configuration.
+  0.1.0 let options through, such as `ntp.example.com prefer`: remove them. On a Cluster API
+  cluster that changes the machines' configuration, which can replace the machines.
 - An object whose status a controller updated while kiti applied it is reported as unchanged,
   not as configured.
 - A token server stating a huge, negative or malformed token lifetime no longer stops kiti.

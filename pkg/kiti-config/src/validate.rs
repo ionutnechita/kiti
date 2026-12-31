@@ -1628,7 +1628,9 @@ fn is_dns_subdomain(s: &str) -> bool {
 /// An IP address or a DNS host name (any case, a final dot allowed). A
 /// name whose last label is a number is a mistyped address.
 fn is_host(s: &str) -> bool {
+    // Resolvers accept `_` in a name, and some networks use it.
     let name = s.strip_suffix('.').unwrap_or(s).to_ascii_lowercase();
+    let name = name.replace('_', "x");
     let numeric = |l: &str| l.bytes().all(|c| c.is_ascii_digit());
     s.parse::<IpAddr>().is_ok()
         || is_dns_subdomain(&name) && !name.rsplit('.').next().is_some_and(numeric)
