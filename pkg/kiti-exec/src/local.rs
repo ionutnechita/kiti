@@ -38,19 +38,22 @@ impl Local {
 
 /// Writes the `$3` bytes on stdin to `$1` with octal mode `$2`, as root.
 ///
-/// `mktemp` creates the temporary file (0600) under a name nobody can
-/// prepare, next to the destination so that the final `mv` is atomic. The
-/// owner of the directory can still swap that name for a symlink, so the
-/// content goes through `install`, which replaces the name instead of
-/// writing (and changing the mode) through it. `-T` never puts a file
-/// *into* a directory found under either name. Short input (kiti was
-/// stopped) is not placed. The signal trap is for shells that skip the
-/// `EXIT` trap when a signal ends them.
+/// The temporary file is next to the destination, so that the final `mv` is
+/// atomic, under a name nobody can prepare. The owner of the directory can
+/// still put a symlink there in time, so `install` creates the file: it
+/// never writes through what has the name, and keeps the file private until
+/// it is complete. (It then sets the mode by name, GNU's and uutils' alike:
+/// a small gap remains.) `mktemp` only picks the name, and `rm` clears it:
+/// the `install` of uutils cannot replace a file with what comes from a
+/// pipe. `-T` never puts a file *into* a directory found under either name.
+/// Short input (kiti was stopped) is not placed. The signal trap is for
+/// shells that skip the `EXIT` trap when a signal ends them.
 const PLACE: &str = r#"set -e
 dir=$(dirname -- "$1")
 trap 'exit 1' HUP INT TERM
-t=$(mktemp -- "$dir/.kiti.XXXXXXXXXX")
+t=$(mktemp -u -- "$dir/.kiti.XXXXXXXXXX")
 trap 'rm -f -- "$t"' EXIT
+rm -f -- "$t"
 install -T -m "$2" -- /dev/stdin "$t"
 [ "$(wc -c < "$t")" -eq "$3" ]
 mv -fT -- "$t" "$1"
