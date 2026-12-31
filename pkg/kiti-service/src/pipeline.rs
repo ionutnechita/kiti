@@ -14,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::access::ClusterAccess;
 use crate::deploy::{
-    DeployOptions, DeployReport, deploy_service, is_installed, is_webhook_kind,
-    reapply_through_webhooks, remove_service,
+    DeployOptions, DeployReport, KeptObject, Removal, delete_options, deploy_service,
+    inventory_for, is_installed, is_webhook_kind, reapply_through_webhooks, remove_service,
 };
 use crate::executor::{Stage, run_service_spec};
 use crate::extensions;
@@ -319,6 +319,9 @@ pub struct DeployAllReport {
     pub deployed: Vec<DeployReport>,
     /// Services removed because the kit no longer selects them.
     pub removed: Vec<String>,
+    /// By service: objects it no longer has (pruned or removed with it) that
+    /// were left in the cluster.
+    pub kept: BTreeMap<String, Vec<KeptObject>>,
 }
 
 async fn run_hooks(
@@ -557,29 +560,46 @@ pub async fn deploy(
             }
         }
     }
+    let mut kept: BTreeMap<_, _> = deployed
+        .iter_mut()
+        .map(|d| (d.service.clone(), std::mem::take(&mut d.kept)))
+        .collect();
     let mut removed = Vec::new();
     if !dry_run {
         let keep: Vec<&str> = sets.iter().map(|s| s.name).collect();
-        removed.extend(extensions::prune_sets(&client, &keep).await?);
+        let delete = delete_options(opts.cancel.as_ref());
+        let mut gone = extensions::prune_sets(&client, &keep, &delete).await?;
         let keep: BTreeSet<&str> = services.iter().map(ResolvedService::name).collect();
         for name in catalog_names(loaded)? {
-            if !keep.contains(name.as_str()) && remove_one(loaded, &client, &name).await? > 0 {
-                removed.push(name);
+            if !keep.contains(name.as_str())
+                && let Some(r) = remove_one(loaded, &client, &name, &delete).await?
+            {
+                gone.push((name, r));
             }
         }
+        for (name, r) in gone {
+            kept.insert(name.clone(), r.kept);
+            removed.push(name);
+        }
     }
-    Ok(DeployAllReport { deployed, removed })
+    kept.retain(|_, objects| !objects.is_empty());
+    Ok(DeployAllReport {
+        deployed,
+        removed,
+        kept,
+    })
 }
 
 /// Run the service's executor `remove` spec (its default catalog entry),
-/// then delete what it installed. 0 when it was not installed.
+/// then delete what it installed. `None` when it was not installed.
 async fn remove_one(
     loaded: &LoadedKit,
     client: &KubeClient,
     name: &str,
-) -> Result<usize, ServiceError> {
+    opts: &DeleteOptions,
+) -> Result<Option<Removal>, ServiceError> {
     if !is_installed(client, name).await? {
-        return Ok(0);
+        return Ok(None);
     }
     let entry = load_catalogs(loaded)?.into_iter().rev().find_map(|c| {
         let s = c
@@ -602,19 +622,28 @@ async fn remove_one(
             ),
             ("version".to_owned(), Value::from(entry.version.as_str())),
         ]);
+        // Whatever stops the removal must do so before the spec runs.
+        let check = DeleteOptions {
+            dry_run: true,
+            ..opts.clone()
+        };
+        client.delete_set(&inventory_for(name)?, &check).await?;
         run_service_spec(loaded, name, Stage::Remove, base.as_deref(), spec, vars).await?;
     }
-    remove_service(client, name).await
+    remove_service(client, name, opts).await
 }
 
-/// Uninstall one service. Returns the number of objects deleted.
-pub async fn remove(loaded: &LoadedKit, name: &str) -> Result<usize, ServiceError> {
+/// Uninstall one service; `None` when it was not installed.
+pub async fn remove(loaded: &LoadedKit, name: &str) -> Result<Option<Removal>, ServiceError> {
     let client = ClusterAccess::for_kit(loaded).client().await?;
-    remove_one(loaded, &client, name).await
+    remove_one(loaded, &client, name, &DeleteOptions::default()).await
 }
 
 #[cfg(test)]
 mod hook_tests;
+
+#[cfg(test)]
+mod removal_tests;
 
 #[cfg(test)]
 mod tests {

@@ -68,6 +68,10 @@ All notable changes to this project are documented here. The format follows
 - `kiti workflow run` no longer reuses the results of `service.build` and `executor.run`, nor
   those of external plugins after the kit changed: a service added to the kit is mirrored and
   a changed executor spec runs.
+- Objects annotated `helm.sh/resource-policy: keep` are no longer pruned, nor deleted with
+  their service; the CRD or namespace that holds one stays too, and `kiti service remove` and
+  `deploy` list what they left. Removing cert-manager thus leaves its CRDs, with the
+  certificates and issuers outside its own namespace.
 
 ## [0.1.0] - 2026-12-25
 

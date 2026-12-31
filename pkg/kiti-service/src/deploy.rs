@@ -2,8 +2,8 @@
 //! Applying a rendered service to the cluster and removing it again.
 
 use kiti_kube::{
-    ApplyAction, ApplyOptions, ApplySetOptions, DeleteAction, DeleteOptions, DynamicObject,
-    Inventory, KubeClient, ObjectRef, WaitOptions,
+    ApplyAction, ApplyOptions, ApplySetOptions, DeleteAction, DeleteOptions, DeleteResult,
+    DynamicObject, Inventory, KubeClient, ObjectRef, WaitOptions,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -38,6 +38,50 @@ pub struct DeployReport {
     /// the objects applied with it went past it.
     #[serde(skip)]
     pub(crate) new_webhooks: bool,
+    /// Objects the set no longer has, left in the cluster
+    /// ([`crate::DeployAllReport`] reports them).
+    #[serde(skip)]
+    pub(crate) kept: Vec<KeptObject>,
+}
+
+/// An object left in the cluster although its service no longer has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptObject {
+    /// The object (`v1 PersistentVolumeClaim apps/data`).
+    pub object: String,
+    pub reason: String,
+}
+
+impl KeptObject {
+    fn all(results: &[DeleteResult]) -> Vec<Self> {
+        results
+            .iter()
+            .filter_map(|r| match &r.action {
+                DeleteAction::Kept(reason) => Some(Self {
+                    object: r.object.to_string(),
+                    reason: reason.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// What uninstalling a service did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Removal {
+    /// Number of objects deleted.
+    pub deleted: usize,
+    pub kept: Vec<KeptObject>,
+}
+
+/// Default options for deleting, until `cancel`.
+pub(crate) fn delete_options(cancel: Option<&CancellationToken>) -> DeleteOptions {
+    let mut out = DeleteOptions::default();
+    out.wait.cancel = cancel.cloned();
+    out
 }
 
 /// Whether `kind` is an admission webhook configuration.
@@ -115,7 +159,7 @@ pub(crate) async fn apply_inventory(
             ..ApplyOptions::default()
         },
         prune: true,
-        ..ApplySetOptions::default()
+        delete: delete_options(opts.cancel.as_ref()),
     };
     let report = client.apply_set(inventory, objects, &set_opts).await?;
     let count =
@@ -133,6 +177,7 @@ pub(crate) async fn apply_inventory(
             .filter(|p| matches!(p.action, DeleteAction::Deleted | DeleteAction::WouldDelete))
             .count(),
         ready: false,
+        kept: KeptObject::all(&report.pruned),
         new_webhooks: report.applied.iter().any(|r| {
             is_webhook_kind(&r.object.kind)
                 && matches!(r.action, ApplyAction::Created | ApplyAction::Configured)
@@ -200,23 +245,31 @@ pub async fn is_installed(client: &KubeClient, service: &str) -> Result<bool, Se
         .is_some())
 }
 
-/// Delete everything the service installed. Returns the number of objects
-/// deleted; 0 when it was not installed.
-pub async fn remove_service(client: &KubeClient, service: &str) -> Result<usize, ServiceError> {
-    remove_inventory(client, &inventory_for(service)?).await
+/// Delete everything the service installed; `None` when it was not
+/// installed.
+pub async fn remove_service(
+    client: &KubeClient,
+    service: &str,
+    opts: &DeleteOptions,
+) -> Result<Option<Removal>, ServiceError> {
+    remove_inventory(client, &inventory_for(service)?, opts).await
 }
 
-/// Delete every member of `inv`; 0 when it has no record.
+/// Delete every member of `inv`; `None` when it has no record.
 pub(crate) async fn remove_inventory(
     client: &KubeClient,
     inv: &Inventory,
-) -> Result<usize, ServiceError> {
+    opts: &DeleteOptions,
+) -> Result<Option<Removal>, ServiceError> {
     if client.inventory_objects(inv).await?.is_none() {
-        return Ok(0);
+        return Ok(None);
     }
-    let results = client.delete_set(inv, &DeleteOptions::default()).await?;
-    Ok(results
-        .iter()
-        .filter(|r| matches!(r.action, DeleteAction::Deleted))
-        .count())
+    let results = client.delete_set(inv, opts).await?;
+    Ok(Some(Removal {
+        deleted: results
+            .iter()
+            .filter(|r| r.action == DeleteAction::Deleted)
+            .count(),
+        kept: KeptObject::all(&results),
+    }))
 }

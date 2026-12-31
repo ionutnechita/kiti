@@ -82,10 +82,11 @@ impl TypedPlugin for Remove {
 
     async fn run(&self, ctx: &PluginContext, i: RemoveInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;
-        let n = kiti_service::remove(kit, &i.name)
+        let r = kiti_service::remove(kit, &i.name)
             .await
             .map_err(|e| PluginError::fatal("removing the service").with_source(e))?;
-        Ok(serde_json::json!({"service": i.name, "deleted": n}))
+        let (deleted, kept) = r.map_or_else(Default::default, |r| (r.deleted, r.kept));
+        Ok(serde_json::json!({"service": i.name, "deleted": deleted, "kept": kept}))
     }
 }
 

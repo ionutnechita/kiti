@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use kiti_api::v1alpha1::{Extensions, ServiceSelection};
 use kiti_extensions::ObjectSet;
-use kiti_kube::{DynamicObject, Inventory, KubeClient};
+use kiti_kube::{DeleteOptions, DynamicObject, Inventory, KubeClient};
 
 use crate::ServiceError;
-use crate::deploy::{DeployOptions, DeployReport, apply_inventory, remove_inventory};
+use crate::deploy::{DeployOptions, DeployReport, Removal, apply_inventory, remove_inventory};
 
 /// How long to retry applying an extension's objects: right after an
 /// operator is ready its admission webhooks may still be starting.
@@ -116,11 +116,12 @@ pub(crate) async fn apply_set(
 }
 
 /// Remove the object sets of extensions the kit no longer has. Returns
-/// their inventory names.
+/// their inventory names and what removing them did.
 pub(crate) async fn prune_sets(
     client: &KubeClient,
     keep: &[&str],
-) -> Result<Vec<String>, ServiceError> {
+    opts: &DeleteOptions,
+) -> Result<Vec<(String, Removal)>, ServiceError> {
     let mut removed = Vec::new();
     for name in kiti_extensions::SET_NAMES
         .iter()
@@ -128,8 +129,8 @@ pub(crate) async fn prune_sets(
     {
         if !keep.contains(name) {
             let inv = inventory(name)?;
-            if remove_inventory(client, &inv).await? > 0 {
-                removed.push(inv.name().to_owned());
+            if let Some(r) = remove_inventory(client, &inv, opts).await? {
+                removed.push((inv.name().to_owned(), r));
             }
         }
     }

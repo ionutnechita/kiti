@@ -148,14 +148,15 @@ legacy cephx key types. `ceph-block` is the default StorageClass; with
 `local-path-provisioner` also selected, set `storageClass.isDefault: false`
 on one of them.
 
-Removing the services deletes the cluster first, while the operators still
-run, then the drivers, then the operator with its CRDs and the namespace. Rook
-leaves its data on the hosts: `dataDirHostPath` (`/var/lib/rook`) and the
-Ceph labels on the OSD disks. Before building a new Ceph cluster on the same
-nodes, delete `/var/lib/rook` and wipe those disks (for example `wipefs -a`
-and zeroing the first 100 MiB). Rook's `cleanupPolicy` does not help: its
-cleanup Jobs start when the `CephCluster` is deleted, and they need the
-cluster service's ServiceAccount, which is removed with it.
+Removing the services deletes the cluster first, while the operators still run,
+then the drivers, then the operator with its CRDs (those the chart does not
+[ask to keep](#deploy)) and the namespace. Rook leaves its data on the hosts:
+`dataDirHostPath` (`/var/lib/rook`) and the Ceph labels on the OSD disks.
+Before building a new Ceph cluster on the same nodes, delete `/var/lib/rook`
+and wipe those disks (for example `wipefs -a` and zeroing the first 100 MiB).
+Rook's `cleanupPolicy` does not help: its cleanup Jobs start when the
+`CephCluster` is deleted, and they need the cluster service's ServiceAccount,
+which is removed with it.
 
 ### Prometheus over HTTPS
 
@@ -331,6 +332,26 @@ they own still exist. Custom resources of the set's CRDs that kiti did not
 create (made at run time by operators or users) are deleted right after,
 unless they have an owner. Delete hooks are not run, so Akri's cleanup Job is
 off.
+
+Objects annotated `helm.sh/resource-policy: keep` in the cluster are neither
+pruned nor removed, as with Helm. The CRD a kept object is an instance of, and
+the namespace it is in, stay as well. A kept CRD keeps the custom resources
+kiti did not create, except in a namespace that is removed; those of the
+service itself go. cert-manager's CRDs are annotated, so removing cert-manager
+leaves them, with the certificates and issuers outside its own namespace. Kept
+objects belong to no service any more; a service that applies them again
+adopts them. To delete one, use `kubectl delete`; for a CRD, that destroys all
+its custom resources, in every namespace. A CRD without the
+annotation, from a chart's `crds/` too, is removed with its service. `service
+remove` and `service deploy` list what they left in the cluster.
+
+Before it deletes a namespace or a CRD, kiti looks for objects to keep in it.
+This needs permission to list every kind in the namespace, the custom
+resources of the CRD in all namespaces, and CRDs. If something cannot be
+listed (lists are read in pages, each within 10 seconds), kiti deletes nothing
+and says what to repair (`kiti::kube::namespace_check`,
+`kiti::kube::crd_instances`). Objects served by the set's own aggregated API
+are not checked for `keep`.
 
 At deploy time Helm's `lookup` reads the live cluster, and
 `.Capabilities.APIVersions`/`KubeVersion` reflect it. At build time (offline)

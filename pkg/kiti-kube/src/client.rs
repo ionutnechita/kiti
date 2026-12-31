@@ -248,6 +248,20 @@ impl KubeClient {
         Ok(Some(list.items))
     }
 
+    /// Every kind in the discovery cache, each in its most stable version.
+    pub(crate) async fn served_kinds(&self) -> Vec<ResolvedKind> {
+        let guard = self.discovery.read().await;
+        guard
+            .iter()
+            .flat_map(|d| d.groups())
+            .flat_map(kube::discovery::ApiGroup::resources_by_stability)
+            .map(|(resource, capabilities)| ResolvedKind {
+                resource,
+                capabilities,
+            })
+            .collect()
+    }
+
     /// Every served group/version and group/version/Kind (`v1`,
     /// `apps/v1`, `apps/v1/Deployment`), as Helm's
     /// `.Capabilities.APIVersions` lists them.

@@ -99,16 +99,34 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
             for r in &report.removed {
                 println!("{r}: removed (no longer selected)");
             }
+            for (service, objects) in &report.kept {
+                print_kept(service, objects);
+            }
         }
         ServiceCommand::Remove { kit, name } => {
             let loaded = crate::day0::load_valid(kit)?;
-            let n = kiti_service::remove(&loaded, name).await?;
-            match output {
-                Output::Json => json(&serde_json::json!({"service": name, "deleted": n}))?,
-                Output::Text if n == 0 => println!("{name}: not installed; nothing to do"),
-                Output::Text => println!("{name}: removed ({n} objects)"),
+            let removal = kiti_service::remove(&loaded, name).await?;
+            match (output, removal) {
+                (Output::Json, r) => {
+                    let (deleted, kept) = r.map_or_else(Default::default, |r| (r.deleted, r.kept));
+                    json(&serde_json::json!({"service": name, "deleted": deleted, "kept": kept}))?;
+                }
+                (Output::Text, None) => println!("{name}: not installed; nothing to do"),
+                (Output::Text, Some(r)) => {
+                    println!("{name}: removed ({} objects)", r.deleted);
+                    print_kept(name, &r.kept);
+                }
             }
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn print_kept(service: &str, objects: &[kiti_service::KeptObject]) {
+    for k in objects {
+        println!(
+            "{service}: left in the cluster: {} ({})",
+            k.object, k.reason
+        );
+    }
 }

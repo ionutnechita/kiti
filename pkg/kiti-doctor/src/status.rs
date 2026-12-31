@@ -524,7 +524,12 @@ async fn services(l: &LoadedKit, client: &KubeClient) -> Result<ServicesStatus, 
     let mut deployed: BTreeSet<String> = records
         .items
         .iter()
-        .filter_map(|cm| cm.metadata.labels.as_ref()?.get(INVENTORY_LABEL).cloned())
+        .filter_map(|cm| {
+            // Members are labelled too, and may outlive their set's record.
+            let name = cm.metadata.labels.as_ref()?.get(INVENTORY_LABEL)?;
+            let record = Inventory::new(name).ok()?.record_name();
+            (cm.metadata.name.as_ref() == Some(&record)).then(|| name.clone())
+        })
         .filter(|n| n.starts_with("svc-") || n.starts_with("ext-"))
         .collect();
     for name in &deployed {

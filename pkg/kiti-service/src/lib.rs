@@ -28,7 +28,8 @@ pub use access::{ClusterAccess, ExistingRecord};
 pub use catalog::{BUILTIN_CATALOG, Catalog, load_catalogs};
 pub use check::check_services;
 pub use deploy::{
-    DeployOptions, DeployReport, deploy_service, inventory_for, is_installed, remove_service,
+    DeployOptions, DeployReport, KeptObject, Removal, deploy_service, inventory_for, is_installed,
+    remove_service,
 };
 pub use error::ServiceError;
 pub use executor::{executor_context, image_exporter, image_pusher};

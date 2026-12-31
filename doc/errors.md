@@ -202,6 +202,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::kube::api` | Kubernetes API request `{op}` on `{target}` failed |  |
 | `kiti::kube::cancelled` | cancelled while waiting for {what} |  |
 | `kiti::kube::client` | cannot build a Kubernetes client |  |
+| `kiti::kube::crd_instances` | cannot read the custom resources of CRD `{name}`: {reason} | nothing was deleted; repair what the reason or the CRD's conditions (`kubectl describe crd`) say, then run the command again; deleting the CRD by hand instead destroys all its custom resources, in every namespace |
 | `kiti::kube::discovery` | API discovery failed |  |
 | `kiti::kube::invalid_object` | invalid object {object}: {reason} |  |
 | `kiti::kube::inventory_corrupt` | inventory record `{namespace}/{name}` is corrupt: {reason} | inspect the ConfigMap; deleting it makes kiti forget (not delete) the objects |
@@ -209,6 +210,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::kube::kubeconfig` | invalid kubeconfig{} | check the context name and that the kubeconfig has a cluster, user and server URL |
 | `kiti::kube::kubeconfig_read` | cannot read kubeconfig `{}` |  |
 | `kiti::kube::manifest` | invalid manifest `{source_name}` (document {document}): {reason} |  |
+| `kiti::kube::namespace_check` | cannot tell whether namespace `{namespace}` holds objects to keep: listing {kind} failed: {reason} | nothing was deleted; allow the kubeconfig's user to list every kind in the namespace, or repair the API that serves this one (`kubectl get apiservices`), then run the command again |
 | `kiti::kube::secret_key` | Secret `{namespace}/{name}` has no key `{key}` |  |
 | `kiti::kube::unknown_kind` | the server does not know kind `{kind}` in `{api_version}` | install the CustomResourceDefinition first, or apply it in the same batch |
 | `kiti::kube::wait_failed` | {object} failed: {reason} |  |

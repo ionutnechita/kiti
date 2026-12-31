@@ -9,8 +9,9 @@
     reason = "included by several test targets, each using a part"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use kiti_kube::KubeClient;
 use serde_json::{Value, json};
@@ -30,6 +31,16 @@ const KINDS: &[(&str, &str, &str, bool)] = &[
     ("v1", "pods", "Pod", true),
     ("v1", "serviceaccounts", "ServiceAccount", true),
     ("batch/v1", "jobs", "Job", true),
+    // Computed: can be read, not deleted.
+    ("metrics.k8s.io/v1beta1", "pods", "PodMetrics", true),
+    (
+        "apiregistration.k8s.io/v1",
+        "apiservices",
+        "APIService",
+        false,
+    ),
+    // Served by the backend of an APIService.
+    ("things.example.com/v1", "things", "Thing", true),
     (
         "apiextensions.k8s.io/v1",
         "customresourcedefinitions",
@@ -55,66 +66,97 @@ struct State {
     statuses: BTreeMap<String, Value>,
     /// URL paths of `DELETE` requests that found an object, in order.
     deleted: Vec<String>,
+    /// Error codes that these lists return, by URL path.
+    list_errors: BTreeMap<String, u16>,
+    /// Kinds discovery leaves out.
+    hidden: BTreeSet<String>,
+    /// URL paths of objects a `DELETE` does not make disappear.
+    lingering: BTreeSet<String>,
+    /// How long lists take for each object they return.
+    list_delay: Duration,
 }
 
 impl State {
-    /// Built-in kinds and those of the stored CRDs.
+    /// Built-in kinds and those of the stored CRDs, but for refused ones.
     fn kinds(&self) -> Vec<(String, String, String, bool)> {
         let crds = self
             .objects
             .values()
             .filter(|o| o["kind"] == "CustomResourceDefinition")
-            .map(|o| {
+            .filter(|o| {
+                let refused = json!({"type": "Established", "status": "False"});
+                let conditions = o["status"]["conditions"].as_array();
+                !conditions.is_some_and(|c| c.contains(&refused))
+            })
+            .flat_map(|o| {
                 let s = &o["spec"];
                 let text = |v: &Value| v.as_str().unwrap().to_owned();
-                (
-                    format!("{}/{}", text(&s["group"]), text(&s["versions"][0]["name"])),
-                    text(&s["names"]["plural"]),
-                    text(&s["names"]["kind"]),
-                    s["scope"] == "Namespaced",
-                )
+                let versions = s["versions"].as_array().unwrap().iter();
+                versions.filter(|v| v["served"] == true).map(move |v| {
+                    (
+                        format!("{}/{}", text(&s["group"]), text(&v["name"])),
+                        text(&s["names"]["plural"]),
+                        text(&s["names"]["kind"]),
+                        s["scope"] == "Namespaced",
+                    )
+                })
             });
         KINDS
             .iter()
             .map(|(gv, p, k, n)| ((*gv).into(), (*p).into(), (*k).into(), *n))
             .chain(crds)
+            .filter(|(_, _, kind, _)| !self.hidden.contains(kind))
             .collect()
     }
 
     /// Aggregated discovery of the core group (`/api`) or the others.
     fn discovery(&self, core: bool) -> Value {
-        let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        // Resources by group and version.
+        let mut groups: BTreeMap<String, BTreeMap<String, Vec<Value>>> = BTreeMap::new();
         for (gv, plural, kind, namespaced) in self.kinds() {
             if gv.contains('/') == core {
                 continue;
             }
             let (group, version) = gv.split_once('/').unwrap_or(("", &gv));
-            groups.entry(gv.clone()).or_default().push(json!({
+            let verbs: &[&str] = if kind == "PodMetrics" {
+                &["get", "list"]
+            } else {
+                &["get", "list", "patch", "delete"]
+            };
+            let versions = groups.entry(group.to_owned()).or_default();
+            versions.entry(version.to_owned()).or_default().push(json!({
                 "resource": plural,
                 "responseKind": {"group": group, "version": version, "kind": kind},
                 "scope": if namespaced { "Namespaced" } else { "Cluster" },
                 "singularResource": kind.to_lowercase(),
-                "verbs": ["get", "list", "patch", "delete"],
+                "verbs": verbs,
             }));
         }
         let items: Vec<Value> = groups
             .into_iter()
-            .map(|(gv, resources)| {
-                let (group, version) = gv.split_once('/').unwrap_or(("", &gv));
-                json!({"metadata": {"name": group}, "versions": [
-                    {"version": version, "freshness": "Current", "resources": resources}]})
+            .map(|(group, versions)| {
+                let versions: Vec<Value> = versions
+                    .into_iter()
+                    .map(|(version, resources)| {
+                        json!({"version": version, "freshness": "Current", "resources": resources})
+                    })
+                    .collect();
+                json!({"metadata": {"name": group}, "versions": versions})
             })
             .collect();
         json!({"kind": "APIGroupDiscoveryList", "apiVersion": "apidiscovery.k8s.io/v2",
                "metadata": {}, "items": items})
     }
 
-    /// The list at `path`, when it is a collection.
-    fn list(&self, path: &str) -> Option<Value> {
+    /// The list at `path`, when it is a collection, or the error to return.
+    fn list(&self, path: &str) -> Option<Result<Value, u16>> {
         let (gv, plural, kind, _) = self.kinds().into_iter().find(|(gv, plural, _, _)| {
             path.strip_prefix(&root(gv))
                 .is_some_and(|rest| rest.ends_with(&format!("/{plural}")))
         })?;
+        if let Some(code) = self.list_errors.get(path) {
+            return Some(Err(*code));
+        }
         let scope = path.strip_suffix(&plural)?;
         let items: Vec<&Value> = self
             .objects
@@ -122,10 +164,9 @@ impl State {
             .filter(|(p, o)| p.starts_with(scope) && o["kind"] == kind.as_str())
             .map(|(_, o)| o)
             .collect();
-        Some(
-            json!({"kind": format!("{kind}List"), "apiVersion": gv, "metadata": {},
-                    "items": items}),
-        )
+        Some(Ok(json!({
+            "kind": format!("{kind}List"), "apiVersion": gv, "metadata": {}, "items": items,
+        })))
     }
 
     fn apply(&mut self, path: &str, mut obj: Value) -> Value {
@@ -159,8 +200,11 @@ impl State {
             self.objects.retain(|p, _| !p.contains(&inside));
         }
         if obj["kind"] == "CustomResourceDefinition" {
+            let spec = &obj["spec"];
+            let group = format!("/apis/{}/", spec["group"].as_str().unwrap());
+            let plural = format!("/{}/", spec["names"]["plural"].as_str().unwrap());
             self.objects
-                .retain(|_, o| o["kind"] != obj["spec"]["names"]["kind"]);
+                .retain(|p, _| !(p.starts_with(&group) && p.contains(&plural)));
         }
         Some(obj)
     }
@@ -172,6 +216,31 @@ pub struct FakeApi {
     state: Arc<Mutex<State>>,
 }
 
+/// An error response, as the API server words it.
+fn failure(code: u16, reason: &str, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(code).set_body_json(json!({
+        "kind": "Status", "apiVersion": "v1", "status": "Failure",
+        "reason": reason, "message": message, "code": code,
+    }))
+}
+
+/// Cuts `list` to the page `req` asks for; its length.
+fn page(list: &mut Value, req: &Request) -> u32 {
+    let param = |name: &str| {
+        let found = req.url.query_pairs().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.parse::<usize>().unwrap())
+    };
+    let items = list["items"].as_array_mut().unwrap();
+    items.drain(..param("continue").unwrap_or(0));
+    let limit = param("limit").unwrap_or(usize::MAX);
+    if items.len() > limit {
+        items.truncate(limit);
+        let next = param("continue").unwrap_or(0) + limit;
+        list["metadata"]["continue"] = next.to_string().into();
+    }
+    u32::try_from(list["items"].as_array().unwrap().len()).unwrap()
+}
+
 struct Handler(Arc<Mutex<State>>);
 
 impl Respond for Handler {
@@ -180,21 +249,34 @@ impl Respond for Handler {
         let path = req.url.path();
         let found = match req.method.as_str() {
             "GET" if path == "/api" || path == "/apis" => Some(state.discovery(path == "/api")),
-            "GET" => state
-                .objects
-                .get(path)
-                .cloned()
-                .or_else(|| state.list(path)),
+            "GET" if path == "/version" => Some(json!({
+                "major": "1", "minor": "34", "gitVersion": "v1.34.0", "gitCommit": "",
+                "gitTreeState": "", "buildDate": "", "goVersion": "", "compiler": "",
+                "platform": "",
+            })),
+            "GET" => match (state.objects.get(path), state.list(path)) {
+                (Some(o), _) => Some(o.clone()),
+                (None, Some(Err(code))) => return failure(code, "Refused", "no lists today"),
+                (None, Some(Ok(list))) => Some(list),
+                (None, None) => None,
+            },
             "PATCH" => Some(state.apply(path, serde_json::from_slice(&req.body).unwrap())),
+            "DELETE" if state.lingering.contains(path) => {
+                state.deleted.push(path.to_owned());
+                state.objects.get(path).cloned()
+            }
             "DELETE" => state.delete(path),
             other => panic!("unexpected {other} {path}"),
         };
         match found {
+            Some(mut v) if v["items"].is_array() && v["kind"] != "APIGroupDiscoveryList" => {
+                let len = page(&mut v, req);
+                ResponseTemplate::new(200)
+                    .set_body_json(v)
+                    .set_delay(state.list_delay * len)
+            }
             Some(v) => ResponseTemplate::new(200).set_body_json(v),
-            None => ResponseTemplate::new(404).set_body_json(json!({
-                "kind": "Status", "apiVersion": "v1", "status": "Failure",
-                "reason": "NotFound", "message": format!("{path} not found"), "code": 404,
-            })),
+            None => failure(404, "NotFound", &format!("{path} not found")),
         }
     }
 }
@@ -210,15 +292,20 @@ impl FakeApi {
         Self { server, state }
     }
 
-    pub async fn client(&self) -> KubeClient {
-        let yaml = format!(
+    pub fn kubeconfig(&self) -> String {
+        format!(
             "apiVersion: v1\nkind: Config\ncurrent-context: t\n\
              clusters: [{{name: t, cluster: {{server: '{}'}}}}]\n\
              contexts: [{{name: t, context: {{cluster: t, user: t}}}}]\n\
              users: [{{name: t, user: {{}}}}]\n",
             self.server.uri()
-        );
-        KubeClient::from_kubeconfig_yaml(&yaml, None).await.unwrap()
+        )
+    }
+
+    pub async fn client(&self) -> KubeClient {
+        KubeClient::from_kubeconfig_yaml(&self.kubeconfig(), None)
+            .await
+            .unwrap()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -228,6 +315,42 @@ impl FakeApi {
     /// The object at `path` gets `status` when it is created.
     pub fn status_on_create(&self, path: &str, status: Value) {
         self.state().statuses.insert(path.to_owned(), status);
+    }
+
+    /// The list at `path` fails with `code`; `None`: works again.
+    pub fn list_error(&self, path: &str, code: Option<u16>) {
+        let mut state = self.state();
+        match code {
+            Some(code) => state.list_errors.insert(path.to_owned(), code),
+            None => state.list_errors.remove(path),
+        };
+    }
+
+    /// Requests to delete `path` are accepted, but it stays (a finalizer)
+    /// until [`release`](Self::release).
+    pub fn linger(&self, path: &str) {
+        self.state().lingering.insert(path.to_owned());
+    }
+
+    pub fn release(&self, path: &str) {
+        let mut state = self.state();
+        state.lingering.remove(path);
+        state.objects.remove(path);
+    }
+
+    /// Lists take `delay` for each object they return.
+    pub fn list_delay(&self, delay: Duration) {
+        self.state().list_delay = delay;
+    }
+
+    /// Puts `obj` at `path`, as if applied by someone else.
+    pub fn insert(&self, path: &str, obj: Value) {
+        self.state().objects.insert(path.to_owned(), obj);
+    }
+
+    /// Discovery no longer knows `kind`.
+    pub fn hide_kind(&self, kind: &str) {
+        self.state().hidden.insert(kind.to_owned());
     }
 
     pub fn exists(&self, path: &str) -> bool {

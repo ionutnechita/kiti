@@ -90,6 +90,30 @@ pub enum KubeError {
     },
 
     #[error(
+        "cannot tell whether namespace `{namespace}` holds objects to keep: listing {kind} failed: {reason}"
+    )]
+    #[diagnostic(
+        code(kiti::kube::namespace_check),
+        help(
+            "nothing was deleted; allow the kubeconfig's user to list every kind in the namespace, or repair the API that serves this one (`kubectl get apiservices`), then run the command again"
+        )
+    )]
+    NamespaceCheck {
+        namespace: String,
+        kind: String,
+        reason: String,
+    },
+
+    #[error("cannot read the custom resources of CRD `{name}`: {reason}")]
+    #[diagnostic(
+        code(kiti::kube::crd_instances),
+        help(
+            "nothing was deleted; repair what the reason or the CRD's conditions (`kubectl describe crd`) say, then run the command again; deleting the CRD by hand instead destroys all its custom resources, in every namespace"
+        )
+    )]
+    CrdInstances { name: String, reason: String },
+
+    #[error(
         "timed out after {timeout:?} waiting for {what}; not ready:\n{}",
         format_pending(pending)
     )]
@@ -129,6 +153,14 @@ fn format_pending(pending: &[NotReady]) -> String {
 }
 
 impl KubeError {
+    /// The message with its cause, on one line.
+    pub fn with_cause(&self) -> String {
+        match std::error::Error::source(self) {
+            Some(cause) => format!("{self}: {cause}"),
+            None => self.to_string(),
+        }
+    }
+
     pub(crate) fn api(
         op: &'static str,
         target: impl std::fmt::Display,

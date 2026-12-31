@@ -9,7 +9,7 @@ use super::*;
 use fake_api::FakeApi;
 
 #[path = "../../../kiti-kube/tests/support/mod.rs"]
-mod fake_api;
+pub(super) mod fake_api;
 
 const CRD: &str = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/widgets.example.com";
 const WIDGET: &str = "/apis/example.com/v1/namespaces/apps/widgets/mine";
