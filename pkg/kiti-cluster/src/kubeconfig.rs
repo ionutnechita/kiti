@@ -5,7 +5,8 @@
 //! Merging replaces only entries of that name; every other cluster, user
 //! and context, and unknown top-level keys, are kept.
 
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 
 use kiti_core::fs::{MODE_SECRET, write_atomic};
 use serde_norway::{Mapping, Value};
@@ -129,19 +130,48 @@ pub fn merge(target: Option<&str>, ours: &Value) -> Result<Value, KubeconfigErro
     Ok(doc)
 }
 
+/// The file to write for `path`: a kubeconfig is often a symlink (a
+/// dotfiles repository, a shared mount), and replacing the link would leave
+/// the real file behind. A link in a directory anybody can write to is not
+/// followed, as somebody else could have pointed it anywhere; it is replaced.
+fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_owned();
+    // As many links as the kernel follows.
+    for _ in 0..40 {
+        // Not a link, or nothing there.
+        let Ok(target) = std::fs::read_link(&path) else {
+            return Ok(path);
+        };
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if std::fs::metadata(dir)?.permissions().mode() & 0o002 != 0 {
+            return Ok(path);
+        }
+        path = dir.join(target);
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
+}
+
 fn write(path: &Path, doc: &Value) -> Result<(), KubeconfigError> {
     let io = |source| KubeconfigError::Io {
         path: path.to_owned(),
         source,
     };
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+    let target = link_target(path).map_err(io)?;
+    // Only the given path's directories are created, not a dangling link's.
+    if target == path
+        && let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
     let text = serde_norway::to_string(doc).map_err(|e| invalid("export", e.to_string()))?;
-    write_atomic(path, text.as_bytes(), MODE_SECRET).map_err(io)
+    write_atomic(&target, text.as_bytes(), MODE_SECRET).map_err(io)
 }
 
-/// Write `ours` alone to `path` (replaced atomically, mode 0600).
+/// Write `ours` alone to `path` (replaced atomically, mode 0600; a symlink
+/// is followed).
 pub fn export(path: &Path, ours: &Value) -> Result<(), KubeconfigError> {
     write(path, ours)
 }
@@ -164,8 +194,6 @@ pub fn merge_into(path: &Path, ours: &Value) -> Result<(), KubeconfigError> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     const SRC: &str = "apiVersion: v1
@@ -241,5 +269,48 @@ current-context: kind-dev
             let v: Value = serde_norway::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
             assert_eq!(v["current-context"], "kiti-dev");
         }
+    }
+
+    #[test]
+    fn symlinks_are_followed() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let ours = single(SRC, None, "kiti-dev").unwrap();
+        std::fs::create_dir(d.path().join("dots")).unwrap();
+        let real = d.path().join("dots/config");
+        std::fs::write(&real, SRC).unwrap();
+        let link = d.path().join("config");
+        symlink("dots/config", &link).unwrap();
+        // A link whose file is not there yet: exporting creates it.
+        let dangling = d.path().join("admin");
+        symlink(d.path().join("dots/admin"), &dangling).unwrap();
+        merge_into(&link, &ours).unwrap();
+        export(&dangling, &ours).unwrap();
+        for (l, f) in [(link, real), (dangling, d.path().join("dots/admin"))] {
+            assert!(
+                l.symlink_metadata().unwrap().is_symlink(),
+                "{}",
+                l.display()
+            );
+            let mode = std::fs::metadata(&f).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", f.display());
+            assert!(std::fs::read_to_string(&f).unwrap().contains("kiti-dev"));
+        }
+    }
+
+    #[test]
+    fn links_others_can_replace_are_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let ours = single(SRC, None, "kiti-dev").unwrap();
+        let shared = d.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let link = shared.join("config");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        export(&link, &ours).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(!link.symlink_metadata().unwrap().is_symlink());
     }
 }

@@ -12,7 +12,9 @@ kiti cluster build -k kit.yaml --download-only            # cache artifacts and 
 `--export PATH` writes the cluster's context alone (mode 0600, replaced
 atomically). `--merge` merges it into the first file of `$KUBECONFIG` (else
 `~/.kube/config`) and makes it current. The cluster, user and context are
-named `kiti-<kit>`, and merging replaces only entries of that name.
+named `kiti-<kit>`, and merging replaces only entries of that name. Where the
+file is a symlink, both options write the file it points to and keep the link,
+unless the link is in a directory anybody can write to.
 
 `--download-only` (kind, rke2, kubeadm, capi) caches the provider's artifacts
 in the workspace and mirrors its images into the Day-0 registry, every one

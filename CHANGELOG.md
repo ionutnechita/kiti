@@ -112,6 +112,8 @@ All notable changes to this project are documented here. The format follows
   deployed but no longer selected, and reports it when it is missing.
 - `kiti status` no longer shows "ok" for a workflow with a step that failed on its condition or
   input, nor for a run that was cancelled or killed, which it now shows as unfinished.
+- `kiti cluster kubeconfig --merge` and `--export` follow a symlinked file instead of
+  replacing the link with a regular file.
 
 ## [0.1.0] - 2026-12-25
 
