@@ -23,7 +23,9 @@ pub use quote::{shell_join, shell_quote};
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Cmd {
     pub argv: Vec<String>,
-    /// Extra environment variables. Values are not logged.
+    /// Extra environment variables. Values are not logged, but with `sudo`
+    /// and over SSH they are arguments of `env`, visible in the target's
+    /// process list: pass secrets on stdin or in a file.
     pub env: Vec<(String, String)>,
     /// Bytes written to stdin, then stdin is closed.
     pub stdin: Option<Vec<u8>>,
@@ -74,18 +76,30 @@ impl Cmd {
         kiti_core::redact::redact_owned(self.argv.join(" "))
     }
 
-    /// The argv actually executed, with the sudo prefix applied.
+    /// The argv actually executed, with the sudo prefix applied. sudo drops
+    /// the variables of its own environment, so [`Cmd::env`] follows it as
+    /// `env K=V …`.
     pub fn effective_argv(&self) -> Vec<String> {
-        if self.sudo {
-            ["sudo", "-n", "--"]
-                .iter()
-                .map(|s| (*s).to_owned())
-                .chain(self.argv.clone())
-                .collect()
-        } else {
-            self.argv.clone()
+        if !self.sudo {
+            return self.argv.clone();
         }
+        let mut argv: Vec<String> = ["sudo", "-n", "--"].map(str::to_owned).into();
+        if !self.env.is_empty() {
+            argv.push("env".into());
+            argv.extend(self.env.iter().map(|(k, v)| format!("{k}={v}")));
+        }
+        argv.extend(self.argv.iter().cloned());
+        argv
     }
+}
+
+/// Whether `name` can be set with `env NAME=value` (a POSIX name).
+pub fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
 }
 
 /// `Debug` shows the argv but never env values or stdin.
@@ -173,6 +187,10 @@ pub enum ExecError {
         code: Option<i32>,
         stderr: String,
     },
+
+    #[error("[{target}] invalid environment variable name `{name}`")]
+    #[diagnostic(code(kiti::exec::env_name))]
+    EnvName { target: String, name: String },
 
     #[error("[{target}] empty command")]
     #[diagnostic(code(kiti::exec::empty))]

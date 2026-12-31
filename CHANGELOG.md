@@ -34,6 +34,8 @@ All notable changes to this project are documented here. The format follows
 - A token server stating a huge, negative or malformed token lifetime no longer stops kiti.
 - `packageMirror`: a proxy's login page or a badly signed `InRelease` is no longer kept and
   reused by every later build.
+- `env` together with `sudo: true` reaches commands on the Day-0 host, as it does over SSH
+  (sudo dropped the variables). Variable names are checked there as over SSH.
 
 ## [0.1.0] - 2026-12-25
 

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use kiti_exec::{Cmd, ExecError, Output, Transport, shell_join};
+use kiti_exec::{Cmd, ExecError, Output, Transport, shell_join, valid_env_name};
 use russh::client::{self, Handle, Msg};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyBase64 as _};
@@ -458,10 +458,7 @@ fn command_line(cmd: &Cmd) -> Result<String, SshError> {
     if !cmd.env.is_empty() {
         argv.push("env".into());
         for (k, v) in &cmd.env {
-            let valid = k.bytes().enumerate().all(|(i, b)| {
-                b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
-            });
-            if k.is_empty() || !valid {
+            if !valid_env_name(k) {
                 return Err(SshError::EnvName { name: k.clone() });
             }
             argv.push(format!("{k}={v}"));

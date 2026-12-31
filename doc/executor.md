@@ -61,6 +61,10 @@ leaves machines half-configured.
 `sudo` uses `sudo -n` (never prompts). Over SSH, arguments are quoted so that values reach
 the program unchanged; nothing is concatenated into a shell line.
 
+`env` works the same with and without `sudo`. Its values can be seen in the target's process
+list while the command runs (and in sudo's log): give a secret to a command as a file, written
+with `put` and `mode: "0600"`, not in `env`.
+
 ## Templating
 
 `argv` elements, `script`, `content`, `dst`/`src` (fetch) and `env` values are minijinja

@@ -5,7 +5,7 @@ use std::process::Stdio;
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 
-use crate::{Cmd, ExecError, Output, Transport};
+use crate::{Cmd, ExecError, Output, Transport, valid_env_name};
 
 /// The local host (`day0`).
 #[derive(Debug, Clone)]
@@ -73,11 +73,19 @@ impl Transport for Local {
         let (program, rest) = argv.split_first().ok_or_else(|| ExecError::Empty {
             target: self.name.clone(),
         })?;
+        // With sudo the variables are part of `argv`.
+        let env: &[(String, String)] = if cmd.sudo { &[] } else { &cmd.env };
+        if let Some((name, _)) = cmd.env.iter().find(|(k, _)| !valid_env_name(k)) {
+            return Err(ExecError::EnvName {
+                target: self.name.clone(),
+                name: name.clone(),
+            });
+        }
         tracing::debug!(target_host = %self.name, argv = ?cmd.argv, sudo = cmd.sudo, "exec");
 
         let mut child = tokio::process::Command::new(program)
             .args(rest)
-            .envs(cmd.env.iter().map(|(k, v)| (k, v)))
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(if cmd.stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -344,6 +352,33 @@ mod tests {
         assert!(l.run(&place(b"data", &dst, 0o600)).await.is_err());
         assert_eq!(names(d.path()), ["dir"]);
         assert!(names(&dst).is_empty(), "{:?}", names(&dst));
+    }
+
+    #[tokio::test]
+    async fn env_reaches_a_command_run_with_sudo() {
+        // `sudo` resets its own environment: the variables go after it.
+        let c = Cmd::new(["tool", "x"])
+            .env("A", "1 2")
+            .env("B", "")
+            .sudo(true);
+        assert_eq!(
+            c.effective_argv(),
+            ["sudo", "-n", "--", "env", "A=1 2", "B=", "tool", "x"]
+        );
+        let c = Cmd::new(["tool"]).sudo(true);
+        assert_eq!(c.effective_argv(), ["sudo", "-n", "--", "tool"]);
+        // Without sudo they are set on the process, not shown in its arguments.
+        let c = Cmd::new(["tool"]).env("A", "1");
+        assert_eq!(c.effective_argv(), ["tool"]);
+        // A name `env` would take for an option or for the command.
+        for name in ["-S", "A B", "1X", ""] {
+            for sudo in [false, true] {
+                let c = Cmd::new(["true"]).env(name, "s3cr3t").sudo(sudo);
+                let err = Local::default().exec(&c).await.unwrap_err();
+                assert!(matches!(err, ExecError::EnvName { .. }), "{err}");
+                assert!(!err.to_string().contains("s3cr3t"), "{err}");
+            }
+        }
     }
 
     #[test]

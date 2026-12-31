@@ -113,6 +113,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | Code | Message | Hint |
 |---|---|---|
 | `kiti::exec::empty` | [{target}] empty command |  |
+| `kiti::exec::env_name` | [{target}] invalid environment variable name `{name}` |  |
 | `kiti::exec::failed` | [{target}] `{argv}` failed with {}{} |  |
 | `kiti::exec::io` | [{target}] I/O error: {context} |  |
 | `kiti::exec::spawn` | [{target}] cannot start `{program}` |  |
