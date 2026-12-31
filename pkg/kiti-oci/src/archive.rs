@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use futures::StreamExt;
-use kiti_artifact::{Algorithm, Digest, ExtractOptions, Hasher};
+use kiti_artifact::{Algorithm, ArtifactError, Digest, ExtractOptions, Hasher};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
@@ -76,6 +76,26 @@ struct Rootfs {
     diff_ids: Vec<String>,
 }
 
+/// How much an archive of `len` bytes may unpack to. A plain tar cannot
+/// unpack to more than its own size, however large it is; a compressed one
+/// stays below the default, which guards against decompression bombs.
+fn unpack_limit(len: u64) -> u64 {
+    len.max(ExtractOptions::default().max_total_bytes)
+}
+
+fn unpack_error(e: &ArtifactError) -> String {
+    match e {
+        ArtifactError::ArchiveLimit {
+            what: "total unpacked bytes",
+            ..
+        } => format!(
+            "{e}; if it is compressed, decompress it with `gunzip` first: \
+             an uncompressed tarball has no such limit"
+        ),
+        _ => e.to_string(),
+    }
+}
+
 fn bad(source: &Path, reason: impl Into<String>) -> OciError {
     OciError::InvalidArchive {
         path: source.to_owned(),
@@ -103,12 +123,13 @@ impl ImageArchive {
                 // `docker save` links identical layers.
                 allow_links: true,
                 max_entries: 1_000_000,
+                max_total_bytes: unpack_limit(meta.len()),
                 ..ExtractOptions::default()
             };
             tokio::task::spawn_blocking(move || kiti_artifact::extract_tar(&src, &dest, &opts))
                 .await
                 .map_err(|e| bad(path, e.to_string()))?
-                .map_err(|e| bad(path, format!("{e}")))?;
+                .map_err(|e| bad(path, unpack_error(&e)))?;
             (tmp.path().to_owned(), Some(tmp))
         };
         let mut a = Self {
@@ -612,6 +633,19 @@ mod tests {
 
         std::fs::write(blobs.join(md.hex()), b"tampered").unwrap();
         assert!(ImageArchive::open(&root, d.path()).await.is_err());
+    }
+
+    #[test]
+    fn archives_larger_than_the_default_limit() {
+        let default = ExtractOptions::default().max_total_bytes;
+        assert_eq!(unpack_limit(1024), default);
+        // A plain tar cannot unpack to more than its own size.
+        assert_eq!(unpack_limit(default + 1), default + 1);
+        let e = ArtifactError::ArchiveLimit {
+            what: "total unpacked bytes",
+            limit: default,
+        };
+        assert!(unpack_error(&e).contains("gunzip"), "{}", unpack_error(&e));
     }
 
     #[test]

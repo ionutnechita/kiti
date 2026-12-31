@@ -99,7 +99,7 @@ pub enum ArtifactError {
     #[error("archive exceeds the {what} limit of {limit}")]
     #[diagnostic(
         code(kiti::artifact::archive_limit),
-        help("raise the limit in ExtractOptions if the archive is trusted")
+        help("the limit guards against decompression bombs; unpack a trusted archive with `tar`")
     )]
     ArchiveLimit { what: &'static str, limit: u64 },
 

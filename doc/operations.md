@@ -135,6 +135,8 @@ when they apply, and any part may carry an `error` string.
   OCI layouts (directories or tarballs) into the Day-0 registry at
   `<registry>/<source-host>/<repository>`, where nodes pull them, and verifies
   every blob. Use `--name nginx:1.27` for an archive that only records a tag.
+  A tarball is unpacked in the workspace first, so it needs that much free
+  space. A compressed one may unpack to at most 16 GiB: `gunzip` a larger one.
   An archive holding one platform of a multi-platform image imports that
   platform, so its digest then differs from upstream.
 

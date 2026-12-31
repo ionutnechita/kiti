@@ -114,6 +114,8 @@ All notable changes to this project are documented here. The format follows
   input, nor for a run that was cancelled or killed, which it now shows as unfinished.
 - `kiti cluster kubeconfig --merge` and `--export` follow a symlinked file instead of
   replacing the link with a regular file.
+- `kiti image import` accepts uncompressed tarballs larger than 16 GiB; for a compressed one
+  over that limit it says to decompress it.
 
 ## [0.1.0] - 2026-12-25
 

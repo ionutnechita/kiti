@@ -13,7 +13,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | Code | Message | Hint |
 |---|---|---|
 | `kiti::artifact::archive` | cannot read archive |  |
-| `kiti::artifact::archive_limit` | archive exceeds the {what} limit of {limit} | raise the limit in ExtractOptions if the archive is trusted |
+| `kiti::artifact::archive_limit` | archive exceeds the {what} limit of {limit} | the limit guards against decompression bombs; unpack a trusted archive with `tar` |
 | `kiti::artifact::client` | failed to build HTTP client |  |
 | `kiti::artifact::deadline` | download of `{url}` did not finish within {after:?} |  |
 | `kiti::artifact::digest_mismatch` | digest mismatch for `{url}`: expected {expected}, got {actual} | the artifact changed upstream or was tampered with; it was not used |
