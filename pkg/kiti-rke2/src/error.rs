@@ -108,6 +108,10 @@ pub enum Rke2Error {
 
     #[error(transparent)]
     #[diagnostic(transparent)]
+    Snapshot(#[from] kiti_nodes::SnapshotError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
     Day0(#[from] kiti_day0::Day0Error),
 
     #[error(transparent)]

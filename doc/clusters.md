@@ -7,6 +7,7 @@ kiti cluster kubeconfig -k kit.yaml   # path of the admin kubeconfig (.kiti/run/
 kiti cluster kubeconfig -k kit.yaml --export admin.yaml   # this cluster's context alone
 kiti cluster kubeconfig -k kit.yaml --merge               # into $KUBECONFIG / ~/.kube/config
 kiti cluster build -k kit.yaml --download-only            # cache artifacts and mirror images, touch no node
+kiti cluster snapshot -k kit.yaml     # save etcd to .kiti/snapshots (kubeadm, RKE2)
 ```
 
 `--export PATH` writes the cluster's context alone (mode 0600, replaced
@@ -328,6 +329,48 @@ etcdctl member remove <ID>
 kubectl --kubeconfig .kiti/run/kubeconfig delete node cp-3
 # 3. Its entry in the kit's spec.nodes.
 ```
+
+## Snapshots of the cluster state (kubeadm, RKE2)
+
+etcd holds every object of the cluster. With a single control plane, losing it
+loses the cluster, unless there is a snapshot:
+
+```sh
+kiti cluster snapshot -k kit.yaml                    # .kiti/snapshots/<kit>-<unix time>.db
+kiti cluster snapshot -k kit.yaml --to /mnt/backup/  # a directory, or a new file
+```
+
+- It is taken on the first control plane that answers and whose etcd member is
+  healthy (kubeadm: `etcdctl snapshot save` in the etcd container; RKE2:
+  `rke2 etcd-snapshot save`). The other control planes may be down.
+- The copy is checked against the SHA-256 on the node and the hash etcd stores
+  in every snapshot. It gets its final name only after that; a failed copy is
+  deleted, also after Ctrl-C or SIGTERM. A kiti killed with `kill -9` leaves
+  `<file>.part` (mode 0600), which you can delete.
+- The copy on the node is removed at the end, also after an error. When kiti is
+  interrupted or loses the connection it stays, readable by root only, until the
+  next snapshot on that node: delete `/var/lib/etcd/kiti-snapshot` (kubeadm) or
+  `/var/lib/kiti/rke2/snapshot` (RKE2).
+- Two files are written, both mode 0600: the snapshot, and `<file>.json` with the
+  kit, provider, version, node, time, size, SHA-256, the fingerprint of the
+  cluster's CA and (kubeadm) the etcd revision. Keep them together. An existing
+  file is never overwritten. `-o json` prints the same fields and the path.
+- kiti stops when the snapshot would leave the node's disk nearly full
+  (`kiti::snapshot::space`): etcd fails on a full disk.
+- Only `kubeadm` and `rke2` clusters have snapshots. There is no schedule and no
+  remote storage: run the command from cron and copy the files elsewhere.
+
+**A snapshot contains every Secret of the cluster**, on kubeadm in plain text.
+Store it encrypted, and like a root password. Copy it off the Day-0 host too:
+`kiti deinit --purge` deletes `.kiti` with the snapshots in it.
+
+A snapshot alone is not enough to get a cluster back. Keep these too:
+
+- RKE2: the server token (`spec.cluster.token`, or `.kiti/secrets/rke2-token`,
+  which `kiti cluster remove` deletes). It decrypts the cluster's keys inside the
+  snapshot; without it the snapshot is useless.
+- kubeadm: `/etc/kubernetes/pki` of a control plane. The cluster's CA and the key
+  that signs service account tokens are not in etcd.
 
 ## Cluster API + Metal3 (`provider: capi`)
 

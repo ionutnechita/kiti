@@ -201,6 +201,26 @@ fn artifact_commands_need_an_initialised_host() {
 }
 
 #[test]
+fn only_clusters_on_the_kits_nodes_have_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = dir.path().join("k.yaml");
+    for cluster in [
+        "{provider: kind}",
+        "{provider: existing, kubeconfig: {file: k}}",
+    ] {
+        std::fs::write(
+            &k,
+            format!("apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {{name: x}}\nspec:\n  registry: {{password: {{value: hunter2}}}}\n  cluster: {cluster}\n"),
+        )
+        .unwrap();
+        let o = kiti(&["cluster", "snapshot", "-k", k.to_str().unwrap()]);
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_eq!(o.status.code(), Some(1), "{err}");
+        assert!(err.contains("kiti::cluster::unsupported"), "{err}");
+    }
+}
+
+#[test]
 fn kubeconfig_export_needs_a_built_cluster() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("k.yaml");

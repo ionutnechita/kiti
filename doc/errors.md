@@ -417,6 +417,17 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::service::values_secret` | service `{service}`, values at `{path}`: {message} | a secret placeholder is `{{kitiSecret: {{env: NAME}}}}` (or `file:`, `value:`) |
 | `kiti::service::version` | service `{name}` has no version `{version}` | available: {available} |
 
+## snapshot
+
+| Code | Message | Hint |
+|---|---|---|
+| `kiti::snapshot::exists` | `{}` exists already | snapshots are never overwritten: choose another name, or delete it first |
+| `kiti::snapshot::io` | I/O error on `{}` |  |
+| `kiti::snapshot::missing` | [{node}] `{path}` is missing |  |
+| `kiti::snapshot::no_healthy` | no control plane can give a snapshot: {} | a snapshot needs a running etcd member that has a quorum |
+| `kiti::snapshot::space` | [{node}] only {free_mib} MiB are free in `{path}`, {need_mib} MiB are needed | kiti stops here because etcd fails when its disk is full: free some space first |
+| `kiti::snapshot::transfer` | [{node}] the snapshot did not arrive intact: {reason} | nothing was kept; run `kiti cluster snapshot` again |
+
 ## ssh
 
 | Code | Message | Hint |

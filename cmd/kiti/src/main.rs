@@ -148,6 +148,9 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
         }
         Command::Exec(cli::ExecCommand::Run(args)) => block_on(exec::run(args, cli.output)),
         Command::Os(cmd) => block_on(os::run(cmd, cli.output)),
+        Command::Cluster(cmd @ cli::ClusterCommand::Snapshot { .. }) => {
+            block_on(interrupt::drop_on_signal(cluster::run(cmd, cli.output)))
+        }
         Command::Cluster(cmd) => block_on(cluster::run(cmd, cli.output)),
         Command::Service(cmd) => block_on(service::run(cmd, cli.output)),
         Command::Catalog(cmd) => block_on(catalog::run(cmd, cli.output)),

@@ -72,6 +72,27 @@ pub(crate) async fn run(cmd: &ClusterCommand, output: Output) -> miette::Result<
                 output,
             )?;
         }
+        ClusterCommand::Snapshot { args, to } => {
+            let loaded = crate::day0::load_valid(&args.kit)?;
+            let r = kiti_cluster::snapshot(&loaded, to.as_deref(), options(args)).await?;
+            match output {
+                Output::Json => println!("{}", crate::redacted_json(&r)?),
+                Output::Text => {
+                    println!("{}", r.path.display());
+                    let revision = r.info.revision.map(|r| format!(", revision {r}"));
+                    println!(
+                        "  {} {} on {}, {} bytes{}",
+                        r.info.provider,
+                        r.info.version,
+                        r.info.node,
+                        r.info.size,
+                        revision.unwrap_or_default()
+                    );
+                    println!("  sha256:{}", r.info.sha256);
+                    println!("  it holds every Secret of the cluster: keep it private");
+                }
+            }
+        }
         ClusterCommand::Kubeconfig(args) => kubeconfig(args, output)?,
         ClusterCommand::JoinCommand(args) => {
             let loaded = crate::day0::load_valid(&args.kit)?;

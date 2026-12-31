@@ -14,6 +14,7 @@ mod error;
 #[cfg(test)]
 mod fake;
 mod release;
+mod snapshot;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -725,7 +726,7 @@ fn unpacked_files(list: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
@@ -735,7 +736,7 @@ mod tests {
 
     use super::*;
 
-    fn cluster(ws: &Path) -> Rke2 {
+    pub(crate) fn cluster(ws: &Path) -> Rke2 {
         Rke2 {
             ws: Workspace::new(ws),
             name: "k".into(),

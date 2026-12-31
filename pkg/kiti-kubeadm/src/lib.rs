@@ -16,6 +16,7 @@ mod fake;
 mod release;
 mod render;
 mod secrets;
+mod snapshot;
 
 pub use release::kubernetes_version;
 
@@ -235,6 +236,10 @@ pub enum KubeadmError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Nodes(#[from] NodesError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Snapshot(#[from] kiti_nodes::SnapshotError),
 
     #[error(transparent)]
     #[diagnostic(transparent)]
@@ -1521,14 +1526,14 @@ async fn uninstall(n: &ClusterNode) -> Result<bool, KubeadmError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use crate::fake::{Etcd, Fake, FakeMember, etcd};
 
     use super::*;
 
-    fn cluster(ws: &std::path::Path) -> Kubeadm {
+    pub(crate) fn cluster(ws: &std::path::Path) -> Kubeadm {
         Kubeadm {
             ws: Workspace::new(ws),
             name: "k".into(),
@@ -1545,7 +1550,7 @@ mod tests {
     }
 
     /// Control planes `cp-1`… of one cluster with these members.
-    fn control_planes(members: &Etcd) -> Vec<Arc<Fake>> {
+    pub(crate) fn control_planes(members: &Etcd) -> Vec<Arc<Fake>> {
         let ids: Vec<u64> = members.lock().unwrap().iter().map(|m| m.id).collect();
         ids.into_iter()
             .map(|id| {
@@ -1561,7 +1566,7 @@ mod tests {
             .collect()
     }
 
-    fn as_nodes(fakes: &[Arc<Fake>]) -> Vec<ClusterNode> {
+    pub(crate) fn as_nodes(fakes: &[Arc<Fake>]) -> Vec<ClusterNode> {
         fakes
             .iter()
             .enumerate()
@@ -1569,7 +1574,7 @@ mod tests {
             .collect()
     }
 
-    fn set(members: &Etcd, id: u64, change: impl Fn(&mut FakeMember)) {
+    pub(crate) fn set(members: &Etcd, id: u64, change: impl Fn(&mut FakeMember)) {
         change(
             members
                 .lock()

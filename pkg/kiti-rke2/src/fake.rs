@@ -19,6 +19,19 @@ pub(crate) struct Fake {
     pub(crate) active: Mutex<BTreeSet<String>>,
     /// The connection drops on commands containing this text.
     pub(crate) drop_on: Mutex<Option<String>>,
+    /// Commands containing this text exit 1.
+    pub(crate) fail_on: Mutex<Option<String>>,
+    /// Files arrive cut to this length.
+    pub(crate) cut: Mutex<Option<usize>>,
+}
+
+/// A snapshot as etcd saves it: the database, then its SHA-256.
+pub(crate) fn saved() -> Vec<u8> {
+    let mut data = vec![7u8; 4096];
+    let sha = kiti_artifact::Digest::compute(kiti_artifact::Algorithm::Sha256, &data);
+    let byte = |i| u8::from_str_radix(&sha.hex()[i..i + 2], 16).unwrap();
+    data.extend((0..64).step_by(2).map(byte));
+    data
 }
 
 fn exit(code: i32, stdout: &str) -> Output {
@@ -87,12 +100,32 @@ impl Transport for Fake {
                 target: "connection lost".into(),
             });
         }
+        let fails = self.fail_on.lock().unwrap();
+        if fails.as_deref().is_some_and(|t| line.contains(t)) {
+            return Ok(exit(1, ""));
+        }
+        drop(fails);
         let test = |yes: bool| exit(i32::from(!yes), "");
         Ok(match argv.as_slice() {
             ["test", "-e", p] => test(self.has(p)),
             ["sh", "-c", script, "sh", p] if script.contains("[ -e ") => {
                 exit(0, if self.has(p) { "yes\n" } else { "no\n" })
             }
+            [_, "etcd-snapshot", "save", ..] => {
+                let dir = argv
+                    .iter()
+                    .find_map(|a| a.strip_prefix("--etcd-snapshot-dir="));
+                let file = format!("{}/kiti-cp-1-1767170000", dir.unwrap());
+                let mut files = self.files.lock().unwrap();
+                files.insert(file, (saved(), 0o600));
+                test(true)
+            }
+            ["find", dir, ..] => {
+                let files = self.files.lock().unwrap();
+                let found = files.keys().find(|k| k.starts_with(&format!("{dir}/")));
+                exit(0, found.map_or("", String::as_str))
+            }
+            [_, "--version"] => exit(0, "rke2 version v1.34.13+rke2r1 (abc)\n"),
             ["uname", "-m"] => exit(0, "x86_64\n"),
             ["tar", "-tzf", _] => exit(0, "bin/\nbin/rke2\nbin/rke2-uninstall.sh\n"),
             ["sha256sum", "--", p] => match self.files.lock().unwrap().get(*p) {
@@ -129,12 +162,17 @@ impl Transport for Fake {
     }
 
     async fn get(&self, src: &Path, _: bool) -> Result<Vec<u8>, ExecError> {
-        Ok(self.files.lock().unwrap()[&*src.to_string_lossy()]
+        let mut data = self.files.lock().unwrap()[&*src.to_string_lossy()]
             .0
-            .clone())
+            .clone();
+        data.truncate(self.cut.lock().unwrap().unwrap_or(usize::MAX));
+        Ok(data)
     }
 
-    async fn get_file(&self, _: &Path, _: &Path, _: bool) -> Result<(), ExecError> {
-        unimplemented!("not used here")
+    async fn get_file(&self, src: &Path, dst: &Path, sudo: bool) -> Result<(), ExecError> {
+        let data = self.get(src, sudo).await?;
+        let mut file = kiti_exec::create_private(dst).unwrap();
+        std::io::Write::write_all(&mut file, &data).unwrap();
+        Ok(())
     }
 }

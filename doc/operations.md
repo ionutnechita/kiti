@@ -226,6 +226,9 @@ nodes, and names the command that removes each. `--force` purges anyway: their
 kubeconfigs, tokens and keys are then lost. After `spec.cluster.provider` was
 changed on a half-built cluster, `cluster remove` leaves the old provider's
 join token: go back to that provider to remove the cluster, or use `--force`.
+A purge also deletes the etcd snapshots in `.kiti/snapshots` (see
+[Clusters](clusters.md#snapshots-of-the-cluster-state-kubeadm-rke2)): copy them
+elsewhere first.
 
 ## Log file
 

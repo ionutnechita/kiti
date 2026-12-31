@@ -8,15 +8,18 @@
 pub mod kubeconfig;
 mod plugin;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use kiti_api::v1alpha1::Cluster;
+use kiti_api::v1alpha1::{Cluster, Node, Role};
 use kiti_capi::Capi;
 use kiti_config::{Finding, LoadedKit, Severity};
 use kiti_core::Workspace;
 use kiti_kind::{BuildOutcome, Kind};
 use kiti_kubeadm::Kubeadm;
-use kiti_nodes::{ClusterNode, ClusterOutcome, ClusterReport, UnknownHosts, connect_nodes};
+use kiti_nodes::{
+    ClusterNode, ClusterOutcome, ClusterReport, SnapshotReport, UnknownHosts, connect_nodes,
+    try_connect_nodes,
+};
 use kiti_rke2::Rke2;
 use kiti_service::{ClusterAccess, ExistingRecord};
 use secrecy::ExposeSecret as _;
@@ -506,6 +509,54 @@ pub async fn remove(
                 nodes: Vec::new(),
             })
         }
+    }
+}
+
+/// Save a snapshot of the cluster's etcd to `to` (a new file, or an existing
+/// directory; default: `.kiti/snapshots`). One healthy control plane is
+/// enough. The file holds every Secret of the cluster.
+pub async fn snapshot(
+    loaded: &LoadedKit,
+    to: Option<&Path>,
+    opts: Options,
+) -> Result<SnapshotReport, ClusterError> {
+    match provider(loaded)? {
+        Provider::Rke2(p) => {
+            let servers = reachable(loaded, opts, kiti_rke2::is_server).await?;
+            Ok(p.snapshot(&servers, to).await?)
+        }
+        Provider::Kubeadm(p) => {
+            let cps = reachable(loaded, opts, |n| n.has_role(Role::ControlPlane)).await?;
+            Ok(p.snapshot(&cps, to).await?)
+        }
+        _ => Err(ClusterError::Unsupported {
+            provider: loaded.kit.spec.cluster.provider_name(),
+            what: "take etcd snapshots (only `kubeadm` and `rke2` can)",
+        }),
+    }
+}
+
+/// Those of the nodes `pick` selects that can be reached; an error when none
+/// can.
+async fn reachable(
+    loaded: &LoadedKit,
+    opts: Options,
+    pick: impl Fn(&Node) -> bool,
+) -> Result<Vec<ClusterNode>, ClusterError> {
+    let mut up = Vec::new();
+    let mut last = None;
+    for r in try_connect_nodes(loaded, opts.unknown_hosts, pick).await {
+        match r {
+            Ok(n) => up.push(n),
+            Err(e) => {
+                tracing::warn!(error = %e, "a node cannot be reached");
+                last = Some(e);
+            }
+        }
+    }
+    match last {
+        Some(e) if up.is_empty() => Err(e.into()),
+        _ => Ok(up),
     }
 }
 

@@ -270,6 +270,40 @@ pub async fn connect_nodes(
         .collect())
 }
 
+/// The nodes `pick` selects, connected in parallel, in kit order. One that
+/// cannot be reached does not hide the others.
+pub async fn try_connect_nodes(
+    loaded: &LoadedKit,
+    unknown: UnknownHosts,
+    pick: impl Fn(&Node) -> bool,
+) -> Vec<Result<ClusterNode, InventoryError>> {
+    let nodes = &loaded.kit.spec.nodes;
+    let mut set = tokio::task::JoinSet::new();
+    let mut done = Vec::new();
+    for (i, n) in nodes.iter().enumerate().filter(|(_, n)| pick(n)) {
+        match ssh_config(n, nodes, &loaded.base_dir, unknown) {
+            Ok(cfg) => {
+                set.spawn(async move { (i, SshTransport::connect(cfg).await) });
+            }
+            Err(e) => done.push((i, Err(e))),
+        }
+    }
+    while let Some(joined) = set.join_next().await {
+        let (i, t) = match joined {
+            Ok(r) => r,
+            Err(e) => std::panic::resume_unwind(e.into_panic()),
+        };
+        let node = nodes[i].clone();
+        let connected = t.map(|t| ClusterNode {
+            remote: crate::Remote::new(node.name.clone(), Arc::new(t)),
+            node,
+        });
+        done.push((i, connected.map_err(InventoryError::from)));
+    }
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

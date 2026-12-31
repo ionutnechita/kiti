@@ -45,6 +45,8 @@ pub(crate) struct Fake {
     pub(crate) fail_on: Mutex<Option<String>>,
     /// The cluster's etcd, and the member that runs here.
     pub(crate) etcd: Option<(Etcd, u64)>,
+    /// Files arrive cut to this length.
+    pub(crate) cut: Mutex<Option<usize>>,
     /// `sudo` refuses: every command exits 1.
     pub(crate) no_sudo: bool,
 }
@@ -55,6 +57,14 @@ fn exit(code: i32, stdout: &str) -> Output {
         stdout: stdout.as_bytes().to_vec(),
         stderr: Vec::new(),
     }
+}
+
+/// A snapshot as etcd saves it: the database, then its SHA-256.
+pub(crate) fn saved() -> Vec<u8> {
+    let mut data = vec![7u8; 4096];
+    let sha = kiti_artifact::Digest::compute(kiti_artifact::Algorithm::Sha256, &data);
+    data.extend(hex::decode(sha.hex()).unwrap());
+    data
 }
 
 impl Fake {
@@ -198,6 +208,44 @@ impl Transport for Fake {
                 });
                 exit(0, if runs { "c1\n" } else { "" })
             }
+            [
+                "env",
+                _,
+                "crictl",
+                ..,
+                "etcdctl",
+                _,
+                _,
+                _,
+                _,
+                "-w",
+                "json",
+                "snapshot",
+                "save",
+                p,
+            ] => {
+                let mut files = self.files.lock().unwrap();
+                files.insert((*p).to_owned(), (saved(), 0o600));
+                test(true)
+            }
+            [
+                "env",
+                _,
+                "crictl",
+                ..,
+                "etcdutl",
+                "-w",
+                "json",
+                "snapshot",
+                "status",
+                p,
+            ] => {
+                assert!(self.has(p));
+                exit(
+                    0,
+                    r#"{"hash":1,"revision":42,"totalKey":9,"totalSize":4096,"version":"3.6.0"}"#,
+                )
+            }
             ["env", _, "crictl", .., "-w", "json", _, _]
             | ["env", _, "crictl", .., "remove", _] => {
                 let (e, id) = self.etcd.as_ref().unwrap();
@@ -237,12 +285,17 @@ impl Transport for Fake {
     }
 
     async fn get(&self, src: &Path, _: bool) -> Result<Vec<u8>, ExecError> {
-        Ok(self.files.lock().unwrap()[&*src.to_string_lossy()]
+        let mut data = self.files.lock().unwrap()[&*src.to_string_lossy()]
             .0
-            .clone())
+            .clone();
+        data.truncate(self.cut.lock().unwrap().unwrap_or(usize::MAX));
+        Ok(data)
     }
 
-    async fn get_file(&self, _: &Path, _: &Path, _: bool) -> Result<(), ExecError> {
-        unimplemented!("not used here")
+    async fn get_file(&self, src: &Path, dst: &Path, sudo: bool) -> Result<(), ExecError> {
+        let data = self.get(src, sudo).await?;
+        let mut file = kiti_exec::create_private(dst).unwrap();
+        std::io::Write::write_all(&mut file, &data).unwrap();
+        Ok(())
     }
 }

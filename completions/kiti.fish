@@ -186,20 +186,21 @@ complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from help" -f -a "provision" -d 'Network-boot the nodes and write `spec.os.image`; provisioned nodes are left alone'
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from help" -f -a "deprovision" -d 'Undeploy the nodes (no disk wipe) and forget them; stops Ironic when none is left'
 complete -c kiti -n "__fish_kiti_using_subcommand os; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
 json\t''"
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -l log-file -d 'Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default: `.kiti/logs/kiti.log` of the kit\'s workspace when it exists; `off` disables it' -r -F
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -s v -l verbose -d 'Increase log verbosity (-v info, -vv debug, -vvv trace)'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -s q -l quiet -d 'Only log errors'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -l no-log-file -d 'Write no log file, not even the workspace\'s (wins over `--log-file`)'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -s h -l help -d 'Print help'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -s V -l version -d 'Print version'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "build" -d 'Create the cluster, or bring it to the kit (install and join missing nodes)'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "join" -d 'Install and join the named nodes of the kit'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "remove" -d 'Delete the cluster, or with `--node` drain, delete and clean up single nodes'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "kubeconfig" -d 'Print the path of the cluster\'s admin kubeconfig, or export it'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "join-command" -d 'Print what a node kiti does not install needs to join the cluster'
-complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove kubeconfig join-command help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -l log-file -d 'Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default: `.kiti/logs/kiti.log` of the kit\'s workspace when it exists; `off` disables it' -r -F
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -s v -l verbose -d 'Increase log verbosity (-v info, -vv debug, -vvv trace)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -s q -l quiet -d 'Only log errors'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -l no-log-file -d 'Write no log file, not even the workspace\'s (wins over `--log-file`)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -s h -l help -d 'Print help'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -s V -l version -d 'Print version'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -f -a "build" -d 'Create the cluster, or bring it to the kit (install and join missing nodes)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -f -a "join" -d 'Install and join the named nodes of the kit'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -f -a "remove" -d 'Delete the cluster, or with `--node` drain, delete and clean up single nodes'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -f -a "snapshot" -d 'Save a snapshot of the cluster\'s etcd (kubeadm, RKE2)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -f -a "kubeconfig" -d 'Print the path of the cluster\'s admin kubeconfig, or export it'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -f -a "join-command" -d 'Print what a node kiti does not install needs to join the cluster'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and not __fish_seen_subcommand_from build join remove snapshot kubeconfig join-command help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from build" -s k -l kit -d 'Path to the kit file' -r -F
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from build" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
 json\t''"
@@ -233,6 +234,17 @@ complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subco
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from remove" -l no-log-file -d 'Write no log file, not even the workspace\'s (wins over `--log-file`)'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from remove" -s h -l help -d 'Print help'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from remove" -s V -l version -d 'Print version'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -s k -l kit -d 'Path to the kit file' -r -F
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -l to -d 'New file, or an existing directory to put it in; default: `.kiti/snapshots`' -r -F
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
+json\t''"
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -l log-file -d 'Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default: `.kiti/logs/kiti.log` of the kit\'s workspace when it exists; `off` disables it' -r -F
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -l accept-new-host-keys -d 'Trust and record SSH host keys of nodes not yet in `known_hosts` (a changed key is still rejected)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -s v -l verbose -d 'Increase log verbosity (-v info, -vv debug, -vvv trace)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -s q -l quiet -d 'Only log errors'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -l no-log-file -d 'Write no log file, not even the workspace\'s (wins over `--log-file`)'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from snapshot" -s V -l version -d 'Print version'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from kubeconfig" -s k -l kit -d 'Path to the kit file' -r -F
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from kubeconfig" -l export -d 'Write the kubeconfig to PATH (replaced, mode 0600)' -r -F
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from kubeconfig" -s o -l output -d 'Output format for command results' -r -f -a "text\t''
@@ -260,6 +272,7 @@ complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subco
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "build" -d 'Create the cluster, or bring it to the kit (install and join missing nodes)'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "join" -d 'Install and join the named nodes of the kit'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "remove" -d 'Delete the cluster, or with `--node` drain, delete and clean up single nodes'
+complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "snapshot" -d 'Save a snapshot of the cluster\'s etcd (kubeadm, RKE2)'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "kubeconfig" -d 'Print the path of the cluster\'s admin kubeconfig, or export it'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "join-command" -d 'Print what a node kiti does not install needs to join the cluster'
 complete -c kiti -n "__fish_kiti_using_subcommand cluster; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
@@ -542,6 +555,7 @@ complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcomma
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "build" -d 'Create the cluster, or bring it to the kit (install and join missing nodes)'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "join" -d 'Install and join the named nodes of the kit'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "remove" -d 'Delete the cluster, or with `--node` drain, delete and clean up single nodes'
+complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "snapshot" -d 'Save a snapshot of the cluster\'s etcd (kubeadm, RKE2)'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "kubeconfig" -d 'Print the path of the cluster\'s admin kubeconfig, or export it'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from cluster" -f -a "join-command" -d 'Print what a node kiti does not install needs to join the cluster'
 complete -c kiti -n "__fish_kiti_using_subcommand help; and __fish_seen_subcommand_from service" -f -a "list" -d 'Catalog services, what the kit selects, and what is installed'

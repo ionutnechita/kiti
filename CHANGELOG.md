@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 - `kiti service deploy --dry-run` names the objects a deploy would create, change and delete,
   also for services and extension sets it would remove, and what would stay (`-o json`:
   `changes`, `removals`, `notes`).
+- `kiti cluster snapshot [--to PATH]` (kubeadm, RKE2): a verified, private copy of the cluster's
+  etcd on the Day-0 host, taken on a healthy control plane.
 
 ### Security
 - A registry's login is only sent to that registry's own scheme, host and port: not to another

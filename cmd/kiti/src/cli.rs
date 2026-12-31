@@ -152,7 +152,8 @@ impl Command {
             Self::Cluster(
                 ClusterCommand::Build { args, .. }
                 | ClusterCommand::Join { args, .. }
-                | ClusterCommand::Remove { args, .. },
+                | ClusterCommand::Remove { args, .. }
+                | ClusterCommand::Snapshot { args, .. },
             ) => Kit(&args.kit.file),
             Self::Cluster(ClusterCommand::Kubeconfig(a)) => Kit(&a.kit.file),
             Self::Cluster(ClusterCommand::JoinCommand(a)) => Kit(&a.kit.file),
@@ -352,6 +353,20 @@ pub(crate) enum ClusterCommand {
         /// Node to remove (repeatable); it must still be listed in `spec.nodes`.
         #[arg(long = "node", value_name = "NAME")]
         nodes: Vec<String>,
+    },
+
+    /// Save a snapshot of the cluster's etcd (kubeadm, RKE2).
+    ///
+    /// It is taken on a healthy control plane, copied to this host and
+    /// verified. The file holds every Secret of the cluster: keep it
+    /// private.
+    Snapshot {
+        #[command(flatten)]
+        args: ClusterArgs,
+        /// New file, or an existing directory to put it in; default:
+        /// `.kiti/snapshots`.
+        #[arg(long, value_name = "PATH")]
+        to: Option<PathBuf>,
     },
 
     /// Print the path of the cluster's admin kubeconfig, or export it.

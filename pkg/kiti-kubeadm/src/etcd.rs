@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use kiti_exec::{Cmd, Output};
-use kiti_nodes::{ClusterNode, Remote};
+use kiti_nodes::{ClusterNode, NodesError, Remote};
 use serde::Deserialize;
 
 use crate::render::CRI_SOCKET;
@@ -17,6 +17,8 @@ use crate::{KubeadmError, PATH};
 
 const LOCAL: &str = "https://127.0.0.1:2379";
 const TIMEOUT: Duration = Duration::from_mins(1);
+/// For what reads or writes the whole database.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// One entry of `etcdctl member list -w json`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -153,14 +155,19 @@ fn unclear(node: &str, reason: impl Into<String>) -> KubeadmError {
     }
 }
 
-/// `etcdctl <args>` against `endpoints` in the node's running etcd
-/// container.
-async fn etcdctl(r: &Remote, endpoints: &str, args: &[&str]) -> Result<Output, KubeadmError> {
-    let crictl = |args: &[&str]| {
-        let mut argv = vec!["env", PATH, "crictl", "--runtime-endpoint", CRI_SOCKET];
-        argv.extend_from_slice(args);
-        Cmd::new(argv).sudo(true).timeout(TIMEOUT)
-    };
+/// `crictl <args>` on the node.
+pub(crate) fn crictl(args: &[&str]) -> Cmd {
+    let mut argv = vec!["env", PATH, "crictl", "--runtime-endpoint", CRI_SOCKET];
+    argv.extend_from_slice(args);
+    Cmd::new(argv).sudo(true).timeout(TIMEOUT)
+}
+
+/// Run `args` in the node's running etcd container.
+async fn in_container(
+    r: &Remote,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, KubeadmError> {
     let ps = r
         .exec(crictl(&[
             "ps", "--name", "^etcd$", "--state", "Running", "-q",
@@ -170,10 +177,22 @@ async fn etcdctl(r: &Remote, endpoints: &str, args: &[&str]) -> Result<Output, K
     let Some(container) = ps.split_whitespace().next() else {
         return Err(unclear(&r.name, "no etcd container runs"));
     };
+    let mut argv = vec!["exec", container];
+    argv.extend_from_slice(args);
+    let out = r.transport.exec(&crictl(&argv).timeout(timeout)).await;
+    Ok(out.map_err(kiti_nodes::NodesError::from)?)
+}
+
+/// `etcdctl <args>` against `endpoints` in the node's running etcd
+/// container.
+async fn etcdctl(
+    r: &Remote,
+    endpoints: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, KubeadmError> {
     let endpoints = format!("--endpoints={endpoints}");
     let mut argv = vec![
-        "exec",
-        container,
         "etcdctl",
         &endpoints,
         "--cacert=/etc/kubernetes/pki/etcd/ca.crt",
@@ -183,8 +202,7 @@ async fn etcdctl(r: &Remote, endpoints: &str, args: &[&str]) -> Result<Output, K
         "json",
     ];
     argv.extend_from_slice(args);
-    let out = r.transport.exec(&crictl(&argv)).await;
-    Ok(out.map_err(kiti_nodes::NodesError::from)?)
+    in_container(r, &argv, timeout).await
 }
 
 fn stderr(out: &Output) -> String {
@@ -194,7 +212,7 @@ fn stderr(out: &Output) -> String {
 /// The members, asked from the etcd member on `r`. etcd answers this only
 /// with a quorum, and a learner not at all.
 async fn members(r: &Remote) -> Result<Vec<Member>, KubeadmError> {
-    let out = etcdctl(r, LOCAL, &["member", "list"]).await?;
+    let out = etcdctl(r, LOCAL, &["member", "list"], TIMEOUT).await?;
     if !out.success() {
         return Err(unclear(
             &r.name,
@@ -219,7 +237,7 @@ pub(crate) async fn view(r: &Remote) -> Result<View, KubeadmError> {
         return Err(unclear(&r.name, "no etcd member has a client URL"));
     }
     // Exits non-zero when one is unhealthy, with the same answer.
-    let out = etcdctl(r, &urls.join(","), &["endpoint", "health"]).await?;
+    let out = etcdctl(r, &urls.join(","), &["endpoint", "health"], TIMEOUT).await?;
     let health: Vec<Health> = serde_json::from_slice(&out.stdout).map_err(|e| {
         unclear(
             &r.name,
@@ -254,7 +272,7 @@ pub(crate) async fn ask<'a>(
 /// gone afterwards.
 pub(crate) async fn remove(r: &Remote, id: u64) -> Result<(), KubeadmError> {
     let hex = format!("{id:x}");
-    let out = etcdctl(r, LOCAL, &["member", "remove", &hex]).await?;
+    let out = etcdctl(r, LOCAL, &["member", "remove", &hex], TIMEOUT).await?;
     if members(r).await?.iter().any(|m| m.id == id) {
         return Err(unclear(
             &r.name,
@@ -264,12 +282,45 @@ pub(crate) async fn remove(r: &Remote, id: u64) -> Result<(), KubeadmError> {
     Ok(())
 }
 
+/// Save a snapshot of the member on `r` at `path`, which its container must
+/// see, check it and return its revision.
+pub(crate) async fn save(r: &Remote, path: &str) -> Result<i64, KubeadmError> {
+    #[derive(Deserialize)]
+    struct Status {
+        revision: i64,
+    }
+    let failed = |what: &str, out: &Output| {
+        KubeadmError::Nodes(NodesError::Exec(kiti_exec::ExecError::Failed {
+            target: r.name.clone(),
+            argv: what.to_owned(),
+            code: out.code,
+            stderr: stderr(out),
+        }))
+    };
+    let out = etcdctl(r, LOCAL, &["snapshot", "save", path], SNAPSHOT_TIMEOUT).await?;
+    if !out.success() {
+        return Err(failed("etcdctl snapshot save", &out));
+    }
+    // Reads the whole database, checking its structure.
+    let status = ["etcdutl", "-w", "json", "snapshot", "status", path];
+    let out = in_container(r, &status, SNAPSHOT_TIMEOUT).await?;
+    match serde_json::from_slice::<Status>(&out.stdout) {
+        Ok(s) if out.success() => Ok(s.revision),
+        _ => Err(failed("etcdutl snapshot status", &out)),
+    }
+}
+
+/// The value of `flag` in etcd's static pod manifest.
+pub(crate) fn manifest_flag<'a>(manifest: &'a str, flag: &str) -> Option<&'a str> {
+    manifest.lines().find_map(|l| {
+        let value = l.trim().strip_prefix("- --")?.strip_prefix(flag)?;
+        value.strip_prefix('=').map(str::trim)
+    })
+}
+
 /// The `--name` in etcd's static pod manifest.
 pub(crate) fn manifest_name(manifest: &str) -> Option<&str> {
-    manifest
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("- --name="))
-        .map(str::trim)
+    manifest_flag(manifest, "name")
 }
 
 #[cfg(test)]
