@@ -232,6 +232,16 @@ impl Mgmt {
         self.objects.lock().unwrap()[&key]["spec"]["replicas"].clone()
     }
 
+    /// Set the workers' replicas without touching Machines.
+    pub(crate) fn scale_to(&self, replicas: usize) {
+        let name = crate::render::workers_name("edge");
+        self.put(
+            "machinedeployments",
+            &name,
+            json!({"spec": {"replicas": replicas}}),
+        );
+    }
+
     /// The kit listing `cp-1` and `workers`.
     pub(crate) fn capi(&self, workers: &[&str]) -> Capi {
         let kubeconfig = json!({

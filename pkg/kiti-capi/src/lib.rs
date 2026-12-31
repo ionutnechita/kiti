@@ -756,6 +756,7 @@ impl Capi {
         let scales = self.scales(&kube, staying).await?;
         let all = self.machines(&kube).await?;
         let mut going = Vec::new();
+        let mut free = Vec::new();
         for n in &removing {
             let host = kube
                 .get(&self.object("metal3.io/v1alpha1", "BareMetalHost", &n.name))
@@ -767,8 +768,12 @@ impl Capi {
                 reason,
             };
             let Some(m3m) = status::metal3_machine_of(&host) else {
+                if host["spec"]["consumerRef"].is_null() {
+                    free.push(*n);
+                    continue;
+                }
                 return Err(failed(
-                    "not used by a Machine yet; wait for `kiti cluster build` to finish; if it never gets one, see \"A machine that never gets a host\" in doc/clusters.md".into(),
+                    "in use, but not by a Metal3Machine (`spec.consumerRef`)".into(),
                 ));
             };
             let machine = kube
@@ -791,6 +796,15 @@ impl Capi {
         }
         // Nothing listed is in the cluster: leave replicas alone.
         if !removing.is_empty() {
+            // Without a Machine and with replicas already down, only the host
+            // is left of an interrupted removal.
+            if let Some(n) = free.iter().find(|n| is_awaited(&scales, &going, n)) {
+                return Err(CapiError::Failed {
+                    object: format!("BareMetalHost {}", n.name),
+                    reason: "not used by a Machine yet; wait for `kiti cluster build` to finish; if it never gets one, see \"A machine that never gets a host\" in doc/clusters.md"
+                        .into(),
+                });
+            }
             check_scale_down(&scales, &going, &all)?;
             let machines: Vec<ObjectRef> = going
                 .iter()
@@ -982,6 +996,19 @@ fn is_marked(machine: &Value) -> bool {
 
 fn is_deleting(machine: &Value) -> bool {
     !machine["metadata"]["deletionTimestamp"].is_null()
+}
+
+/// Whether a host without a Machine may still get one: its role has more
+/// replicas to give up than the Machines `going` account for.
+fn is_awaited(scales: &[Scale], going: &[(Role, &Value)], host: &Node) -> bool {
+    let role = render::role(host);
+    let leaving = going
+        .iter()
+        .filter(|(r, m)| *r == role && !is_deleting(m))
+        .count();
+    scales
+        .iter()
+        .any(|s| s.role == role && s.live.saturating_sub(s.target) > leaving)
 }
 
 /// Whether scaling to the targets deletes exactly the Machines `going`:
@@ -1356,6 +1383,67 @@ mod tests {
         // Cluster API wants to replace the one being deleted.
         assert!(!check(3, 2, &deleting));
         assert!(!check(4, 2, &fresh));
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_removal_is_finished() {
+        let m = Mgmt::start(&["w-1", "w-2", "w-3"]).await;
+        let kit = m.capi(&["w-1", "w-2", "w-3"]);
+        // Scaled down, the Machine is gone, then kiti was stopped.
+        m.objects.lock().unwrap().remove("machines/w-2");
+        m.put("baremetalhosts", "w-2", json!({"spec": {}}));
+        m.scale_to(2);
+        // Another node cannot go first: its replica would not be given up.
+        let e = kit.remove_nodes(&["w-3".into()]).await.unwrap_err();
+        assert!(matches!(e, CapiError::ScaleDown { .. }), "{e}");
+        let r = kit.remove_nodes(&["w-2".into()]).await.unwrap();
+        assert_eq!(r.outcome, ClusterOutcome::Changed);
+        assert!(!m.has("baremetalhosts/w-2"));
+        assert!(m.has("machines/w-1") && m.has("machines/w-3"));
+        assert_eq!(m.workers(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_host_still_waiting_for_its_machine_is_kept() {
+        let m = Mgmt::start(&["w-1", "w-2"]).await;
+        let kit = m.capi(&["w-1", "w-2"]);
+        // Two workers wanted, w-2 not picked yet.
+        m.objects.lock().unwrap().remove("machines/w-2");
+        m.put("baremetalhosts", "w-2", json!({"spec": {}}));
+        let e = kit.remove_nodes(&["w-2".into()]).await.unwrap_err();
+        assert!(e.to_string().contains("not used by a Machine yet"), "{e}");
+        assert!(m.has("baremetalhosts/w-2"));
+        assert_eq!(m.workers(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_host_used_by_something_else_is_kept() {
+        let m = Mgmt::start(&["w-1", "w-2"]).await;
+        let kit = m.capi(&["w-1", "w-2"]);
+        m.objects.lock().unwrap().remove("machines/w-2");
+        m.put(
+            "baremetalhosts",
+            "w-2",
+            json!({"spec": {"consumerRef": {"kind": "Other", "name": "x"}}}),
+        );
+        m.scale_to(1);
+        let e = kit.remove_nodes(&["w-2".into()]).await.unwrap_err();
+        assert!(e.to_string().contains("in use"), "{e}");
+        assert!(m.has("baremetalhosts/w-2"));
+    }
+
+    #[tokio::test]
+    async fn a_host_without_cluster_objects_is_deleted() {
+        let m = Mgmt::start(&["w-1", "w-2"]).await;
+        let kit = m.capi(&["w-1", "w-2"]);
+        // The build stopped after the hosts, before the cluster's objects.
+        m.objects
+            .lock()
+            .unwrap()
+            .retain(|k, _| k.starts_with("baremetalhosts/"));
+        m.put("baremetalhosts", "w-2", json!({"spec": {}}));
+        kit.remove_nodes(&["w-2".into()]).await.unwrap();
+        assert!(!m.has("baremetalhosts/w-2") && m.has("baremetalhosts/w-1"));
     }
 
     #[tokio::test]

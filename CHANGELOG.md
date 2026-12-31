@@ -54,6 +54,8 @@ All notable changes to this project are documented here. The format follows
 - KIND: when `kind create cluster` is killed or times out, the next `cluster build` stops and
   asks for `cluster remove`, instead of reporting the incomplete cluster as unchanged or as
   somebody else's.
+- Cluster API: an interrupted `cluster remove --node` can be run again and finishes. It used
+  to stop at a host "not used by a Machine yet".
 
 ## [0.1.0] - 2026-12-25
 

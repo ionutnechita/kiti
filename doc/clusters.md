@@ -384,7 +384,8 @@ host. Put its entry back, run `remove --node`, then delete the entry.
 A node keeps the role it was installed with: to change it, remove the node, then
 change its roles and build. `build` and `join` never lower the number of machines
 of a role, and `remove --node` lowers it only by the machines it marks for
-deletion; anything else is refused.
+deletion; anything else is refused. An interrupted `remove --node` is finished by
+running it again.
 `kiti cluster remove` deletes the cluster, waits until every host is
 deprovisioned, then stops Ironic and deletes the management cluster.
 
