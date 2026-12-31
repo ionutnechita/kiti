@@ -110,7 +110,9 @@ spec:
   so one that a failed or interrupted run did not deliver is delivered, or
   warned about, by the next run that mirrors images. With Cluster API the
   record keeps the registries the first machines were installed with, so the
-  warning above is repeated on later runs.
+  warning above is repeated on later runs. A cluster built by kiti 0.1.0 has no
+  record: the warning then names every registry outside the built-in list, also
+  those its machines know.
 - With more than one control-plane node, `kind` runs a load balancer in front
   of them (`docker.io/envoyproxy/envoy:v1.36.2`, the image the pinned `kind`
   names). kiti pins it by digest and treats it like the node image:
