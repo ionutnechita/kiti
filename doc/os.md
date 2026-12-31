@@ -168,8 +168,10 @@ kiti downloads the archive's signed `InRelease` files of `noble`,
 indices they list (checked against their SHA256). In a throwaway container of a
 pinned Ubuntu 24.04 image without network or capabilities, it checks each
 `InRelease` with `gpgv` against the distribution keyring and lets apt pick the
-packages and their whole dependency closure (with recommends). Each `.deb` is
-downloaded and checked against the SHA256 of its index entry.
+packages and their whole dependency closure (with recommends). An `InRelease`
+is kept for later builds only after that check; one whose signature is bad is
+downloaded again by the next build. Each `.deb` is downloaded and checked
+against the SHA256 of its index entry.
 
 The nodes get a partial archive at
 `https://<address>:6385/images/apt-<snapshot>/`: the `InRelease` files

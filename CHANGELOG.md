@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 - An object whose status a controller updated while kiti applied it is reported as unchanged,
   not as configured.
 - A token server stating a huge, negative or malformed token lifetime no longer stops kiti.
+- `packageMirror`: a proxy's login page or a badly signed `InRelease` is no longer kept and
+  reused by every later build.
 
 ## [0.1.0] - 2026-12-25
 

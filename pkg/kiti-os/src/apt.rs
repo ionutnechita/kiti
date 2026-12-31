@@ -31,6 +31,11 @@ pub const NODE_CA: &str = "/etc/apt/kiti-mirror-ca.crt";
 /// keyring are the distribution's.
 pub const RESOLVER_IMAGE: &str = "docker.io/library/ubuntu:noble-20261214@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09";
 
+/// Exit code of [`resolver_script`] when `gpgv` refuses the first suite's
+/// signature; one more for each further suite. A check that could not run
+/// (no keyring, `gpgv` missing or killed) ends with 1.
+const BAD_SIGNATURE: usize = 70;
+
 /// Debian architecture of a Rust `std::env::consts::ARCH`, for the
 /// architectures the archive at [`ARCHIVE`] carries.
 pub fn deb_arch(arch: &str) -> Option<&'static str> {
@@ -233,6 +238,12 @@ pub fn valid_pool_path(p: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/._+~-%".contains(&b))
 }
 
+/// The suite whose signature check ended [`resolver_script`] with `code`.
+pub fn badly_signed(code: i64) -> Option<&'static str> {
+    let n = usize::try_from(code).ok()?.checked_sub(BAD_SIGNATURE)?;
+    SUITES.get(n).copied()
+}
+
 /// The shell script the resolver container runs, with the architecture
 /// and the packages as its arguments (`$1`, `$2…`). It checks each
 /// `InRelease` against the distribution keyring, then lets apt read the
@@ -245,7 +256,19 @@ pub fn resolver_script() -> String {
     format!(
         r#"set -eu
 arch=$1; shift
-for s in {suites}; do gpgv --keyring {KEYRING} /mirror/dists/$s/InRelease; done
+bad={BAD_SIGNATURE}
+test -r {KEYRING}
+for s in {suites}; do
+  f=/mirror/dists/$s/InRelease
+  test -r "$f"
+  rc=0; gpgv --keyring {KEYRING} "$f" || rc=$?
+  case $rc in
+    0) ;;
+    1|2) exit $bad ;;
+    *) echo "gpgv did not run to its end (exit code $rc)" >&2; exit 1 ;;
+  esac
+  bad=$((bad+1))
+done
 w=/work/apt
 rm -rf "$w"; mkdir -p "$w/lists/partial" "$w/cache/archives/partial" "$w/etc/apt.conf.d" "$w/etc/preferences.d" "$w/etc/sources.list.d"
 : > "$w/status"
