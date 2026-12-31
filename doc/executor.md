@@ -55,7 +55,7 @@ leaves machines half-configured.
 | `run` | `argv`, `sudo`, `env`, `timeout` | no shell; each element is one argument |
 | `script` | `script`, `sudo`, `env`, `timeout` | runs `sh -euc <script>` (errors and unset variables abort) |
 | `put` | `dst`, `content` \| `src`, `mode`, `sudo` | atomic write; `src` is relative to the spec file |
-| `fetch` | `src`, `dst`, `sudo` | copies to the Day-0 host; `dst` relative to the spec file |
+| `fetch` | `src`, `dst`, `sudo` | copies to the Day-0 host; `dst` relative to the spec file, written with mode 0600 (readable by the user running kiti only) |
 | `pushImage` | `archive` or `localImage`, `image`, `sudo` | `archive`: copies an image archive (`docker save`, `podman save` or an OCI layout tarball, one image) from the target; `localImage` (Day-0 steps only): exports an image from the Day-0 host's Docker or Podman, e.g. after a local `docker build`. Either way it is pushed into the Day-0 registry as `image`; the target needs no registry credentials |
 
 `sudo` uses `sudo -n` (never prompts). Over SSH, arguments are quoted so that values reach

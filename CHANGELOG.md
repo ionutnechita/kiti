@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Files copied by the executor's `fetch` are private to the user running kiti (mode 0600, was
+  0644).
+
 ### Fixed
 - A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,
   as in Helm.

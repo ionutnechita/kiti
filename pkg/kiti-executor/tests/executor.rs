@@ -201,6 +201,7 @@ async fn dry_run_renders_without_executing() {
 
 #[tokio::test]
 async fn put_and_fetch() {
+    use std::os::unix::fs::PermissionsExt as _;
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("local.txt"), "from-src").unwrap();
     let s = spec(
@@ -227,6 +228,9 @@ async fn put_and_fetch() {
         std::fs::read_to_string(d.path().join("copied")).unwrap(),
         "from-src"
     );
+    // What was fetched may be a credential: private to the operator.
+    let fetched = std::fs::metadata(d.path().join("out/cp-1.txt")).unwrap();
+    assert_eq!(fetched.permissions().mode() & 0o777, 0o600);
 }
 
 #[tokio::test]

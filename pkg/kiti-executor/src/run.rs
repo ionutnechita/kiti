@@ -299,7 +299,8 @@ impl Action {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| format!("{}: {e}", parent.display()))?;
                 }
-                kiti_core::fs::write_atomic(&dst, &data, kiti_core::fs::MODE_PUBLIC)
+                // It may be a credential (an admin kubeconfig, a key).
+                kiti_core::fs::write_atomic(&dst, &data, kiti_core::fs::MODE_SECRET)
                     .map_err(|e| format!("{}: {e}", dst.display()))
             }
             Self::PushImage {
