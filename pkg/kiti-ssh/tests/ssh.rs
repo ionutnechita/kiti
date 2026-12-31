@@ -610,6 +610,20 @@ async fn put_and_get_with_sudo() {
     assert_eq!(t.get(&dst, true).await.unwrap(), b"secret");
 }
 
+#[tokio::test]
+async fn put_does_not_write_into_a_directory_at_the_destination() {
+    let f = fixture().await;
+    let t = f.connect().await;
+    let d = tempfile::tempdir().unwrap();
+    let dst = d.path().join("dir");
+    std::fs::create_dir(&dst).unwrap();
+    for sudo in [false, true] {
+        assert!(t.put(b"x", &dst, 0o600, sudo).await.is_err(), "sudo {sudo}");
+        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+}
+
 fn mode(p: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::metadata(p).unwrap().permissions().mode() & 0o7777

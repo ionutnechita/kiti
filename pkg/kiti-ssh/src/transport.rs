@@ -31,15 +31,15 @@ const SUDO_PLACE: &str = r#"set -e
 dir=$(dirname -- "$2")
 t=$(mktemp -- "$dir/.kiti.XXXXXXXXXX")
 trap 'rm -f -- "$t"' EXIT
-install -m "$3" -- "$1" "$t"
-mv -f -- "$t" "$2"
+install -T -m "$3" -- "$1" "$t"
+mv -fT -- "$t" "$2"
 trap - EXIT
 rm -f -- "$1""#;
 
 /// Same, unprivileged: the temporary file is already next to `$2`.
 const USER_PLACE: &str = r#"set -e
 chmod "$3" -- "$1"
-mv -f -- "$1" "$2""#;
+mv -fT -- "$1" "$2""#;
 
 /// Errors raised inside the russh client handler.
 #[derive(Debug)]

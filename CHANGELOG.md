@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
   0644).
 - The kubeadm bootstrap token and certificate key, and a login of the user's container auth
   file once it is used, are masked in logs and error messages.
+- Files written as root on the Day-0 host go through an unpredictable temporary name, removed
+  when a step fails. A directory found at the destination is an error, there and over SSH.
 
 ### Fixed
 - A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,

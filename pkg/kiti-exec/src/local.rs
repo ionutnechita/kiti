@@ -35,6 +35,33 @@ impl Local {
     }
 }
 
+/// Writes the `$3` bytes on stdin to `$1` with octal mode `$2`, as root.
+///
+/// `mktemp` creates the temporary file (0600) under a name nobody can
+/// prepare, next to the destination so that the final `mv` is atomic. The
+/// owner of the directory can still swap that name for a symlink, so the
+/// content goes through `install`, which replaces the name instead of
+/// writing (and changing the mode) through it. `-T` never puts a file
+/// *into* a directory found under either name. Short input (kiti was
+/// stopped) is not placed. The signal trap is for shells that skip the
+/// `EXIT` trap when a signal ends them.
+const PLACE: &str = r#"set -e
+dir=$(dirname -- "$1")
+trap 'exit 1' HUP INT TERM
+t=$(mktemp -- "$dir/.kiti.XXXXXXXXXX")
+trap 'rm -f -- "$t"' EXIT
+install -T -m "$2" -- /dev/stdin "$t"
+[ "$(wc -c < "$t")" -eq "$3" ]
+mv -fT -- "$t" "$1"
+trap - EXIT"#;
+
+fn place(data: &[u8], dst: &Path, mode: u32) -> Cmd {
+    let mode = format!("{:o}", mode & 0o7777);
+    let dst = dst.to_string_lossy();
+    let size = data.len().to_string();
+    Cmd::new(["sh", "-c", PLACE, "sh", &*dst, &mode, &size]).stdin(data)
+}
+
 #[async_trait]
 impl Transport for Local {
     fn target(&self) -> &str {
@@ -105,19 +132,7 @@ impl Transport for Local {
             .expect("write task panicked")
             .map_err(|e| self.io(format!("writing {}", dst.display()), e));
         }
-        // As root: stream through `install`, which creates the file with the mode set.
-        let dst_s = dst.to_string_lossy().into_owned();
-        let tmp = format!("{dst_s}.kiti-tmp");
-        let mode_s = format!("{mode:o}");
-        self.run(
-            &Cmd::new(["install", "-m", mode_s.as_str(), "/dev/stdin", tmp.as_str()])
-                .sudo(true)
-                .stdin(data),
-        )
-        .await?;
-        self.run(&Cmd::new(["mv", "-f", "--", tmp.as_str(), dst_s.as_str()]).sudo(true))
-            .await?;
-        Ok(())
+        self.run(&place(data, dst, mode).sudo(true)).await.map(drop)
     }
 
     async fn get(&self, src: &Path, sudo: bool) -> Result<Vec<u8>, ExecError> {
@@ -218,6 +233,117 @@ mod tests {
         let l = Local::default();
         l.put(b"data", &p, 0o600, false).await.unwrap();
         assert_eq!(l.get(&p, false).await.unwrap(), b"data");
+    }
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[tokio::test]
+    async fn placing_as_root_ignores_what_others_prepared() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let l = Local::default();
+        let dst = d.path().join("f");
+        // Another user guessed the temporary name.
+        std::fs::create_dir(d.path().join("f.kiti-tmp")).unwrap();
+        l.run(&place(b"data", &dst, 0o640)).await.unwrap();
+        assert!(
+            dst.is_file(),
+            "the prepared directory took the file's place"
+        );
+        assert_eq!(std::fs::read(&dst).unwrap(), b"data");
+        let mode = std::fs::metadata(&dst).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o640);
+        l.run(&place(b"new", &dst, 0o600)).await.unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        assert_eq!(names(d.path()), ["f", "f.kiti-tmp"]);
+    }
+
+    #[tokio::test]
+    async fn a_symlink_swapped_in_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let (bin, home) = (d.path().join("bin"), d.path().join("home"));
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, "secret").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The directory's owner wins the race right after `mktemp`.
+        let mktemp = bin.join("mktemp");
+        let script = format!(
+            "#!/bin/sh\nln -s '{}' '{1}/.kiti.x' && echo '{1}/.kiti.x'\n",
+            victim.display(),
+            home.display()
+        );
+        std::fs::write(&mktemp, script).unwrap();
+        std::fs::set_permissions(&mktemp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let dst = home.join("f");
+        Local::default()
+            .run(&place(b"data", &dst, 0o644).env("PATH", path))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"data");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"secret");
+        let mode = std::fs::metadata(&victim).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!dst.is_symlink());
+    }
+
+    #[tokio::test]
+    async fn short_input_does_not_replace_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dst = d.path().join("f");
+        std::fs::write(&dst, "old").unwrap();
+        let cut = place(b"new content", &dst, 0o600).stdin("new");
+        assert!(Local::default().run(&cut).await.is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"old");
+        assert_eq!(names(d.path()), ["f"]);
+    }
+
+    #[test]
+    fn a_stopped_placement_leaves_no_temporary_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let cmd = place(b"new content", &d.path().join("f"), 0o644);
+        let mut child = std::process::Command::new(&cmd.argv[0])
+            .args(&cmd.argv[1..])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        while names(d.path()).is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let tmp = d.path().join(&names(d.path())[0]);
+        let mode = std::fs::metadata(tmp).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o600, "private until complete");
+        let killed = std::process::Command::new("kill")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        drop(child.stdin.take());
+        assert!(!child.wait().unwrap().success());
+        assert!(names(d.path()).is_empty(), "{:?}", names(d.path()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_placement_leaves_no_temporary_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dst = d.path().join("dir");
+        std::fs::create_dir(&dst).unwrap();
+        let l = Local::default();
+        assert!(l.run(&place(b"data", &dst, 0o600)).await.is_err());
+        assert_eq!(names(d.path()), ["dir"]);
+        assert!(names(&dst).is_empty(), "{:?}", names(&dst));
     }
 
     #[test]
