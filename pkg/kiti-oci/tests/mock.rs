@@ -728,3 +728,78 @@ async fn a_followed_redirect_carries_the_login_only_within_the_origin() {
     let reqs = cdn.received_requests().await.unwrap();
     assert!(!reqs[0].headers.contains_key("authorization"));
 }
+
+/// A registry that takes any `Basic` login, or asks for a token.
+async fn registry_with_login(challenge: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-of-mock"}"#))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(header_exists("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"a/b","tags":[]}"#))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let challenge = challenge.replace("{server}", &server.uri());
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", challenge.as_str()),
+        )
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn an_auth_file_login_is_masked_once_used() {
+    use base64::Engine as _;
+    let json_key = r#"{
+  "type": "service_account",
+  "project_id": "my-edge-project",
+  "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0B\n-----END PRIVATE KEY-----\n",
+  "token_uri": "https://oauth2.googleapis.com/token"
+}"#;
+    let shown = |s: &str| kiti_core::redact::redact(s).into_owned();
+    for (user, password, challenge, secret) in [
+        ("u", "basic-pw-42", r#"Basic realm="r""#, "basic-pw-42"),
+        (
+            "u",
+            "token-pw-43",
+            r#"Bearer realm="{server}/token""#,
+            "token-pw-43",
+        ),
+        (
+            "_json_key",
+            json_key,
+            r#"Basic realm="r""#,
+            "MIIEvQIBADANBgkqhkiG9w0B",
+        ),
+    ] {
+        let server = registry_with_login(challenge).await;
+        let auth = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+        let file = serde_json::json!({"auths": {
+            host(&server): {"auth": auth},
+            "other.example": {"username": "x", "password": "cluster"},
+        }});
+        let mut o = opts(&server);
+        o.credentials = kiti_oci::parse_auth_file(
+            file.to_string().as_bytes(),
+            std::path::Path::new("auth.json"),
+        )
+        .unwrap();
+        let line = format!("rejected {secret} for {user}");
+        assert_eq!(shown(&line), line, "masked before use");
+        let client = Client::new(o).unwrap();
+        client.list_tags(&repo(&server)).await.unwrap();
+        assert_eq!(shown(&line), format!("rejected *** for {user}"));
+        // Neither another registry's login nor ordinary lines of a key file.
+        for plain in ["kiti-cluster-1", r#"  "type": "service_account","#] {
+            assert_eq!(shown(plain), plain);
+        }
+    }
+}

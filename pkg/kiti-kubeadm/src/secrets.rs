@@ -9,7 +9,7 @@ use base64::Engine as _;
 use kiti_artifact::{Algorithm, Digest};
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::json;
 
 use crate::KubeadmError;
@@ -100,6 +100,9 @@ pub(crate) fn join_secrets(
         return Err(KubeadmError::BadToken);
     }
     let certificate_key = load_or_generate(&certificate_key_file(ws), new_certificate_key)?;
+    for v in [&token, &certificate_key] {
+        kiti_core::redact::register(&SecretString::from(v.clone()));
+    }
     Ok(JoinSecrets {
         token,
         certificate_key,
@@ -191,6 +194,20 @@ mod tests {
         forget(&ws).unwrap();
         assert!(!token_file(&ws).exists());
         forget(&ws).unwrap();
+    }
+
+    #[test]
+    fn join_secrets_are_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path());
+        ensure_dir(&secrets_dir(&ws), MODE_DIR_PRIVATE).unwrap();
+        // One secret read back, one generated.
+        std::fs::write(token_file(&ws), "zyxwvu.9876543210zyxwvu\n").unwrap();
+        let s = join_secrets(&ws, None, dir.path()).unwrap();
+        for v in [&s.token, &s.certificate_key] {
+            let shown = kiti_core::redact::redact_owned(format!("unknown value {v} given"));
+            assert!(!shown.contains(v.as_str()), "a join secret is not redacted");
+        }
     }
 
     #[test]

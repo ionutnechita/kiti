@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 /// Credentials for one registry.
 #[derive(Clone)]
@@ -29,6 +29,18 @@ impl Credentials {
         Self {
             username: username.into(),
             password,
+        }
+    }
+
+    /// Mask the password in output. Of a key file (a JSON object, as with
+    /// the user `_json_key`) that is the private key: its other lines are
+    /// ordinary text.
+    pub(crate) fn mask(&self) {
+        let file: Option<serde_json::Map<String, serde_json::Value>> =
+            serde_json::from_str(self.password.expose_secret()).ok();
+        match file.as_ref().and_then(|f| f.get("private_key")?.as_str()) {
+            Some(key) => kiti_core::redact::register(&SecretString::from(key)),
+            None => kiti_core::redact::register(&self.password),
         }
     }
 }

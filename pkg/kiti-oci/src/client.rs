@@ -1178,7 +1178,11 @@ impl Stream for BlobStream {
     }
 }
 
+/// The `Basic` value of a login. The password is masked in output from now
+/// on, not from when it was read: an auth file also holds logins of
+/// registries kiti never talks to, whose passwords may be common words.
 fn basic(c: &Credentials) -> String {
+    c.mask();
     let raw = format!("{}:{}", c.username, c.password.expose_secret());
     format!(
         "Basic {}",

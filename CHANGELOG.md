@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
   moved from HTTPS to plain HTTP, by its location or by a redirect, is refused.
 - Files copied by the executor's `fetch` are private to the user running kiti (mode 0600, was
   0644).
+- The kubeadm bootstrap token and certificate key, and a login of the user's container auth
+  file once it is used, are masked in logs and error messages.
 
 ### Fixed
 - A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,
