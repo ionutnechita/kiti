@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use kiti_executor::{RunOptions, Runner};
+use kiti_executor::{ImageExporter, RunOptions, Runner};
 use kiti_plugin::{PluginContext, PluginError, TypedPlugin};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -51,12 +51,15 @@ impl TypedPlugin for Run {
         let inventory = connect(kit, unknown, false)
             .await
             .map_err(|e| PluginError::retryable("connecting to hosts").with_source(e))?;
+        let staging = kiti_service::staging(kit);
         let opts = RunOptions {
             vars: i.vars,
             globals: kiti_service::executor_context(kit),
-            pusher: kiti_service::image_pusher(kit)
+            pusher: kiti_service::image_pusher(kit, &staging)
                 .map_err(|e| PluginError::fatal("Day-0 registry").with_source(e))?,
-            exporter: Some(kiti_service::image_exporter(kit)),
+            file_pusher: kiti_service::file_pusher(kit, &staging)
+                .map_err(|e| PluginError::fatal("Day-0 registry").with_source(e))?,
+            exporter: Some(ImageExporter::local_runtime(staging)),
             base_dir: spec_dir,
             dry_run: false,
         };

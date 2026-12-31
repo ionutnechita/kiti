@@ -243,6 +243,42 @@
             "type",
             "image"
           ]
+        },
+        {
+          "description": "Push a file from the target into the Day-0 registry.",
+          "type": "object",
+          "properties": {
+            "artifact": {
+              "description": "Name and tag in the Day-0 registry (templated), e.g.\n`fw/bios:1.2`.",
+              "type": "string"
+            },
+            "src": {
+              "description": "Path of the file on the target (templated).",
+              "type": "string"
+            },
+            "sudo": {
+              "description": "Read the file as root.",
+              "type": "boolean",
+              "default": false
+            },
+            "type": {
+              "type": "string",
+              "const": "pushFile"
+            },
+            "when": {
+              "description": "minijinja expression, like a step's `when`: the command is skipped\non targets where it is false.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "src",
+            "artifact"
+          ]
         }
       ]
     },

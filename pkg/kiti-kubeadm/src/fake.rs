@@ -241,4 +241,8 @@ impl Transport for Fake {
             .0
             .clone())
     }
+
+    async fn get_file(&self, _: &Path, _: &Path, _: bool) -> Result<(), ExecError> {
+        unimplemented!("not used here")
+    }
 }

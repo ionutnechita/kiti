@@ -178,6 +178,29 @@ fn log_file_is_private_appended_and_plain() {
 }
 
 #[test]
+fn artifact_commands_need_an_initialised_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = dir.path().join("k.yaml");
+    std::fs::write(
+        &k,
+        "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: x}\nspec:\n  registry: {password: {value: hunter2}}\n  cluster: {provider: kind}\n",
+    )
+    .unwrap();
+    let k = k.to_str().unwrap();
+    for args in [
+        ["artifact", "push", k, "fw:1", "-k", k].as_slice(),
+        &[
+            "artifact", "pull", "fw:1", "--to", "x", "-k", k, "-o", "json",
+        ],
+    ] {
+        let o = kiti(args);
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_eq!(o.status.code(), Some(1), "{err}");
+        assert!(err.contains("kiti::day0::not_initialized"), "{err}");
+    }
+}
+
+#[test]
 fn kubeconfig_export_needs_a_built_cluster() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("k.yaml");

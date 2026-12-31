@@ -57,6 +57,7 @@ leaves machines half-configured.
 | `put` | `dst`, `content` \| `src`, `mode`, `sudo` | atomic write; `src` is relative to the spec file |
 | `fetch` | `src`, `dst`, `sudo` | copies to the Day-0 host; `dst` relative to the spec file, written with mode 0600 (readable by the user running kiti only) |
 | `pushImage` | `archive` or `localImage`, `image`, `sudo` | `archive`: copies an image archive (`docker save`, `podman save` or an OCI layout tarball, one image) from the target; `localImage` (Day-0 steps only): exports an image from the Day-0 host's Docker or Podman, e.g. after a local `docker build`. Either way it is pushed into the Day-0 registry as `image`; the target needs no registry credentials |
+| `pushFile` | `src`, `artifact`, `sudo` | pushes the target's file `src` into the Day-0 registry as the OCI artifact `<registry>/files/<artifact>` (`name[:tag]`), see [Files in the registry](operations.md#files-in-the-registry); a node's file is copied to `.kiti/cache` on the Day-0 host first (and deleted afterwards), so the node needs no registry credentials. Give `src` as an absolute path: a relative one is taken from the login directory on a node, and on Day-0 from the directory kiti was started in, not the spec's (use `{{ workspace }}/…`) |
 
 `sudo` uses `sudo -n` (never prompts). Over SSH, arguments are quoted so that values reach
 the program unchanged; nothing is concatenated into a shell line.
@@ -67,7 +68,7 @@ with `put` and `mode: "0600"`, not in `env`.
 
 ## Templating
 
-`argv` elements, `script`, `content`, `dst`/`src` (fetch) and `env` values are minijinja
+`argv` elements, `script`, `content`, `dst`/`src` (fetch), `src`/`artifact` (pushFile) and `env` values are minijinja
 templates rendered per target, with strict undefined variables. Context:
 
 | Name | Value |
@@ -92,6 +93,11 @@ any target stops the run unless `continueOnError: true`. The report lists every 
 every executed step as `ok`, `skipped`, `failed` (with the error and stderr tail) or, in a
 dry run, `plan` with the rendered commands. Exit code 1 when anything failed;
 `-o json` prints the report as JSON.
+
+Ctrl-C, SIGTERM or a closed terminal ends `kiti exec run` at once: it deletes what it staged
+in `.kiti/cache` and ends by that signal (a shell reports 128 plus its number), so a script
+that calls kiti stops too. Running local commands are not killed; Ctrl-C reaches them too, so
+a script can clean up in a `trap`.
 
 ## SSH
 

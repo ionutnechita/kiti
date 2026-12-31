@@ -2,12 +2,14 @@
 //! `kiti` command-line interface. Thin by design: argument parsing, output
 //! formatting and exit codes live here; behaviour lives in `pkg/*`.
 
+mod artifact;
 mod catalog;
 mod cli;
 mod cluster;
 mod day0;
 mod doctor;
 mod exec;
+mod interrupt;
 mod kit;
 mod os;
 mod pki;
@@ -141,6 +143,9 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
             block_on(day0::deinit(kit, *purge, *force, cli.output))
         }
         Command::Image(cmd) => block_on(day0::image(cmd, cli.output)),
+        Command::Artifact(cmd) => {
+            block_on(interrupt::drop_on_signal(artifact::run(cmd, cli.output)))
+        }
         Command::Exec(cli::ExecCommand::Run(args)) => block_on(exec::run(args, cli.output)),
         Command::Os(cmd) => block_on(os::run(cmd, cli.output)),
         Command::Cluster(cmd) => block_on(cluster::run(cmd, cli.output)),

@@ -895,6 +895,21 @@ impl Client {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        let (tmp, written) = self.download_blob(r, digest, size, dir).await?;
+        set_public_mode(tmp.as_file()).map_err(|e| OciError::io(tmp.path(), e))?;
+        tmp.persist(dest).map_err(|e| OciError::io(dest, e.error))?;
+        Ok(written)
+    }
+
+    /// Download a blob into a temporary file (mode 0600) in `dir`, created
+    /// if missing; verified and synced. Returns it and the bytes written.
+    pub(crate) async fn download_blob(
+        &self,
+        r: &Reference,
+        digest: &Digest,
+        size: Option<u64>,
+        dir: &Path,
+    ) -> Result<(tempfile::NamedTempFile, u64), OciError> {
         tokio::fs::create_dir_all(dir)
             .await
             .map_err(|e| OciError::io(dir, e))?;
@@ -923,9 +938,7 @@ impl Client {
             .await
             .map_err(|e| OciError::io(tmp.path(), e))?;
         drop(w);
-        set_public_mode(tmp.as_file()).map_err(|e| OciError::io(tmp.path(), e))?;
-        tmp.persist(dest).map_err(|e| OciError::io(dest, e.error))?;
-        Ok(written)
+        Ok((tmp, written))
     }
 
     /// Try a cross-repository mount of `digest` from `from` (same registry)

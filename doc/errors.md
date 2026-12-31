@@ -263,6 +263,9 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::oci::auth_file` | cannot read registry auth file `{}`: {reason} | fix or remove the file, or point `REGISTRY_AUTH_FILE` / `DOCKER_CONFIG` elsewhere |
 | `kiti::oci::client` | failed to build HTTP client |  |
 | `kiti::oci::digest_mismatch` | digest mismatch for {what}: expected {expected}, got {actual} | the content changed upstream or was tampered with; it was not used |
+| `kiti::oci::file_changed` | `{}` changed while it was pushed | push it again once nothing writes to it, or push a copy |
+| `kiti::oci::file_exists` | `{}` exists | pass `--force` to replace a file, or another destination with `--to PATH` |
+| `kiti::oci::file_name` | {what} has no usable file name ({name:?}) | name the destination file with `--to PATH` |
 | `kiti::oci::http_status` | `{url}` returned HTTP {status}{} |  |
 | `kiti::oci::insecure_upload` | registry `{registry}` is reached over HTTPS but wants the upload at `{url}` | nothing was uploaded there; make the proxy in front of the registry pass on `X-Forwarded-Proto: https`, or set the registry's external URL to `https://` |
 | `kiti::oci::invalid_archive` | invalid image archive `{}`: {reason} | pass `docker save` output, or an OCI image layout (directory or tarball) |
@@ -273,7 +276,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::oci::invalid_reference` | invalid image reference `{input}`: {reason} | references look like `[registry/]repository[:tag][@sha256:<hex>]` |
 | `kiti::oci::invalid_target` | cannot push to `{target}`: {reason} |  |
 | `kiti::oci::io` | I/O error on `{}` |  |
-| `kiti::oci::layer_not_found` | {what} has no layer of media type `{media_type}` |  |
+| `kiti::oci::layer_not_found` | {what} has {found} layers of media type `{media_type}`; exactly one is needed |  |
 | `kiti::oci::no_platform` | {what}: no manifest matches the requested platforms |  |
 | `kiti::oci::not_found` | not found: {what} |  |
 | `kiti::oci::other_origin` | registry `{registry}` passed the request on to `{url}`, which wants a login of its own (HTTP 401) | a registry's login is only sent to the scheme, host and port the kit names; if both are the same registry, use the name it answers with, or make its proxy pass on `Host` and `X-Forwarded-Proto` |

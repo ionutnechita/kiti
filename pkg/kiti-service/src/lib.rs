@@ -14,6 +14,7 @@ mod error;
 mod executor;
 mod extensions;
 mod fetch;
+mod files;
 mod images;
 mod mirror;
 mod patch;
@@ -32,8 +33,9 @@ pub use deploy::{
     remove_service,
 };
 pub use error::ServiceError;
-pub use executor::{executor_context, image_exporter, image_pusher};
+pub use executor::{executor_context, image_pusher};
 pub use fetch::{fetch_local, source};
+pub use files::{file_pusher, staging};
 pub use images::images_in;
 pub use kiti_day0::{MirroredImage, mirror_images, oci_client};
 pub use mirror::pull_chart;

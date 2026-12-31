@@ -611,6 +611,29 @@ async fn put_and_get_with_sudo() {
 }
 
 #[tokio::test]
+async fn get_file_streams_to_a_private_file() {
+    let f = fixture().await;
+    let t = f.connect().await;
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("a file");
+    let data: Vec<u8> = (0..5_000_000u32).map(|i| i.to_le_bytes()[1]).collect();
+    std::fs::write(&src, &data).unwrap();
+    for sudo in [false, true] {
+        let dst = d.path().join(format!("copy-{sudo}"));
+        t.get_file(&src, &dst, sudo).await.unwrap();
+        assert!(std::fs::read(&dst).unwrap() == data, "sudo {sudo}");
+        assert_eq!(mode(&dst), 0o600);
+        // An existing file is not written to.
+        assert!(t.get_file(&src, &dst, sudo).await.is_err());
+    }
+    let err = t
+        .get_file(&d.path().join("missing"), &d.path().join("x"), false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ExecError::Failed { .. }), "{err}");
+}
+
+#[tokio::test]
 async fn put_does_not_write_into_a_directory_at_the_destination() {
     let f = fixture().await;
     let t = f.connect().await;

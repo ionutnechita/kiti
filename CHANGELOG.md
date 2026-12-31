@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `kiti artifact push FILE NAME[:TAG]` and `kiti artifact pull NAME[:TAG|@DIGEST] [--to PATH]`
+  keep any file (firmware, models, disk images, configuration bundles) in the Day-0 registry
+  as an OCI artifact under `files/`; executor command `pushFile`.
+
 ### Security
 - A registry's login is only sent to that registry's own scheme, host and port: not to another
   host an upload or a redirect continues on, nor to a token server such a host names. An upload
@@ -101,6 +106,8 @@ All notable changes to this project are documented here. The format follows
   more, with the command that removes it; before, it stayed without a word.
 - A restart of the time service that was interrupted after `spec.host.ntp` changed its
   configuration is made up for by the next run.
+- `kiti exec run` ended by Ctrl-C, SIGTERM or a closed terminal removes the image archives and
+  files it had staged.
 
 ## [0.1.0] - 2026-12-25
 

@@ -137,6 +137,45 @@ when they apply, and any part may carry an `error` string.
   An archive holding one platform of a multi-platform image imports that
   platform, so its digest then differs from upstream.
 
+## Files in the registry
+
+The Day-0 registry also keeps files that are not images: firmware, models, VM
+disk images, configuration bundles.
+
+```sh
+kiti artifact push bios.bin fw/bios:1.2 -k kit.yaml
+# bios.bin -> 10.0.0.1:9000/files/fw/bios:1.2 (sha256:…)
+kiti artifact pull fw/bios:1.2 -k kit.yaml              # ./bios.bin
+kiti artifact pull fw/bios@sha256:… --to /srv/bios.bin -k kit.yaml
+```
+
+- Every file lands under `files/`, so it cannot replace a mirrored image (those
+  are at `<registry>/<source-host>/…`). Nothing reserves the prefix, though:
+  the executor's `pushImage` can write there (`image: files/x:1`). On Harbor, `files` is a private project,
+  created on the first push.
+- One artifact holds one file. For a directory, push a tar.
+- Files are streamed, whatever their size. A file the registry already has is
+  not sent again; pushing a changed file moves the tag, and the digest printed
+  names exactly one content.
+- `pull` checks size and digest before the file appears, with mode 0600. It
+  replaces an existing file only with `--force`. Without `--to`, or when that is
+  an existing directory, the file gets the name it was pushed with. A name that is
+  a path, is hidden (starts with `.`) or holds control or invisible characters is
+  neither recorded nor accepted: `push` warns, and `pull` needs `--to`.
+- An interrupted `push` or `pull` leaves no temporary files; run it again, it
+  starts from the beginning.
+- The executor command `pushFile` pushes a file a step built or found on a node
+  (see [Executor specs](executor.md)).
+
+An artifact is an OCI 1.1 image manifest with `artifactType`
+`application/vnd.kiti.file.v1`, the empty config and one
+`application/octet-stream` layer, so other OCI clients can pull it with the
+registry's CA and login, for example `oras pull --ca-file .kiti/pki/ca/ca.crt
+10.0.0.1:9000/files/fw/bios:1.2`. The other way round, `kiti artifact pull`
+takes any artifact under `files/` with exactly one layer of that media type,
+such as one pushed with `oras push … bios.bin:application/octet-stream`; image
+layers and other media types are refused.
+
 ## Certificates: `kiti pki`
 
 - `kiti pki list` shows the CA and every certificate with its names, expiry,

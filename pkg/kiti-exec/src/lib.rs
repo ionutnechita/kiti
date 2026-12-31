@@ -115,6 +115,15 @@ impl fmt::Debug for Cmd {
     }
 }
 
+/// Create the local file `dst` (mode 0600), which must not exist.
+pub fn create_private(dst: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, kiti_core::fs::MODE_SECRET);
+    o.open(dst)
+}
+
 /// Result of a finished command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output {
@@ -232,6 +241,10 @@ pub trait Transport: Send + Sync + fmt::Debug {
 
     /// Read the whole file at `src`.
     async fn get(&self, src: &Path, sudo: bool) -> Result<Vec<u8>, ExecError>;
+
+    /// Copy the file at `src` to the new local file `dst` (mode 0600)
+    /// without holding it in memory. On an error `dst` may be incomplete.
+    async fn get_file(&self, src: &Path, dst: &Path, sudo: bool) -> Result<(), ExecError>;
 
     /// Run and require success.
     async fn run(&self, cmd: &Cmd) -> Result<Output, ExecError> {

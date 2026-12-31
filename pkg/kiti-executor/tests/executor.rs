@@ -9,7 +9,8 @@ use std::time::Instant;
 use kiti_api::v1alpha1::{Executor, Node};
 use kiti_exec::Local;
 use kiti_executor::{
-    ExecutorError, ImageExporter, ImagePusher, Inventory, RunOptions, Runner, Status, Target,
+    ExecutorError, FilePusher, ImageExporter, ImagePusher, Inventory, RunOptions, Runner, Staging,
+    Status, Target,
 };
 use serde_json::json;
 
@@ -422,6 +423,145 @@ async fn push_image_needs_one_source_and_local_needs_day0() {
         let err = kiti_executor::validate_spec(&s.spec).unwrap_err();
         assert!(matches!(err, ExecutorError::Invalid(_)), "{cmd}: {err}");
     }
+}
+
+#[tokio::test]
+async fn push_file_from_day0_and_nodes() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("bios.bin");
+    std::fs::write(&file, b"firmware").unwrap();
+    let s = spec(
+        r#"
+  steps:
+    - name: day0
+      targets: { day0: true }
+      commands: [{ type: pushFile, src: "{{ vars.dir }}/bios.bin", artifact: "fw/bios:{{ vars.v }}" }]
+    - name: node
+      targets: { nodes: [w-1] }
+      commands: [{ type: pushFile, src: "{{ vars.dir }}/bios.bin", artifact: "fw/{{ target }}:1" }]
+"#,
+    );
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let mut o = opts(d.path());
+    o.vars.insert("v".into(), json!("1.2"));
+    // Without a registry the command fails, it is not skipped.
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    assert!(!rep.success());
+
+    let scratch = d.path().join("cache");
+    o.file_pusher = Some(FilePusher {
+        staging: Staging::new(scratch.clone()),
+        push: Arc::new(move |path, name, artifact| {
+            use std::os::unix::fs::PermissionsExt as _;
+            let data = std::fs::read(&path).unwrap();
+            let dir = path.parent().unwrap().metadata().unwrap();
+            if path.file_name().unwrap() == "file" {
+                assert_eq!(dir.permissions().mode() & 0o777, 0o700);
+            }
+            log.lock().unwrap().push((path, name, artifact, data));
+            Box::pin(async { Ok(String::new()) })
+        }),
+    });
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    assert!(rep.success(), "{rep}");
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    let artifacts: Vec<&str> = seen.iter().map(|s| s.2.as_str()).collect();
+    assert_eq!(artifacts, ["fw/bios:1.2", "fw/w-1:1"]);
+    for (_, name, _, data) in &seen {
+        assert_eq!(name.as_deref(), Some("bios.bin"));
+        assert_eq!(data, b"firmware");
+    }
+    // The Day-0 host's file is pushed in place; a node's is staged, then deleted.
+    assert_eq!(seen[0].0, file);
+    assert!(seen[1].0.starts_with(&scratch));
+    let run = scratch.join(&names(&scratch)[0]);
+    assert!(names(&run).is_empty(), "{:?}", names(&run));
+
+    o.dry_run = true;
+    let rep = Runner::default()
+        .run(&s.spec, &inventory(), &o)
+        .await
+        .unwrap();
+    let Status::Planned(cmds) = &rep.steps[0].results[0].status else {
+        panic!("{rep}");
+    };
+    assert!(cmds[0].starts_with("push file"), "{cmds:?}");
+}
+
+/// The names in `dir`, none if it is missing.
+fn names(dir: &Path) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(dir).map_or_else(
+        |_| Vec::new(),
+        |d| d.map(|e| e.unwrap().file_name()).collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_dropped_run_removes_what_every_target_staged() {
+    let d = tempfile::tempdir().unwrap();
+    let fifo = d.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let s = spec(
+        r#"
+  steps:
+    - name: p
+      targets: { roles: [worker] }
+      commands: [{ type: pushFile, src: "{{ vars.dir }}/fifo", artifact: "a:1" }]
+"#,
+    );
+    let scratch = d.path().join("cache");
+    let mut o = opts(d.path());
+    o.file_pusher = Some(FilePusher {
+        staging: Staging::new(scratch.clone()),
+        push: Arc::new(|_, _, _| unreachable!("the copy never ends")),
+    });
+    let staged = async {
+        while names(&scratch)
+            .first()
+            .map_or(0, |run| names(&scratch.join(run)).len())
+            < 2
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let (runner, inventory) = (Runner::default(), inventory());
+    tokio::select! {
+        r = runner.run(&s.spec, &inventory, &o) => panic!("{r:?}"),
+        () = staged => {}
+    }
+    drop(o);
+    for _ in 0..200 {
+        if names(&scratch).is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("left behind: {:?}", names(&scratch));
+}
+
+#[test]
+fn push_file_is_checked() {
+    let empty = spec(
+        r#"
+  steps: [{ name: p, commands: [{ type: pushFile, src: "", artifact: "a:1" }] }]
+"#,
+    );
+    assert!(kiti_executor::validate_spec(&empty.spec).is_err());
+    let unknown = r#"{ "type": "pushFile", "src": "x", "artifact": "a:1", "image": "a:1" }"#;
+    assert!(serde_json::from_str::<kiti_api::v1alpha1::Command>(unknown).is_err());
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@
 mod access;
 mod containerd;
 mod error;
+mod files;
 mod host_image;
 mod import;
 mod init;
@@ -28,6 +29,7 @@ pub use containerd::{
     forget_node_registries,
 };
 pub use error::Day0Error;
+pub use files::{FILES_PREFIX, pull_artifact, push_artifact};
 pub use host_image::{HostImageSource, ensure_host_image};
 pub use import::{ImportOptions, ImportedImage, import_archives};
 pub use init::{

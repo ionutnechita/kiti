@@ -5,7 +5,7 @@ use std::process::Stdio;
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 
-use crate::{Cmd, ExecError, Output, Transport, valid_env_name};
+use crate::{Cmd, ExecError, Output, Transport, create_private, valid_env_name};
 
 /// The local host (`day0`).
 #[derive(Debug, Clone)]
@@ -155,6 +155,43 @@ impl Transport for Local {
             .await
             .map_err(|e| self.io(format!("reading {}", src.display()), e))
     }
+
+    async fn get_file(&self, src: &Path, dst: &Path, sudo: bool) -> Result<(), ExecError> {
+        let io = |e| self.io(format!("writing {}", dst.display()), e);
+        let mut file = tokio::fs::File::from_std(create_private(dst).map_err(io)?);
+        let src = src.to_string_lossy();
+        let cmd = Cmd::new(["cat", "--", &*src]).sudo(sudo);
+        let argv = cmd.effective_argv();
+        let mut child = tokio::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|source| ExecError::Spawn {
+                target: self.name.clone(),
+                program: argv[0].clone(),
+                source,
+            })?;
+        // Through a pipe: when this is dropped or kiti ends, so does `cat`,
+        // even as root, where only `sudo` can be killed.
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let copy = async move {
+            tokio::io::copy(&mut stdout, &mut file).await?;
+            file.flush().await
+        };
+        let (copied, out) = tokio::join!(copy, child.wait_with_output());
+        copied.map_err(io)?;
+        let out = out.map_err(|e| self.io(format!("waiting for `{}`", argv[0]), e))?;
+        Output {
+            code: out.status.code(),
+            stdout: Vec::new(),
+            stderr: out.stderr,
+        }
+        .check(&self.name, &cmd)
+        .map(drop)
+    }
 }
 
 #[cfg(test)]
@@ -241,6 +278,13 @@ mod tests {
         let l = Local::default();
         l.put(b"data", &p, 0o600, false).await.unwrap();
         assert_eq!(l.get(&p, false).await.unwrap(), b"data");
+        let copy = d.path().join("copy");
+        l.get_file(&p, &copy, false).await.unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"data");
+        assert!(l.get_file(&p, &copy, false).await.is_err(), "it exists");
+        let missing = d.path().join("missing");
+        let err = l.get_file(&missing, &d.path().join("x"), false).await;
+        assert!(matches!(err, Err(ExecError::Failed { .. })), "{err:?}");
     }
 
     /// The names in `dir`, sorted.

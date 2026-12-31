@@ -160,9 +160,13 @@ pub enum OciError {
     #[diagnostic(code(kiti::oci::no_platform))]
     NoMatchingPlatform { what: String },
 
-    #[error("{what} has no layer of media type `{media_type}`")]
+    #[error("{what} has {found} layers of media type `{media_type}`; exactly one is needed")]
     #[diagnostic(code(kiti::oci::layer_not_found))]
-    LayerNotFound { what: String, media_type: String },
+    LayerNotFound {
+        what: String,
+        media_type: String,
+        found: usize,
+    },
 
     #[error("the registry protocol was violated by `{url}`: {reason}")]
     #[diagnostic(code(kiti::oci::protocol))]
@@ -181,6 +185,27 @@ pub enum OciError {
         help("pass `docker save` output, or an OCI image layout (directory or tarball)")
     )]
     InvalidArchive { path: PathBuf, reason: String },
+
+    #[error("{what} has no usable file name ({name:?})")]
+    #[diagnostic(
+        code(kiti::oci::file_name),
+        help("name the destination file with `--to PATH`")
+    )]
+    FileName { what: String, name: String },
+
+    #[error("`{}` changed while it was pushed", path.display())]
+    #[diagnostic(
+        code(kiti::oci::file_changed),
+        help("push it again once nothing writes to it, or push a copy")
+    )]
+    FileChanged { path: PathBuf },
+
+    #[error("`{}` exists", path.display())]
+    #[diagnostic(
+        code(kiti::oci::file_exists),
+        help("pass `--force` to replace a file, or another destination with `--to PATH`")
+    )]
+    FileExists { path: PathBuf },
 
     #[error("I/O error on `{}`", path.display())]
     #[diagnostic(code(kiti::oci::io))]

@@ -10,7 +10,7 @@ use kiti_api::v1alpha1::RegistryBackend;
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_day0::{Day0State, RegistryAccess};
-use kiti_executor::{ImageExporter, ImagePusher, RunOptions, Runner};
+use kiti_executor::{ImageExporter, ImagePusher, RunOptions, Runner, Staging};
 use kiti_nodes::UnknownHosts;
 use serde_json::{Map, Value, json};
 
@@ -84,21 +84,19 @@ fn split_host_port(s: &str) -> Option<(String, u16)> {
 
 /// A pusher for `pushImage` commands into the kit's registry; `None`
 /// before `kiti init` (read-only: never creates a password).
-/// Reads `pushImage` `localImage`s from the Day-0 host's Docker or
-/// Podman, staging archives in the workspace cache.
-pub fn image_exporter(loaded: &LoadedKit) -> ImageExporter {
-    ImageExporter::local_runtime(Workspace::new(&loaded.base_dir).cache_dir())
-}
-
-pub fn image_pusher(loaded: &LoadedKit) -> Result<Option<ImagePusher>, ServiceError> {
+/// Archives are unpacked in `staging`.
+pub fn image_pusher(
+    loaded: &LoadedKit,
+    staging: &Staging,
+) -> Result<Option<ImagePusher>, ServiceError> {
     let Some(access) = kiti_day0::existing_registry_access(loaded)? else {
         return Ok(None);
     };
     let access = Arc::new(access);
-    let scratch = Workspace::new(&loaded.base_dir).cache_dir();
+    let staging = staging.clone();
     Ok(Some(ImagePusher(Arc::new(move |data, image| {
-        let (access, scratch) = (access.clone(), scratch.clone());
-        Box::pin(async move { push_archive(&access, data, &image, &scratch).await })
+        let (access, staging) = (access.clone(), staging.clone());
+        Box::pin(async move { push_archive(&access, data, &image, &staging).await })
     }))))
 }
 
@@ -106,18 +104,14 @@ async fn push_archive(
     access: &RegistryAccess,
     data: Vec<u8>,
     image: &str,
-    scratch: &Path,
+    staging: &Staging,
 ) -> Result<String, String> {
     let dst = kiti_oci::Reference::parse(&format!("{}/{image}", access.host))
         .map_err(|e| format!("image `{image}`: {e}"))?;
     if dst.tag().is_none() || dst.digest().is_some() {
         return Err(format!("image `{image}` needs a tag and no digest"));
     }
-    std::fs::create_dir_all(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-    let dir = tempfile::Builder::new()
-        .prefix("kiti-push-")
-        .tempdir_in(scratch)
-        .map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let dir = staging.dir().map_err(|e| format!("staging: {e}"))?;
     let file = dir.path().join("image.tar");
     tokio::fs::write(&file, &data)
         .await
@@ -194,11 +188,13 @@ pub(crate) async fn run_service_spec(
     let inventory = kiti_nodes::connect_only(loaded, unknown, &selected)
         .await
         .map_err(|e| fail(e.to_string()))?;
+    let staging = crate::staging(loaded);
     let opts = RunOptions {
         vars,
         globals: executor_context(loaded),
-        pusher: image_pusher(loaded)?,
-        exporter: Some(image_exporter(loaded)),
+        pusher: image_pusher(loaded, &staging)?,
+        file_pusher: crate::file_pusher(loaded, &staging)?,
+        exporter: Some(ImageExporter::local_runtime(staging)),
         base_dir: dir,
         dry_run: false,
     };

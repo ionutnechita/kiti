@@ -19,6 +19,8 @@
 //!   [`copy`] for how platform subsets are handled).
 //! - [`Client::pull_artifact_layer`]: one verified layer to a file, e.g.
 //!   a Helm chart `.tgz`.
+//! - [`Client::push_file`] and [`Client::pull_file`]: any file as an artifact
+//!   (see [`file`]).
 //! - [`ImageArchive`] and [`Client::push_archive_image`]: images from
 //!   `docker save` tarballs and OCI layouts, verified and pushed.
 //! - [`load_auth_file`]: static logins from the user's container auth file.
@@ -32,6 +34,7 @@ mod auth_file;
 mod client;
 pub mod copy;
 mod error;
+pub mod file;
 pub mod manifest;
 mod pull;
 mod reference;
@@ -42,6 +45,7 @@ pub use auth_file::{auth_file_path, load_auth_file, parse_auth_file};
 pub use client::{BlobStream, Client, ClientOptions, ManifestHead, PushOutcome, UploadMode};
 pub use copy::{CopyOptions, CopyReport, Platforms};
 pub use error::OciError;
+pub use file::{PulledFile, PushedFile};
 pub use kiti_artifact::Digest;
 pub use kiti_artifact::{ExplicitProxy, ProxyConfig};
 pub use manifest::{Descriptor, Manifest, ManifestKind, Platform};

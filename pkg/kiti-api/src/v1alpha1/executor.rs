@@ -112,6 +112,8 @@ pub enum Command {
     Fetch(FetchCommand),
     /// Push an image archive from the target into the Day-0 registry.
     PushImage(PushImageCommand),
+    /// Push a file from the target into the Day-0 registry.
+    PushFile(PushFileCommand),
 }
 
 impl Command {
@@ -123,6 +125,7 @@ impl Command {
             Self::Put(c) => c.when.as_deref(),
             Self::Fetch(c) => c.when.as_deref(),
             Self::PushImage(c) => c.when.as_deref(),
+            Self::PushFile(c) => c.when.as_deref(),
         }
     }
 }
@@ -239,6 +242,26 @@ pub struct PushImageCommand {
     /// `apps/sensor:1.4.0`.
     pub image: String,
     /// Read the archive as root.
+    #[serde(default)]
+    pub sudo: bool,
+}
+
+/// Push a file of the target into the Day-0 registry as an OCI artifact, at
+/// `<registry>/files/<artifact>`. A node's file is copied to the Day-0 host
+/// and pushed from there: the node needs no registry credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PushFileCommand {
+    /// minijinja expression, like a step's `when`: the command is skipped
+    /// on targets where it is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// Path of the file on the target (templated).
+    pub src: String,
+    /// Name and tag in the Day-0 registry (templated), e.g.
+    /// `fw/bios:1.2`.
+    pub artifact: String,
+    /// Read the file as root.
     #[serde(default)]
     pub sudo: bool,
 }

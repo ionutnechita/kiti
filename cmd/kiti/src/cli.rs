@@ -67,6 +67,10 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Image(ImageCommand),
 
+    /// Keep files (firmware, models, disk images) in the Day-0 registry.
+    #[command(subcommand)]
+    Artifact(ArtifactCommand),
+
     /// Run executor specs on the Day-0 host and the kit's nodes.
     #[command(subcommand)]
     Exec(ExecCommand),
@@ -153,6 +157,9 @@ impl Command {
             Self::Cluster(ClusterCommand::Kubeconfig(a)) => Kit(&a.kit.file),
             Self::Cluster(ClusterCommand::JoinCommand(a)) => Kit(&a.kit.file),
             Self::Image(ImageCommand::Import { kit, .. })
+            | Self::Artifact(
+                ArtifactCommand::Push { kit, .. } | ArtifactCommand::Pull { kit, .. },
+            )
             | Self::Service(
                 ServiceCommand::List(kit)
                 | ServiceCommand::Build(kit)
@@ -242,6 +249,42 @@ pub(crate) enum ImageCommand {
         /// archive does not name it fully.
         #[arg(long, value_name = "IMAGE")]
         name: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ArtifactCommand {
+    /// Push a file into the Day-0 registry as an OCI artifact.
+    ///
+    /// It lands at `<registry>/files/<NAME>`; a file the registry already
+    /// has is not sent again. Pack a directory with `tar` first.
+    Push {
+        #[command(flatten)]
+        kit: KitArg,
+        /// File to push.
+        #[arg(value_name = "FILE")]
+        path: PathBuf,
+        /// Name in the registry, e.g. `fw/bios:1.2` (tag `latest` if none
+        /// is given).
+        #[arg(value_name = "NAME[:TAG]")]
+        name: String,
+    },
+
+    /// Download a file pushed with `artifact push`, verified against its
+    /// size and digest.
+    Pull {
+        #[command(flatten)]
+        kit: KitArg,
+        /// Name in the registry, or the reference `artifact push` printed.
+        #[arg(value_name = "NAME[:TAG|@DIGEST]")]
+        name: String,
+        /// Destination file (mode 0600), or an existing directory to put it
+        /// in under the file name recorded when it was pushed.
+        #[arg(long, value_name = "PATH", default_value = ".")]
+        to: PathBuf,
+        /// Replace an existing file.
+        #[arg(long)]
+        force: bool,
     },
 }
 

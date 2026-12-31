@@ -15,6 +15,7 @@ use russh::keys::{PublicKeyOrCertificate, decode_secret_key};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Preferred, Sig};
 use russh_sftp::client::SftpSession;
 use secrecy::ExposeSecret;
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::Mutex;
 
 use crate::config::{Auth, SshConfig};
@@ -626,6 +627,47 @@ impl Transport for SshTransport {
             })
         };
         read.await.map_err(|e| self.err(e))
+    }
+
+    async fn get_file(&self, src: &Path, dst: &Path, sudo: bool) -> Result<(), ExecError> {
+        let io = |source| ExecError::Io {
+            target: self.cfg.name.clone(),
+            context: format!("writing {}", dst.display()),
+            source,
+        };
+        let mut file = tokio::fs::File::from_std(kiti_exec::create_private(dst).map_err(io)?);
+        let src = src.to_string_lossy();
+        let cmd = Cmd::new(["cat", "--", &*src]).sudo(sudo);
+        let line = command_line(&cmd).map_err(|e| self.err(e))?;
+        let ch = self.channel().await.map_err(|e| self.err(e))?;
+        ch.exec(true, line)
+            .await
+            .map_err(|source| self.err(session_err("starting a command", source)))?;
+        let (mut r, w) = ch.split();
+        let mut out = Output {
+            code: None,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        while let Some(msg) = r.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => {
+                    if let Err(e) = file.write_all(&data).await {
+                        let _ = w.close().await;
+                        return Err(io(e));
+                    }
+                }
+                ChannelMsg::ExtendedData { data, ext: 1 } => out.stderr.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => {
+                    out.code = Some(i32::try_from(exit_status).unwrap_or(i32::MAX));
+                }
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        file.flush().await.map_err(io)?;
+        // Without an exit status (a lost connection) the copy may be short.
+        out.check(&self.cfg.name, &cmd).map(drop)
     }
 }
 

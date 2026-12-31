@@ -2091,6 +2091,7 @@ dependencies = [
  "kiti-template",
  "kiti-workflow",
  "miette",
+ "rustls",
  "secrecy",
  "serde",
  "serde_json",

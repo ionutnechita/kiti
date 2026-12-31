@@ -147,6 +147,103 @@ esac
     ;;
 esac
 ;;
+(artifact)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_kiti__subcmd__artifact_commands" \
+"*::: :->artifact" \
+&& ret=0
+
+    case $state in
+    (artifact)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-artifact-command-$line[1]:"
+        case $line[1] in
+            (push)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':path -- File to push:_files' \
+':name -- Name in the registry, e.g. `fw/bios\:1.2` (tag `latest` if none is given):_default' \
+&& ret=0
+;;
+(pull)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'--to=[Destination file (mode 0600), or an existing directory to put it in under the file name recorded when it was pushed]:PATH:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
+'--force[Replace an existing file]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':name -- Name in the registry, or the reference `artifact push` printed:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__artifact__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-artifact-help-command-$line[1]:"
+        case $line[1] in
+            (push)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pull)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (exec)
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output format for command results]:OUTPUT:(text json)' \
@@ -1199,6 +1296,30 @@ _arguments "${_arguments_options[@]}" : \
     ;;
 esac
 ;;
+(artifact)
+_arguments "${_arguments_options[@]}" : \
+":: :_kiti__subcmd__help__subcmd__artifact_commands" \
+"*::: :->artifact" \
+&& ret=0
+
+    case $state in
+    (artifact)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:kiti-help-artifact-command-$line[1]:"
+        case $line[1] in
+            (push)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pull)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (exec)
 _arguments "${_arguments_options[@]}" : \
 ":: :_kiti__subcmd__help__subcmd__exec_commands" \
@@ -1466,6 +1587,7 @@ _kiti_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'image:Put images into the Day-0 registry' \
+'artifact:Keep files (firmware, models, disk images) in the Day-0 registry' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
 'os:Install and remove the operating system of bare-metal nodes' \
 'cluster:Build and remove the kit'\''s Kubernetes cluster' \
@@ -1482,6 +1604,49 @@ _kiti_commands() {
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__artifact_commands] )) ||
+_kiti__subcmd__artifact_commands() {
+    local commands; commands=(
+'push:Push a file into the Day-0 registry as an OCI artifact' \
+'pull:Download a file pushed with \`artifact push\`, verified against its size and digest' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti artifact commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__artifact__subcmd__help_commands] )) ||
+_kiti__subcmd__artifact__subcmd__help_commands() {
+    local commands; commands=(
+'push:Push a file into the Day-0 registry as an OCI artifact' \
+'pull:Download a file pushed with \`artifact push\`, verified against its size and digest' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'kiti artifact help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__artifact__subcmd__help__subcmd__help_commands] )) ||
+_kiti__subcmd__artifact__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti artifact help help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__artifact__subcmd__help__subcmd__pull_commands] )) ||
+_kiti__subcmd__artifact__subcmd__help__subcmd__pull_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti artifact help pull commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__artifact__subcmd__help__subcmd__push_commands] )) ||
+_kiti__subcmd__artifact__subcmd__help__subcmd__push_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti artifact help push commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__artifact__subcmd__pull_commands] )) ||
+_kiti__subcmd__artifact__subcmd__pull_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti artifact pull commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__artifact__subcmd__push_commands] )) ||
+_kiti__subcmd__artifact__subcmd__push_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti artifact push commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__catalog_commands] )) ||
 _kiti__subcmd__catalog_commands() {
@@ -1645,6 +1810,7 @@ _kiti__subcmd__help_commands() {
 'init:Prepare the Day-0 host\: workspace, PKI and local registry' \
 'deinit:Remove what \`init\` started on the Day-0 host' \
 'image:Put images into the Day-0 registry' \
+'artifact:Keep files (firmware, models, disk images) in the Day-0 registry' \
 'exec:Run executor specs on the Day-0 host and the kit'\''s nodes' \
 'os:Install and remove the operating system of bare-metal nodes' \
 'cluster:Build and remove the kit'\''s Kubernetes cluster' \
@@ -1661,6 +1827,24 @@ _kiti__subcmd__help_commands() {
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'kiti help commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__artifact_commands] )) ||
+_kiti__subcmd__help__subcmd__artifact_commands() {
+    local commands; commands=(
+'push:Push a file into the Day-0 registry as an OCI artifact' \
+'pull:Download a file pushed with \`artifact push\`, verified against its size and digest' \
+    )
+    _describe -t commands 'kiti help artifact commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__artifact__subcmd__pull_commands] )) ||
+_kiti__subcmd__help__subcmd__artifact__subcmd__pull_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help artifact pull commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__artifact__subcmd__push_commands] )) ||
+_kiti__subcmd__help__subcmd__artifact__subcmd__push_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help artifact push commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__catalog_commands] )) ||
 _kiti__subcmd__help__subcmd__catalog_commands() {

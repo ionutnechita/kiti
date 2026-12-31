@@ -69,6 +69,9 @@ pub fn validate_spec(spec: &ExecutorSpec) -> Result<(), ExecutorError> {
                         ));
                     }
                 }
+                Command::PushFile(p) if p.src.is_empty() || p.artifact.is_empty() => {
+                    return bad(format!("step `{n}`: `pushFile` needs `src` and `artifact`"));
+                }
                 Command::Put(p) => {
                     if p.content.is_some() == p.src.is_some() {
                         return bad(format!(

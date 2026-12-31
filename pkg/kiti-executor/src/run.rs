@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::spec::parse_mode;
-use crate::{ExecutorError, Inventory, Report, Status, StepReport, Target, TargetResult};
+use crate::{ExecutorError, Inventory, Report, Staging, Status, StepReport, Target, TargetResult};
 
 /// Pushes an image archive (its bytes) into the Day-0 registry as the
 /// given `repository:tag`; returns the pushed reference.
@@ -31,6 +31,32 @@ pub struct ImagePusher(pub PushImageFn);
 impl fmt::Debug for ImagePusher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ImagePusher")
+    }
+}
+
+/// Pushes a local file into the Day-0 registry: its path, the file name to
+/// record, and the artifact's `name:tag`; returns the pushed reference.
+pub type PushFileFn = Arc<
+    dyn Fn(
+            PathBuf,
+            Option<String>,
+            String,
+        ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Where `pushFile` commands push to.
+#[derive(Clone)]
+pub struct FilePusher {
+    pub push: PushFileFn,
+    /// Where files of nodes are kept meanwhile.
+    pub staging: Staging,
+}
+
+impl fmt::Debug for FilePusher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FilePusher")
     }
 }
 
@@ -52,20 +78,15 @@ impl fmt::Debug for ImageExporter {
 
 impl ImageExporter {
     /// The Day-0 host's Docker or Podman, found like kiti's own containers
-    /// are; archives are staged in `scratch` (deleted afterwards).
-    pub fn local_runtime(scratch: PathBuf) -> Self {
+    /// are; archives are kept in `staging` meanwhile.
+    pub fn local_runtime(staging: Staging) -> Self {
         Self(Arc::new(move |image| {
-            let scratch = scratch.clone();
+            let staging = staging.clone();
             Box::pin(async move {
                 let rt = kiti_container::Runtime::connect(kiti_container::RuntimePreference::Auto)
                     .await
                     .map_err(|e| e.to_string())?;
-                std::fs::create_dir_all(&scratch)
-                    .map_err(|e| format!("{}: {e}", scratch.display()))?;
-                let dir = tempfile::Builder::new()
-                    .prefix("kiti-export-")
-                    .tempdir_in(&scratch)
-                    .map_err(|e| format!("{}: {e}", scratch.display()))?;
+                let dir = staging.dir().map_err(|e| format!("staging: {e}"))?;
                 let file = dir.path().join("image.tar");
                 rt.export_image(&image, &file)
                     .await
@@ -88,6 +109,8 @@ pub struct RunOptions {
     pub globals: serde_json::Map<String, Value>,
     /// Needed by `pushImage` commands.
     pub pusher: Option<ImagePusher>,
+    /// Needed by `pushFile` commands.
+    pub file_pusher: Option<FilePusher>,
     /// Needed by `pushImage` commands with `localImage`.
     pub exporter: Option<ImageExporter>,
     /// Directory relative `put.src` / `fetch.dst` resolve against.
@@ -236,6 +259,11 @@ enum Action {
         image: String,
         sudo: bool,
     },
+    PushFile {
+        src: PathBuf,
+        artifact: String,
+        sudo: bool,
+    },
 }
 
 /// Where a `pushImage` command takes its image from.
@@ -276,6 +304,9 @@ impl Action {
                 image,
                 ..
             } => format!("push local image {local} -> <registry>/{image}"),
+            Self::PushFile { src, artifact, .. } => {
+                format!("push file {} as artifact {artifact}", src.display())
+            }
         }
     }
 
@@ -326,6 +357,31 @@ impl Action {
                 };
                 let pushed = (push.0)(data, image).await?;
                 tracing::info!(target = %target.name, image = %pushed, "image pushed");
+                Ok(())
+            }
+            Self::PushFile {
+                src,
+                artifact,
+                sudo,
+            } => {
+                let pusher = opts
+                    .file_pusher
+                    .as_ref()
+                    .ok_or("`pushFile` needs a Day-0 registry (run the spec for a kit)")?;
+                let name = src.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+                let staged;
+                let file = if target.node.is_none() && !sudo {
+                    src
+                } else {
+                    staged = pusher.staging.dir().map_err(|e| format!("staging: {e}"))?;
+                    let file = staged.path().join("file");
+                    t.get_file(&src, &file, sudo)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    file
+                };
+                let pushed = (pusher.push)(file, name, artifact).await?;
+                tracing::info!(target = %target.name, artifact = %pushed, "file pushed");
                 Ok(())
             }
         }
@@ -382,6 +438,11 @@ fn prepare(
                 (None, None) => unreachable!("validated: archive or localImage"),
             },
             image: r(&c.image)?,
+            sudo: c.sudo,
+        },
+        Command::PushFile(c) => Action::PushFile {
+            src: PathBuf::from(r(&c.src)?),
+            artifact: r(&c.artifact)?,
             sudo: c.sudo,
         },
         Command::Fetch(c) => Action::Fetch {

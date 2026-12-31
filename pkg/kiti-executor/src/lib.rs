@@ -14,9 +14,14 @@ mod inventory;
 mod report;
 mod run;
 mod spec;
+mod staging;
 
 pub use error::ExecutorError;
 pub use inventory::{Inventory, Target, selected_nodes};
 pub use report::{Report, Status, StepReport, TargetResult};
-pub use run::{ExportImageFn, ImageExporter, ImagePusher, PushImageFn, RunOptions, Runner};
+pub use run::{
+    ExportImageFn, FilePusher, ImageExporter, ImagePusher, PushFileFn, PushImageFn, RunOptions,
+    Runner,
+};
 pub use spec::{load_spec, validate_spec};
+pub use staging::Staging;

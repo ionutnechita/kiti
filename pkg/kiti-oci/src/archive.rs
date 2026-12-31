@@ -320,7 +320,7 @@ async fn read_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-async fn hash_file(path: &Path) -> std::io::Result<(Digest, u64)> {
+pub(crate) async fn hash_file(path: &Path) -> std::io::Result<(Digest, u64)> {
     let mut f = tokio::fs::File::open(path).await?;
     let mut h = Hasher::new(Algorithm::Sha256);
     let mut buf = vec![0u8; 1 << 20];
@@ -370,11 +370,7 @@ impl Client {
         if self.head_blob(r, digest).await?.is_some() {
             return Ok(PushOutcome::Skipped);
         }
-        let io = |e: std::io::Error| OciError::Io {
-            path: path.to_owned(),
-            source: e,
-        };
-        let (actual, size) = hash_file(path).await.map_err(io)?;
+        let (actual, size) = hash_file(path).await.map_err(|e| OciError::io(path, e))?;
         if actual != *digest {
             return Err(OciError::DigestMismatch {
                 what: format!("blob {}", path.display()),
@@ -382,7 +378,22 @@ impl Client {
                 actual: actual.to_string(),
             });
         }
-        let file = tokio::fs::File::open(path).await.map_err(io)?;
+        self.upload_file(r, digest, size, path).await?;
+        Ok(PushOutcome::Uploaded { bytes: size })
+    }
+
+    /// Stream the file at `path`, whose digest and size are given, as a blob
+    /// (no existence check).
+    pub(crate) async fn upload_file(
+        &self,
+        r: &Reference,
+        digest: &Digest,
+        size: u64,
+        path: &Path,
+    ) -> Result<(), OciError> {
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|e| OciError::io(path, e))?;
         let owned = path.to_owned();
         let stream = futures::stream::unfold(file, |mut f| async move {
             let mut buf = vec![0u8; 1 << 20];
@@ -402,9 +413,7 @@ impl Client {
             })
         })
         .boxed();
-        self.upload(r, digest, size, BlobBody::Stream(stream))
-            .await?;
-        Ok(PushOutcome::Uploaded { bytes: size })
+        self.upload(r, digest, size, BlobBody::Stream(stream)).await
     }
 
     /// Push `image` of `archive` (blobs, child manifests, the manifest) to
