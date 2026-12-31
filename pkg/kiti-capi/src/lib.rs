@@ -1110,7 +1110,7 @@ fn delete_options() -> DeleteOptions {
     DeleteOptions {
         propagation: Propagation::Background,
         wait: WaitOptions::with_timeout(DELETE_TIMEOUT),
-        dry_run: false,
+        ..DeleteOptions::default()
     }
 }
 

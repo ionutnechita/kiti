@@ -150,6 +150,17 @@ pub(crate) fn issuer_set(
     Ok(Some((set, int.cert_pem().to_owned())))
 }
 
+/// The issuer's object set as far as a dry run knows it: the names, without
+/// the intermediate, which issuing would write to the workspace.
+pub(crate) fn issuer_preview(services: &[ResolvedService]) -> Option<ObjectSet> {
+    let cm = services.iter().find(|s| s.name() == CERT_MANAGER)?;
+    Some(ObjectSet {
+        name: ISSUER_SET,
+        after: vec![CERT_MANAGER],
+        objects: issuer_objects(&cm.namespace, "", "", ""),
+    })
+}
+
 /// `kiti kit validate`: whether cert-manager's `kiti-ca` issuer can work
 /// with the kit's CA files (`spec.host.pki`), or the workspace CA.
 /// Reads certificates only, never keys.
@@ -216,7 +227,7 @@ pub fn check_pki(loaded: &LoadedKit) -> Vec<Finding> {
 /// Apply the service's `Certificate`s and wait until cert-manager has
 /// issued them, so the Secrets exist before the service starts. Returns
 /// the objects, to be kept in the service's own apply set (removed with
-/// it). Nothing happens in a dry run (the CRD may not exist yet).
+/// it). A dry run only returns them: they are members of the set.
 ///
 /// `issuer_pem` is the `kiti-ca` intermediate: certificates of that issuer
 /// whose Secret another intermediate signed (before a rotation) are
@@ -227,10 +238,12 @@ pub(crate) async fn issue_certificates(
     opts: &DeployOptions,
     issuer_pem: Option<&str>,
 ) -> Result<Vec<DynamicObject>, ServiceError> {
-    if svc.tls.is_empty() || opts.dry_run {
+    if svc.tls.is_empty() {
         return Ok(Vec::new());
     }
-    crate::pipeline::ensure_namespace(client, &svc.namespace).await?;
+    if !opts.dry_run {
+        crate::pipeline::ensure_namespace(client, &svc.namespace).await?;
+    }
     // Labelled as members of the service's set already, so that applying
     // the set afterwards changes nothing.
     let inventory = crate::inventory_for(svc.name())?;
@@ -243,6 +256,9 @@ pub(crate) async fn issue_certificates(
             o
         })
         .collect();
+    if opts.dry_run {
+        return Ok(objects);
+    }
     let apply = ApplyOptions {
         default_namespace: Some(svc.namespace.clone()),
         strict: true,

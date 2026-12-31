@@ -2,8 +2,8 @@
 //! Applying a rendered service to the cluster and removing it again.
 
 use kiti_kube::{
-    ApplyAction, ApplyOptions, ApplySetOptions, DeleteAction, DeleteOptions, DeleteResult,
-    DynamicObject, Inventory, KubeClient, ObjectRef, WaitOptions,
+    ApplyAction, ApplyOptions, ApplySetOptions, ApplySetReport, DeleteAction, DeleteOptions,
+    DeleteResult, DynamicObject, Expected, Inventory, KubeClient, ObjectRef, Planned, WaitOptions,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -21,6 +21,29 @@ pub struct DeployOptions {
     /// Server-side dry run: validate against the cluster, change nothing.
     pub dry_run: bool,
     pub cancel: Option<CancellationToken>,
+    /// Dry run only: what the steps before would have created.
+    pub planned: Planned,
+    /// Dry run only: what the steps before would have taken over or deleted.
+    pub expected: Expected,
+}
+
+/// What a dry run says one set would have done to its objects.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    pub create: Vec<ObjectRef>,
+    pub configure: Vec<ObjectRef>,
+    pub prune: Vec<ObjectRef>,
+    /// Objects the server could not check.
+    pub unchecked: Vec<Unchecked>,
+}
+
+/// An object a dry run could not check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unchecked {
+    pub object: ObjectRef,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -34,6 +57,9 @@ pub struct DeployReport {
     pub unchanged: usize,
     pub pruned: usize,
     pub ready: bool,
+    /// Dry run only: the objects behind the counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
     /// An admission webhook configuration of the set was created or changed:
     /// the objects applied with it went past it.
     #[serde(skip)]
@@ -75,6 +101,9 @@ pub struct Removal {
     /// Number of objects deleted.
     pub deleted: usize,
     pub kept: Vec<KeptObject>,
+    /// Objects a dry run would delete.
+    #[serde(skip)]
+    pub would_delete: Vec<ObjectRef>,
 }
 
 /// Default options for deleting, until `cancel`.
@@ -151,15 +180,22 @@ pub(crate) async fn apply_inventory(
     strict: bool,
     opts: &DeployOptions,
 ) -> Result<DeployReport, ServiceError> {
+    let mut planned = opts.planned.clone();
+    // Extension objects: their CRDs may not exist yet, or be older.
+    planned.skip_refused = strict;
     let set_opts = ApplySetOptions {
         apply: ApplyOptions {
             dry_run: opts.dry_run,
             strict,
             default_namespace: Some(namespace.to_owned()),
+            planned,
             ..ApplyOptions::default()
         },
         prune: true,
-        delete: delete_options(opts.cancel.as_ref()),
+        delete: DeleteOptions {
+            expected: opts.expected.clone(),
+            ..delete_options(opts.cancel.as_ref())
+        },
     };
     let report = client.apply_set(inventory, objects, &set_opts).await?;
     let count =
@@ -177,6 +213,7 @@ pub(crate) async fn apply_inventory(
             .filter(|p| matches!(p.action, DeleteAction::Deleted | DeleteAction::WouldDelete))
             .count(),
         ready: false,
+        changes: opts.dry_run.then(|| changes(&report)),
         kept: KeptObject::all(&report.pruned),
         new_webhooks: report.applied.iter().any(|r| {
             is_webhook_kind(&r.object.kind)
@@ -194,6 +231,33 @@ pub(crate) async fn apply_inventory(
     client.wait_ready(&refs, &wait).await?;
     out.ready = true;
     Ok(out)
+}
+
+/// The objects of a dry run's `report`, by what would happen to them.
+fn changes(report: &ApplySetReport) -> Changes {
+    let mut out = Changes::default();
+    for r in &report.applied {
+        let object = r.object.clone();
+        match &r.action {
+            ApplyAction::Created => out.create.push(object),
+            ApplyAction::Configured => out.configure.push(object),
+            ApplyAction::Unchanged => {}
+            ApplyAction::DryRunSkipped(reason) => out.unchecked.push(Unchecked {
+                object,
+                reason: reason.clone(),
+            }),
+        }
+    }
+    out.prune = would_delete(&report.pruned);
+    out
+}
+
+fn would_delete(results: &[DeleteResult]) -> Vec<ObjectRef> {
+    results
+        .iter()
+        .filter(|r| r.action == DeleteAction::WouldDelete)
+        .map(|r| r.object.clone())
+        .collect()
 }
 
 /// Apply a service's `objects` once more, without pruning, and wait for
@@ -271,5 +335,6 @@ pub(crate) async fn remove_inventory(
             .filter(|r| r.action == DeleteAction::Deleted)
             .count(),
         kept: KeptObject::all(&results),
+        would_delete: would_delete(&results),
     }))
 }

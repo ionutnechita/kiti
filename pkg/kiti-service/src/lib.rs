@@ -29,8 +29,8 @@ pub use access::{ClusterAccess, ExistingRecord};
 pub use catalog::{BUILTIN_CATALOG, Catalog, load_catalogs};
 pub use check::check_services;
 pub use deploy::{
-    DeployOptions, DeployReport, KeptObject, Removal, deploy_service, inventory_for, is_installed,
-    remove_service,
+    Changes, DeployOptions, DeployReport, KeptObject, Removal, Unchecked, deploy_service,
+    inventory_for, is_installed, remove_service,
 };
 pub use error::ServiceError;
 pub use executor::{executor_context, image_pusher};
@@ -41,7 +41,8 @@ pub use kiti_day0::{MirroredImage, mirror_images, oci_client};
 pub use mirror::pull_chart;
 pub use pin::{PinnedChart, pin_chart};
 pub use pipeline::{
-    DeployAllReport, ServiceBuild, ServiceListing, build, deploy, list, remove, selected,
+    DeployAllReport, ServiceBuild, ServiceListing, SetRemoval, build, deploy, list, remove,
+    selected,
 };
 pub use render::{HookStep, RenderOptions, RenderedService, render_service};
 pub use resolve::{ResolvedService, resolve, resolve_for, resolve_in};

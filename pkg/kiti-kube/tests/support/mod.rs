@@ -64,6 +64,10 @@ struct State {
     objects: BTreeMap<String, Value>,
     /// Status an object gets when it is created, by URL path.
     statuses: BTreeMap<String, Value>,
+    /// Error codes that applying returns, by URL path.
+    patch_errors: BTreeMap<String, u16>,
+    /// Every request that was not a `GET`: method, path and query.
+    writes: Vec<(String, String, String)>,
     /// URL paths of `DELETE` requests that found an object, in order.
     deleted: Vec<String>,
     /// Error codes that these lists return, by URL path.
@@ -252,6 +256,14 @@ impl Respond for Handler {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let mut state = self.0.lock().unwrap();
         let path = req.url.path();
+        let query = req.url.query().unwrap_or_default();
+        if req.method.as_str() != "GET" {
+            let method = req.method.as_str().to_owned();
+            state
+                .writes
+                .push((method, path.to_owned(), query.to_owned()));
+        }
+        let dry_run = query.contains("dryRun=All");
         if req.method.as_str() == "DELETE" && state.protected.contains(path) {
             return failure(403, "Forbidden", &format!("{path} is protected"));
         }
@@ -261,6 +273,11 @@ impl Respond for Handler {
         {
             *left -= 1;
             return failure(*code, "Refused", "no answers today");
+        }
+        if req.method.as_str() == "PATCH"
+            && let Some(code) = state.patch_errors.get(path)
+        {
+            return failure(*code, "Refused", "no applies today");
         }
         let found = match req.method.as_str() {
             "GET" if path == "/api" || path == "/apis" => Some(state.discovery(path == "/api")),
@@ -275,6 +292,17 @@ impl Respond for Handler {
                 (None, Some(Ok(list))) => Some(list),
                 (None, None) => None,
             },
+            // Nothing is stored, and the namespace has to exist.
+            "PATCH" if dry_run => {
+                let namespace = path
+                    .split_once("/namespaces/")
+                    .and_then(|(_, rest)| rest.split_once('/'))
+                    .map(|(ns, _)| format!("/api/v1/namespaces/{ns}"));
+                match namespace {
+                    Some(ns) if !state.objects.contains_key(&ns) => None,
+                    _ => Some(serde_json::from_slice(&req.body).unwrap()),
+                }
+            }
             "PATCH" => Some(state.apply(path, serde_json::from_slice(&req.body).unwrap())),
             "DELETE" if state.lingering.contains(path) => {
                 state.deleted.push(path.to_owned());
@@ -381,6 +409,16 @@ impl FakeApi {
 
     pub fn exists(&self, path: &str) -> bool {
         self.state().objects.contains_key(path)
+    }
+
+    /// Applying `path` fails with `code`.
+    pub fn patch_error(&self, path: &str, code: u16) {
+        self.state().patch_errors.insert(path.to_owned(), code);
+    }
+
+    /// Every request so far that was not a `GET`.
+    pub fn writes(&self) -> Vec<(String, String, String)> {
+        self.state().writes.clone()
     }
 
     /// Paths deleted by request (not along with a CRD or Namespace).

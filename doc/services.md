@@ -371,9 +371,51 @@ Hook delete policies follow Helm (`before-hook-creation`, `hook-succeeded`,
 `hook-failed`). When a hook fails or times out, `hook-failed` applies to it and
 `hook-succeeded` to the hooks of the phase before it. A CRD that is a hook is
 never deleted, whatever its policy.
-`--dry-run` validates the objects against the API server (server-side dry
-run) and skips hooks. System namespaces (`kube-system`, `default`, …) are
-never deleted.
+System namespaces (`kube-system`, `default`, …) are never deleted.
+
+### Dry run
+
+`kiti service deploy --dry-run` shows what a deploy would do. It applies the
+objects as a server-side dry run and deletes nothing: the cluster and its
+apply-set records stay as they are, and no hook or executor spec runs (in the
+workspace, only the download cache may be filled). For each service and
+extension set it lists the objects that would be created, configured (changed)
+and deleted (pruned), and counts the unchanged ones. For those the kit no
+longer selects it lists what removing them would delete, including custom
+resources made at run time that would go with their CRD, and what would stay
+(`helm.sh/resource-policy: keep`, or taken over by another set) and why.
+Names only are printed, never contents.
+
+```text
+web 0.1.0 (apps): validated; 1 created, 1 configured, 4 unchanged, 1 pruned
+  create v1 ConfigMap apps/new
+  configure apps/v1 Deployment apps/web
+  delete v1 ConfigMap apps/old
+app: would be removed (no longer selected); 1 deleted
+  delete v1 ConfigMap apps/settings
+app: would stay: v1 PersistentVolumeClaim apps/data (helm.sh/resource-policy: keep)
+note: objects to delete are chosen from what the cluster holds now: …
+```
+
+With `-o json` each entry of `deployed` has `changes` (`create`, `configure`,
+`prune`, and `unchecked` with a `reason`), `removals` lists the objects to
+delete for each name in `removed`, `kept` what would stay, and `notes` what
+only the real run does.
+
+A dry run cannot tell everything:
+
+- objects whose Namespace or CRD the deploy would create first are listed as
+  `not checked`: the server cannot validate them yet. So are extension objects
+  refused while the deploy would change their CRD or Namespace, and the
+  existing objects of the `kiti-ca` issuer, whose content is not compared. Any
+  other refusal fails the dry run, without the retries of a real run;
+- what hooks and executor specs create or delete is not shown;
+- what to keep is decided from what the cluster holds now, and the real run
+  looks again just before deleting a CRD or a Namespace. A `keep` annotation
+  that this very deploy would add is not seen; removing one in the same deploy
+  can delete what the preview says would stay;
+- deleting a Namespace or a CRD also takes along what is in it, such as objects
+  that controllers own, which are not listed one by one.
 
 ## Service certificates
 
@@ -439,7 +481,8 @@ spec:
 An extension's objects are applied as the apply set `ext-<name>` right after
 the services it needs are ready (retried for a few minutes while operator
 webhooks start). When the extension is removed from the kit, its objects are
-pruned before those services are uninstalled. `--dry-run` skips them.
+pruned before those services are uninstalled. `--dry-run` shows both (see
+[Dry run](#dry-run)).
 kiti applies the objects it renders (extension objects, `kiti-ca`,
 certificates) with strict field validation: a field the operator's CRD does not
 know is an error, never dropped silently.

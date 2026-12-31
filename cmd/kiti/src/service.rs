@@ -96,12 +96,42 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
                     d.unchanged,
                     d.pruned
                 );
+                if let Some(c) = &d.changes {
+                    print_objects("create", &c.create);
+                    print_objects("configure", &c.configure);
+                    print_objects("delete", &c.prune);
+                    for u in &c.unchecked {
+                        // It may quote the API server.
+                        let reason = kiti_core::redact::redact(&u.reason);
+                        println!("  not checked {} ({reason})", u.object);
+                    }
+                }
             }
-            for r in &report.removed {
-                println!("{r}: removed (no longer selected)");
+            if let Some(removals) = &report.removals {
+                for r in removals {
+                    println!(
+                        "{}: would be removed (no longer selected); {} deleted",
+                        r.service,
+                        r.delete.len()
+                    );
+                    print_objects("delete", &r.delete);
+                }
+            } else {
+                for r in &report.removed {
+                    println!("{r}: removed (no longer selected)");
+                }
             }
             for (service, objects) in &report.kept {
-                print_kept(service, objects);
+                if *dry_run {
+                    for k in objects {
+                        println!("{service}: would stay: {} ({})", k.object, k.reason);
+                    }
+                } else {
+                    print_kept(service, objects);
+                }
+            }
+            for note in &report.notes {
+                println!("note: {note}");
             }
         }
         ServiceCommand::Remove { kit, name } => {
@@ -121,6 +151,12 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn print_objects(what: &str, objects: &[kiti_kube::ObjectRef]) {
+    for o in objects {
+        println!("  {what} {o}");
+    }
 }
 
 fn print_kept(service: &str, objects: &[kiti_service::KeptObject]) {

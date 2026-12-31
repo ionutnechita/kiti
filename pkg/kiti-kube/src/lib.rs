@@ -40,12 +40,12 @@ mod pods;
 mod status;
 mod wait;
 
-pub use apply::{ApplyAction, ApplyOptions, ApplyResult, FIELD_MANAGER};
+pub use apply::{ApplyAction, ApplyOptions, ApplyResult, FIELD_MANAGER, Planned};
 pub use client::{KubeClient, ResolvedKind};
 pub use error::{KubeError, NotReady};
 pub use inventory::{
     ApplySetOptions, ApplySetReport, DEFAULT_INVENTORY_NAMESPACE, DeleteAction, DeleteOptions,
-    DeleteResult, Inventory, Propagation, SYSTEM_NAMESPACES,
+    DeleteResult, Expected, Inventory, Propagation, SYSTEM_NAMESPACES,
 };
 pub use manifest::{
     INVENTORY_LABEL, MANAGED_BY_LABEL, MANAGED_BY_VALUE, ObjectRef, Tier, parse_manifests,

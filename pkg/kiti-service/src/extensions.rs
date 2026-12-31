@@ -99,7 +99,7 @@ pub(crate) async fn apply_set(
                     ..r
                 });
             }
-            Err(e) if tokio::time::Instant::now() < deadline => {
+            Err(e) if !opts.dry_run && tokio::time::Instant::now() < deadline => {
                 tracing::info!(extension = set.name, error = %e, "not accepted yet; retrying");
                 let tick = tokio::time::sleep(Duration::from_secs(5));
                 match &opts.cancel {
@@ -120,7 +120,7 @@ pub(crate) async fn apply_set(
 pub(crate) async fn prune_sets(
     client: &KubeClient,
     keep: &[&str],
-    opts: &DeleteOptions,
+    opts: &mut DeleteOptions,
 ) -> Result<Vec<(String, Removal)>, ServiceError> {
     let mut removed = Vec::new();
     for name in kiti_extensions::SET_NAMES
@@ -130,6 +130,9 @@ pub(crate) async fn prune_sets(
         if !keep.contains(name) {
             let inv = inventory(name)?;
             if let Some(r) = remove_inventory(client, &inv, opts).await? {
+                for o in &r.would_delete {
+                    opts.expected.deleted(o);
+                }
                 removed.push((inv.name().to_owned(), r));
             }
         }

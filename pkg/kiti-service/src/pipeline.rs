@@ -5,9 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kiti_api::v1alpha1::CatalogService;
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
-use kiti_kube::{ApplyOptions, DeleteOptions, KubeClient, ObjectRef, WaitOptions};
+use kiti_kube::{
+    ApplyOptions, DeleteOptions, Expected, Inventory, KubeClient, ObjectRef, WaitOptions,
+};
 use kiti_nodes::UnknownHosts;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -15,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::access::ClusterAccess;
 use crate::deploy::{
-    DeployOptions, DeployReport, KeptObject, Removal, delete_options, deploy_service,
+    DeployOptions, DeployReport, KeptObject, Removal, Unchecked, delete_options, deploy_service,
     inventory_for, is_installed, is_webhook_kind, reapply_through_webhooks, remove_service,
 };
 use crate::executor::{Stage, run_service_spec};
@@ -325,7 +328,27 @@ pub struct DeployAllReport {
     /// By service: objects it no longer has (pruned or removed with it) that
     /// were left in the cluster.
     pub kept: BTreeMap<String, Vec<KeptObject>>,
+    /// Dry run only: what removing each of `removed` would delete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removals: Option<Vec<SetRemoval>>,
+    /// Dry run only: what only the real run does or decides.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
+
+/// The objects a removal would delete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetRemoval {
+    pub service: String,
+    pub delete: Vec<ObjectRef>,
+}
+
+/// What no dry run can tell, whatever the kit.
+const DRY_RUN_LIMITS: &str = "objects to delete are chosen from what the cluster holds now: \
+    the real run checks again just before deleting, removing a `helm.sh/resource-policy: keep` \
+    annotation in the same deploy can delete what is shown as staying, and deleting a Namespace \
+    or a CRD takes along what is in it";
 
 async fn run_hooks(
     client: &KubeClient,
@@ -539,8 +562,9 @@ fn is_cluster_scoped(kind: &str) -> bool {
 /// Deploy every selected service in dependency order (hooks included,
 /// then the service's executor `deploy` spec), apply each extension's
 /// objects once the services it needs are ready, then remove extension
-/// objects and services the kit no longer has. A dry run skips extension
-/// objects (their CRDs may not exist yet) and executor specs.
+/// objects and services the kit no longer has. A dry run changes nothing and
+/// reports what a real run would do; it runs neither hooks nor executor
+/// specs.
 pub async fn deploy(
     loaded: &LoadedKit,
     dry_run: bool,
@@ -551,7 +575,12 @@ pub async fn deploy(
         client.server_version().await?.git_version,
         client.api_versions().await?,
     );
-    let opts = DeployOptions { dry_run, cancel };
+    let mut opts = DeployOptions {
+        dry_run,
+        cancel,
+        ..DeployOptions::default()
+    };
+    let mut notes = Vec::new();
     let services = selected(loaded)?;
     let namespace_of = |name: &str| {
         services
@@ -561,7 +590,9 @@ pub async fn deploy(
     };
     let mut sets = kiti_extensions::object_sets(&loaded.kit.spec.extensions, namespace_of);
     let mut issuer_pem = None;
-    if !dry_run && let Some((set, pem)) = tls::issuer_set(loaded, &services)? {
+    if dry_run {
+        sets.extend(tls::issuer_preview(&services));
+    } else if let Some((set, pem)) = tls::issuer_set(loaded, &services)? {
         sets.push(set);
         issuer_pem = Some(pem);
     }
@@ -569,9 +600,8 @@ pub async fn deploy(
     let mut deployed = Vec::new();
     for (i, svc) in services.iter().enumerate() {
         // A namespace shared by several services belongs to the first one
-        // (a dependency, usually): removing a dependent keeps it. A dry run
-        // creates nothing, so each service brings its namespace along.
-        let own_namespace = dry_run || !services[..i].iter().any(|s| s.namespace == svc.namespace);
+        // (a dependency, usually): removing a dependent keeps it.
+        let own_namespace = !services[..i].iter().any(|s| s.namespace == svc.namespace);
         let upgrade = is_installed(&client, svc.name()).await?;
         let RenderedService { objects, pre, post } =
             render_live(loaded, svc, &client, &caps, upgrade).await?;
@@ -586,7 +616,39 @@ pub async fn deploy(
                 .any(|o| o.types.as_ref().is_some_and(|t| is_webhook_kind(&t.kind))))
         .then(|| objects.clone());
         run_hooks(&client, svc, &pre, &opts).await?;
+        if dry_run {
+            if !pre.is_empty() || !post.is_empty() {
+                notes.push(format!(
+                    "{}: {} hooks not run; what they create or delete is not shown",
+                    svc.name(),
+                    pre.len() + post.len()
+                ));
+            }
+            if svc
+                .entry
+                .executor
+                .as_ref()
+                .is_some_and(|e| e.deploy.is_some())
+            {
+                notes.push(format!("{}: its deploy spec is not run", svc.name()));
+            }
+            if !svc.tls.is_empty() {
+                opts.planned.add_kind("cert-manager.io", "Certificate");
+            }
+        }
+        let planned = dry_run.then(|| objects.clone());
         let report = deploy_service(&client, svc, objects, own_namespace, &opts).await?;
+        if let Some(objects) = planned {
+            let changed: Vec<ObjectRef> = report.changes.as_ref().map_or_else(Vec::new, |c| {
+                c.create.iter().chain(&c.configure).cloned().collect()
+            });
+            opts.planned.add(&objects, &changed);
+            if own_namespace {
+                // The service's namespace, which `deploy_service` adds.
+                opts.planned.add(&[namespace_object(&svc.namespace)], &[]);
+            }
+            expect(&report, &inventory_for(svc.name())?, &mut opts.expected);
+        }
         let new_webhooks = report.new_webhooks;
         deployed.push(report);
         run_hooks(&client, svc, &post, &opts).await?;
@@ -608,14 +670,19 @@ pub async fn deploy(
             .await?;
         }
         ready.insert(svc.name());
-        if dry_run {
-            continue;
-        }
         // Each set once, right after the last service it needs.
         for set in &sets {
             if set.after.contains(&svc.name()) && set.after.iter().all(|a| ready.contains(a)) {
                 let ns = namespace_of(set.after[0]);
-                deployed.push(extensions::apply_set(&client, set, &ns, &opts).await?);
+                let mut report = extensions::apply_set(&client, set, &ns, &opts).await?;
+                if dry_run {
+                    if set.name == tls::ISSUER_SET {
+                        not_compared(&mut report);
+                    }
+                    let inv = Inventory::new(&report.service)?;
+                    expect(&report, &inv, &mut opts.expected);
+                }
+                deployed.push(report);
             }
         }
     }
@@ -624,31 +691,95 @@ pub async fn deploy(
         .map(|d| (d.service.clone(), std::mem::take(&mut d.kept)))
         .collect();
     let mut removed = Vec::new();
-    if !dry_run {
-        let keep: Vec<&str> = sets.iter().map(|s| s.name).collect();
-        let delete = delete_options(opts.cancel.as_ref());
-        let mut gone = extensions::prune_sets(&client, &keep, &delete).await?;
-        let keep: BTreeSet<&str> = services.iter().map(ResolvedService::name).collect();
-        let known = catalog_names(loaded)?;
-        warn_orphans(&client, &known).await;
-        for name in known {
-            if !keep.contains(name.as_str())
-                && let Some(r) = remove_one(loaded, &client, &name, &delete).await?
-            {
-                gone.push((name, r));
+    let mut removals = dry_run.then(Vec::new);
+    let keep: Vec<&str> = sets.iter().map(|s| s.name).collect();
+    let mut delete = DeleteOptions {
+        dry_run,
+        expected: opts.expected.clone(),
+        ..delete_options(opts.cancel.as_ref())
+    };
+    let mut gone = extensions::prune_sets(&client, &keep, &mut delete).await?;
+    let keep: BTreeSet<&str> = services.iter().map(ResolvedService::name).collect();
+    let known = catalog_names(loaded)?;
+    warn_orphans(&client, &known).await;
+    for name in known {
+        if !keep.contains(name.as_str())
+            && let Some(r) = remove_one(loaded, &client, &name, &delete).await?
+        {
+            if dry_run && remove_spec(loaded, &name)?.is_some() {
+                notes.push(format!("{name}: its remove spec is not run"));
             }
-        }
-        for (name, r) in gone {
-            kept.insert(name.clone(), r.kept);
-            removed.push(name);
+            for o in &r.would_delete {
+                delete.expected.deleted(o);
+            }
+            gone.push((name, r));
         }
     }
+    for (name, r) in gone {
+        kept.insert(name.clone(), r.kept);
+        if let Some(removals) = &mut removals {
+            removals.push(SetRemoval {
+                service: name.clone(),
+                delete: r.would_delete,
+            });
+        }
+        removed.push(name);
+    }
     kept.retain(|_, objects| !objects.is_empty());
+    if dry_run {
+        notes.push(DRY_RUN_LIMITS.to_owned());
+    }
     Ok(DeployAllReport {
         deployed,
         removed,
         kept,
+        removals,
+        notes,
     })
+}
+
+/// Record what the set `inventory` would have applied and pruned, for the
+/// steps after it.
+fn expect(report: &DeployReport, inventory: &Inventory, expected: &mut Expected) {
+    let Some(changes) = &report.changes else {
+        return;
+    };
+    for r in &changes.prune {
+        expected.deleted(r);
+    }
+    // Unchanged members carry the set's label already.
+    let unchecked = changes.unchecked.iter().map(|u| &u.object);
+    for r in changes
+        .create
+        .iter()
+        .chain(&changes.configure)
+        .chain(unchecked)
+    {
+        expected.applied(r, inventory.name());
+    }
+}
+
+/// The issuer's Secret and `ClusterIssuer` were applied without their
+/// content: say so for those that exist.
+fn not_compared(report: &mut DeployReport) {
+    let Some(changes) = &mut report.changes else {
+        return;
+    };
+    let existing = std::mem::take(&mut changes.configure);
+    changes
+        .unchecked
+        .extend(existing.into_iter().map(|object| Unchecked {
+            object,
+            reason: "its content is not compared".to_owned(),
+        }));
+    report.configured = 0;
+}
+
+fn namespace_object(name: &str) -> kiti_kube::DynamicObject {
+    serde_json::from_value(json!({
+        "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name},
+    }))
+    .expect("static namespace object")
 }
 
 /// A service dropped together with its catalog is left installed, as
@@ -672,17 +803,12 @@ async fn warn_orphans(client: &KubeClient, known: &[String]) {
     }
 }
 
-/// Run the service's executor `remove` spec (its default catalog entry),
-/// then delete what it installed. `None` when it was not installed.
-async fn remove_one(
+/// The catalog entry (default version) and catalog directory of `name`,
+/// when it has an executor `remove` spec.
+fn remove_spec(
     loaded: &LoadedKit,
-    client: &KubeClient,
     name: &str,
-    opts: &DeleteOptions,
-) -> Result<Option<Removal>, ServiceError> {
-    if !is_installed(client, name).await? {
-        return Ok(None);
-    }
+) -> Result<Option<(CatalogService, Option<PathBuf>)>, ServiceError> {
     let entry = load_catalogs(loaded)?.into_iter().rev().find_map(|c| {
         let s = c
             .catalog
@@ -693,7 +819,23 @@ async fn remove_one(
             .clone();
         Some((s, c.base_dir))
     });
-    if let Some((entry, base)) = entry
+    Ok(entry.filter(|(e, _)| e.executor.as_ref().is_some_and(|e| e.remove.is_some())))
+}
+
+/// Run the service's executor `remove` spec (its default catalog entry),
+/// then delete what it installed. `None` when it was not installed. A dry
+/// run runs no spec.
+async fn remove_one(
+    loaded: &LoadedKit,
+    client: &KubeClient,
+    name: &str,
+    opts: &DeleteOptions,
+) -> Result<Option<Removal>, ServiceError> {
+    if !is_installed(client, name).await? {
+        return Ok(None);
+    }
+    if !opts.dry_run
+        && let Some((entry, base)) = remove_spec(loaded, name)?
         && let Some(spec) = entry.executor.as_ref().and_then(|e| e.remove.as_ref())
     {
         let vars = BTreeMap::from([
@@ -723,6 +865,9 @@ pub async fn remove(loaded: &LoadedKit, name: &str) -> Result<Option<Removal>, S
 
 #[cfg(test)]
 mod hook_tests;
+
+#[cfg(test)]
+mod preview_tests;
 
 #[cfg(test)]
 mod removal_tests;

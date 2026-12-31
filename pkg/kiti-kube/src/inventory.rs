@@ -24,7 +24,8 @@ use kube::{
 };
 
 use crate::{
-    ApplyOptions, ApplyResult, KubeClient, KubeError, ObjectRef, ResolvedKind, WaitOptions,
+    ApplyAction, ApplyOptions, ApplyResult, KubeClient, KubeError, ObjectRef, ResolvedKind,
+    WaitOptions,
     error::is_not_found,
     manifest::{
         INVENTORY_LABEL, MANAGED_BY_LABEL, MANAGED_BY_VALUE, Tier, validate_inventory_name,
@@ -102,6 +103,54 @@ pub struct DeleteOptions {
     pub wait: WaitOptions,
     /// Report what would be deleted without deleting.
     pub dry_run: bool,
+    /// Dry run only: what earlier steps of the real run would have changed
+    /// by then.
+    pub expected: Expected,
+}
+
+/// Changes a real run would have made to objects before a deletion, which
+/// a dry run has to assume: objects another set has taken over, or deleted
+/// already.
+#[derive(Debug, Clone, Default)]
+pub struct Expected(BTreeMap<Identity, Option<String>>);
+
+type Identity = (String, String, Option<String>, String);
+
+fn owned_identity(r: &ObjectRef) -> Identity {
+    let (group, kind, ns, name) = identity(r);
+    (
+        group.to_owned(),
+        kind.to_owned(),
+        ns.map(str::to_owned),
+        name.to_owned(),
+    )
+}
+
+impl Expected {
+    /// `r` will have been applied as a member of the set `inventory`.
+    pub fn applied(&mut self, r: &ObjectRef, inventory: &str) {
+        self.0.insert(owned_identity(r), Some(inventory.to_owned()));
+    }
+
+    /// `r` will have been deleted.
+    pub fn deleted(&mut self, r: &ObjectRef) {
+        self.0.insert(owned_identity(r), None);
+    }
+
+    /// The CRDs the set `inventory` will have taken over.
+    fn crds_of<'a>(&'a self, inventory: &'a str) -> impl Iterator<Item = ObjectRef> + 'a {
+        self.0
+            .iter()
+            .filter(move |(_, owner)| owner.as_deref() == Some(inventory))
+            .map(|((group, kind, _, name), _)| {
+                ObjectRef::new(&format!("{group}/v1"), kind, None, name)
+            })
+            .filter(ObjectRef::is_crd)
+    }
+
+    fn is_deleted(&self, r: &ObjectRef) -> bool {
+        matches!(self.0.get(&owned_identity(r)), Some(None))
+    }
 }
 
 impl Default for DeleteOptions {
@@ -110,6 +159,7 @@ impl Default for DeleteOptions {
             propagation: Propagation::Foreground,
             wait: WaitOptions::with_timeout(Duration::from_mins(5)),
             dry_run: false,
+            expected: Expected::default(),
         }
     }
 }
@@ -293,6 +343,15 @@ fn inventory_label(meta: &ObjectMeta) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// The inventory `r` belongs to when `opts` gets to it.
+fn owner_of<'a>(r: &ObjectRef, meta: &'a ObjectMeta, opts: &'a DeleteOptions) -> Option<&'a str> {
+    let expected = opts.expected.0.get(&owned_identity(r));
+    match expected.filter(|_| opts.dry_run) {
+        Some(owner) => owner.as_deref(),
+        None => inventory_label(meta),
+    }
+}
+
 /// Whether `meta` carries `helm.sh/resource-policy: keep` (any case, as Helm
 /// reads it).
 fn is_keep(meta: &ObjectMeta) -> bool {
@@ -420,11 +479,29 @@ impl KubeClient {
         outcome?;
 
         if opts.prune {
-            let stale = prune_candidates(&previous, &current);
-            let delete = DeleteOptions {
+            let mut stale = prune_candidates(&previous, &current);
+            // A dry run does not know the scope of a kind not served yet, so
+            // the namespace of such an object may be missing.
+            stale.retain(|s| {
+                !report.applied.iter().any(|a| {
+                    let skipped = matches!(a.action, ApplyAction::DryRunSkipped(_));
+                    let o = &a.object;
+                    skipped
+                        && o.namespace.is_none()
+                        && (s.namespace.is_none() || s.namespace == opts.apply.default_namespace)
+                        && (&o.group, &o.kind, &o.name) == (&s.group, &s.kind, &s.name)
+                })
+            });
+            let mut delete = DeleteOptions {
                 dry_run: opts.apply.dry_run || opts.delete.dry_run,
                 ..opts.delete.clone()
             };
+            if delete.dry_run {
+                // By now a real run would have made these the set's.
+                for a in &report.applied {
+                    delete.expected.applied(&a.object, &inv.name);
+                }
+            }
             report.pruned = self.delete_objects(stale, Some(&inv.name), &delete).await?;
             if !delete.dry_run {
                 // Kept objects (adopted by another set, or by their resource
@@ -494,10 +571,7 @@ impl KubeClient {
             cancellable(opts, Box::pin(self.plan_deletion(&objects, owner, opts))).await?;
         let mut others = std::mem::take(&mut plan.others);
         let plan = owner.is_some().then_some(&plan);
-        if opts.dry_run {
-            others.clear();
-        }
-        if !others.is_empty() {
+        if !others.is_empty() && !opts.dry_run {
             tracing::info!(
                 objects = others.len(),
                 "deleting custom resources of CRDs or namespaces to delete"
@@ -557,7 +631,7 @@ impl KubeClient {
         let mut crds = Vec::new();
         for r in objects.iter().filter(|r| r.is_crd()) {
             if let Some(crd) = self.get(r).await?
-                && owner.is_none_or(|o| inventory_label(&crd.metadata) == Some(o))
+                && owner.is_none_or(|o| owner_of(r, &crd.metadata, opts) == Some(o))
             {
                 // Another version may need a converter that is part of the
                 // set and gone already. A refused CRD serves nothing.
@@ -581,7 +655,7 @@ impl KubeClient {
                 let Some(ns) = self.get(r).await? else {
                     continue;
                 };
-                if inventory_label(&ns.metadata) != Some(owner) || is_keep(&ns.metadata) {
+                if owner_of(r, &ns.metadata, opts) != Some(owner) || is_keep(&ns.metadata) {
                     continue;
                 }
                 let held = self.kept_in_namespace(&r.name, &plan, limit);
@@ -603,7 +677,17 @@ impl KubeClient {
                 Vec::new()
             });
             for (r, crd) in labelled {
-                if !crds.iter().any(|(m, ..)| m.name == r.name) {
+                if !crds.iter().any(|(m, ..)| m.name == r.name)
+                    && owner_of(&r, &crd.metadata, opts) == Some(owner)
+                {
+                    crds.push((r, crd, true));
+                }
+            }
+            // Not labelled yet in a dry run.
+            for r in opts.expected.crds_of(owner).filter(|_| opts.dry_run) {
+                if !crds.iter().any(|(m, ..)| m.name == r.name)
+                    && let Some(crd) = self.get(&r).await?
+                {
                     crds.push((r, crd, true));
                 }
             }
@@ -630,7 +714,8 @@ impl KubeClient {
                 let owned = m.owner_references.as_ref().is_some_and(|v| !v.is_empty());
                 let member = objects.iter().any(|o| identity(o) == identity(i));
                 let ns = i.namespace.as_deref();
-                !owned && !member && (!stays || ns.is_some_and(|ns| doomed.contains(&ns)))
+                let gone = opts.dry_run && opts.expected.is_deleted(i);
+                !owned && !member && !gone && (!stays || ns.is_some_and(|ns| doomed.contains(&ns)))
             });
             plan.others.extend(others.map(|(i, _)| i.clone()));
         }
@@ -787,6 +872,9 @@ impl KubeClient {
         if r.is_namespace() && SYSTEM_NAMESPACES.contains(&r.name.as_str()) {
             return Ok(DeleteAction::Kept("system namespace".into()));
         }
+        if opts.dry_run && opts.expected.is_deleted(r) {
+            return Ok(DeleteAction::NotFound);
+        }
         let Some(kind) = self.resolve_opt(&r.gvk()).await? else {
             return Ok(DeleteAction::NotFound);
         };
@@ -796,7 +884,7 @@ impl KubeClient {
             return Ok(DeleteAction::NotFound);
         };
         if let Some(owner) = owner {
-            let label = inventory_label(&existing.metadata);
+            let label = owner_of(r, &existing.metadata, opts);
             if label != Some(owner) {
                 let reason = match label {
                     Some(other) => format!("now belongs to inventory `{other}`"),

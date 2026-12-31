@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 - `kiti artifact push FILE NAME[:TAG]` and `kiti artifact pull NAME[:TAG|@DIGEST] [--to PATH]`
   keep any file (firmware, models, disk images, configuration bundles) in the Day-0 registry
   as an OCI artifact under `files/`; executor command `pushFile`.
+- `kiti service deploy --dry-run` names the objects a deploy would create, change and delete,
+  also for services and extension sets it would remove, and what would stay (`-o json`:
+  `changes`, `removals`, `notes`).
 
 ### Security
 - A registry's login is only sent to that registry's own scheme, host and port: not to another

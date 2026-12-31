@@ -429,7 +429,7 @@ impl Rke2 {
             let opts = DeleteOptions {
                 propagation: Propagation::Background,
                 wait: WaitOptions::with_timeout(Duration::from_mins(2)),
-                dry_run: false,
+                ..DeleteOptions::default()
             };
             kube.delete(vec![ObjectRef::new("v1", "Node", None, name)], &opts)
                 .await?;

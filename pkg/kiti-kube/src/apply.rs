@@ -34,6 +34,57 @@ pub struct ApplyOptions {
     /// where a dropped field is a kiti bug (default `false`: charts may
     /// carry stray fields the API server has always ignored).
     pub strict: bool,
+    /// Dry run only: what earlier batches of the real run would have
+    /// created; objects that need it are skipped, not refused.
+    pub planned: Planned,
+}
+
+/// Namespaces and CRDs a real run would create, which a dry run does not.
+#[derive(Debug, Clone, Default)]
+pub struct Planned {
+    namespaces: BTreeSet<String>,
+    /// `(group, kind)` of the custom resources of the CRDs.
+    kinds: BTreeSet<(String, String)>,
+    /// Those of `kinds` whose CRD the run would create or change.
+    changed_kinds: BTreeSet<(String, String)>,
+    changed_namespaces: BTreeSet<String>,
+    /// Report an object the server does not take as
+    /// [`ApplyAction::DryRunSkipped`] when its CRD or Namespace is missing or
+    /// would be changed by the run, instead of failing.
+    pub skip_refused: bool,
+}
+
+impl Planned {
+    /// Records the Namespaces and CRDs among `objects`; those in `changed`
+    /// are the ones the run would create or change.
+    pub fn add(&mut self, objects: &[DynamicObject], changed: &[ObjectRef]) {
+        for obj in objects {
+            let Ok(r) = ObjectRef::from_object(obj) else {
+                continue;
+            };
+            let is_changed = changed
+                .iter()
+                .any(|c| (&c.group, &c.kind, &c.name) == (&r.group, &r.kind, &r.name));
+            if r.is_namespace() {
+                if is_changed {
+                    self.changed_namespaces.insert(r.name.clone());
+                }
+                self.namespaces.insert(r.name);
+            } else if r.is_crd()
+                && let Some(p) = crd_provides(obj)
+            {
+                if is_changed {
+                    self.changed_kinds.insert(p.clone());
+                }
+                self.kinds.insert(p);
+            }
+        }
+    }
+
+    /// Records custom resources of `group` and `kind` as not served yet.
+    pub fn add_kind(&mut self, group: &str, kind: &str) {
+        self.kinds.insert((group.to_owned(), kind.to_owned()));
+    }
 }
 
 impl Default for ApplyOptions {
@@ -45,6 +96,7 @@ impl Default for ApplyOptions {
             default_namespace: None,
             crd_wait: WaitOptions::with_timeout(Duration::from_mins(1)),
             strict: false,
+            planned: Planned::default(),
         }
     }
 }
@@ -59,7 +111,8 @@ pub enum ApplyAction {
     /// The object existed and nothing changed.
     Unchanged,
     /// Dry run only: the object depends on something the dry run did not
-    /// create (a CRD or Namespace of the same batch), so it was not checked.
+    /// create (a CRD or Namespace), or was refused under
+    /// [`Planned::skip_refused`], so it was not checked.
     DryRunSkipped(String),
 }
 
@@ -147,8 +200,16 @@ impl KubeClient {
     ) -> Result<(), KubeError> {
         let mut first = Vec::new();
         let mut rest = Vec::new();
-        let mut batch_crds = BTreeSet::new();
-        let mut batch_namespaces = BTreeSet::new();
+        let planned = if opts.dry_run {
+            opts.planned.clone()
+        } else {
+            Planned::default()
+        };
+        let tolerant = opts.dry_run && planned.skip_refused;
+        let changed_kinds = planned.changed_kinds;
+        let changed_namespaces = planned.changed_namespaces;
+        let mut batch_crds = planned.kinds;
+        let mut batch_namespaces = planned.namespaces;
         for mut obj in objects.drain(..) {
             set_labels(&mut obj, inventory);
             let r = ObjectRef::from_object(&obj)?;
@@ -186,19 +247,36 @@ impl KubeClient {
             let from_batch = batch_crds.contains(&(r.group.clone(), r.kind.clone()));
             match self.resolve_settling(&r, from_batch && !opts.dry_run).await {
                 Ok(kind) => resolved.push((r, obj, kind)),
-                Err(KubeError::UnknownKind { .. }) if from_batch && opts.dry_run => {
+                Err(KubeError::UnknownKind { .. }) if from_batch && opts.dry_run && !tolerant => {
                     results.push(ApplyResult {
                         object: r,
                         action: ApplyAction::DryRunSkipped(
-                            "its CRD is part of the batch and was not created".into(),
+                            "its CRD is to be created and was not".into(),
                         ),
+                    });
+                }
+                Err(e @ KubeError::UnknownKind { .. })
+                    if tolerant
+                        && (changed_kinds.contains(&(r.group.clone(), r.kind.clone()))
+                            || !self.serves(&r.group, &r.kind).await) =>
+                {
+                    results.push(ApplyResult {
+                        object: r,
+                        action: ApplyAction::DryRunSkipped(e.to_string()),
                     });
                 }
                 Err(e) => return Err(e),
             }
         }
         sort_for_apply(&mut resolved, |(r, _, k)| (r, k.namespaced()));
-        for (r, obj, kind) in resolved {
+        for (mut r, obj, kind) in resolved {
+            if opts.dry_run && kind.namespaced() && r.namespace.is_none() {
+                r.namespace = Some(
+                    opts.default_namespace
+                        .clone()
+                        .unwrap_or_else(|| self.default_namespace().to_owned()),
+                );
+            }
             match self.apply_one(obj, &kind, opts).await {
                 Ok(res) => results.push(res),
                 Err(KubeError::Api { source, .. })
@@ -211,14 +289,35 @@ impl KubeClient {
                     results.push(ApplyResult {
                         object: r,
                         action: ApplyAction::DryRunSkipped(
-                            "its Namespace is part of the batch and was not created".into(),
+                            "its Namespace is to be created and was not".into(),
                         ),
+                    });
+                }
+                Err(KubeError::Api { op, target, source })
+                    if tolerant
+                        && (changed_kinds.contains(&(r.group.clone(), r.kind.clone()))
+                            || r.namespace.as_ref().is_some_and(|ns| {
+                                changed_namespaces.contains(ns) || is_not_found(&source)
+                            })) =>
+                {
+                    let e = KubeError::Api { op, target, source };
+                    results.push(ApplyResult {
+                        object: r,
+                        action: ApplyAction::DryRunSkipped(e.with_cause()),
                     });
                 }
                 Err(e) => return Err(e),
             }
         }
         Ok(())
+    }
+
+    /// Whether the server serves `group` and `kind` in any version.
+    async fn serves(&self, group: &str, kind: &str) -> bool {
+        self.served_kinds()
+            .await
+            .iter()
+            .any(|k| k.resource.group == group && k.resource.kind == kind)
     }
 
     /// Resolves a kind; for kinds of a freshly established CRD, retries for a
