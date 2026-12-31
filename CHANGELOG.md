@@ -62,6 +62,9 @@ All notable changes to this project are documented here. The format follows
   without asking the upstream: with a digest never, with a tag only while the upstream cannot
   be reached (with a warning). Before, a build failed offline even after `--download-only`.
   An image with parts missing in the Day-0 registry is no longer taken as mirrored.
+- `kiti workflow run` no longer reuses the results of `service.build` and `executor.run`, nor
+  those of external plugins after the kit changed: a service added to the kit is mirrored and
+  a changed executor spec runs.
 
 ## [0.1.0] - 2026-12-25
 

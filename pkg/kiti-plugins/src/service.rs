@@ -25,6 +25,8 @@ impl TypedPlugin for Build {
     const NAME: &'static str = "service.build";
     const DESCRIPTION: &'static str =
         "Fetch the kit's service charts and mirror their images into the Day-0 registry.";
+    // Depends on the kit and the registry, not on its input; incremental.
+    const REUSABLE: bool = false;
 
     async fn run(&self, ctx: &PluginContext, _: NoInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;

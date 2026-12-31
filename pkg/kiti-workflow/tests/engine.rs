@@ -236,6 +236,44 @@ async fn non_reusable_plugins_always_run() {
 }
 
 #[tokio::test]
+async fn external_plugins_rerun_when_the_kit_changed() {
+    let f = Fixture::new();
+    let ext = Mock::new("t.ext").origin(kiti_plugin::PluginOrigin::External {
+        path: "ext".into(),
+        sha256: "0".repeat(64),
+    });
+    let reg = registry(&[&ext]);
+    let lw = f
+        .load(
+            "metadata: {name: k}\nspec:\n  steps:\n    - {id: e, uses: t.ext, with: {a: 1}}\n",
+            &reg,
+        )
+        .unwrap();
+    let opts = |workers: u32| {
+        let file = f.dir.path().join("kit.yaml");
+        std::fs::write(
+            &file,
+            format!(
+                "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {{name: t}}\nspec:\n  \
+                 cluster: {{provider: kind, workers: {workers}}}\n"
+            ),
+        )
+        .unwrap();
+        let mut o = f.opts();
+        o.kit = Some(Arc::new(kiti_config::Loader::new().load(&file).unwrap()));
+        o
+    };
+    for (workers, want) in [
+        (1, StepStatus::Ok),
+        (1, StepStatus::Reused),
+        (2, StepStatus::Ok),
+    ] {
+        let report = run(&lw, &reg, &opts(workers)).await.unwrap();
+        assert_eq!(status(&report, "e"), want, "{workers} workers");
+    }
+}
+
+#[tokio::test]
 async fn conditions_and_skip_propagation() {
     let f = Fixture::new();
     let m = Mock::new("t.m");

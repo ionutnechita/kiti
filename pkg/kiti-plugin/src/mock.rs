@@ -29,6 +29,7 @@ pub struct Mock {
     always_fail: bool,
     delay: Duration,
     reusable: bool,
+    origin: PluginOrigin,
     notice: Option<String>,
     state: Arc<Mutex<State>>,
 }
@@ -43,6 +44,7 @@ impl Mock {
             always_fail: false,
             delay: Duration::ZERO,
             reusable: true,
+            origin: PluginOrigin::Builtin,
             notice: None,
             state: Arc::default(),
         }
@@ -83,6 +85,12 @@ impl Mock {
         self
     }
 
+    #[must_use]
+    pub fn origin(mut self, origin: PluginOrigin) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// Send `message` through [`PluginContext::notify`] on every call.
     #[must_use]
     pub fn notice(mut self, message: impl Into<String>) -> Self {
@@ -109,7 +117,7 @@ impl Plugin for Mock {
             input: schemars::json_schema!(true),
             output: schemars::json_schema!(true),
             reusable: self.reusable,
-            origin: PluginOrigin::Builtin,
+            origin: self.origin.clone(),
         }
     }
 

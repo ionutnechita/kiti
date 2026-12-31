@@ -14,7 +14,8 @@
 //!   ones finish, and the rest are reported as not run;
 //! - **resumes**: results are recorded in `.kiti/run/workflows/<name>.json`
 //!   after every step; a later run reuses a step whose plugin and rendered
-//!   input are unchanged, so a failed run continues where it stopped;
+//!   input (for an external plugin, also the kit) are unchanged, so a failed
+//!   run continues where it stopped;
 //! - **runs external plugins** ([`load_plugins`]): executables declared in
 //!   `spec.plugins`, pinned by SHA-256, used by steps like built-ins;
 //! - **plans** ([`plan`]): shows the order, the parallel groups and which

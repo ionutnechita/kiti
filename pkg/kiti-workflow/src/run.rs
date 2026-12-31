@@ -272,10 +272,14 @@ impl Scheduler<'_> {
             );
         }
         // An external plugin's identity includes its digest: a new build
-        // reruns its steps.
+        // reruns its steps. It is sent the kit, so that counts as input.
         let hash = match plugin.info().origin {
             PluginOrigin::External { sha256, .. } => {
-                input_hash(&format!("{}@sha256:{sha256}", step.uses), &input)
+                let id = format!("{}@sha256:{sha256}", step.uses);
+                match &self.opts.kit {
+                    Some(k) => input_hash(&id, &json!({"input": input, "kit": k.kit})),
+                    None => input_hash(&id, &input),
+                }
             }
             PluginOrigin::Builtin => input_hash(&step.uses, &input),
         };

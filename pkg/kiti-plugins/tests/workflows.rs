@@ -231,6 +231,20 @@ async fn node_workflows_pass_host_key_trust_as_a_bool() {
 }
 
 #[test]
+fn only_plugins_that_ignore_the_kit_are_reused() {
+    let reusable: Vec<String> = kiti_plugins::builtin()
+        .infos()
+        .into_iter()
+        .filter(|p| p.reusable)
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(
+        reusable,
+        ["core.download", "core.echo", "core.exec", "core.extract"]
+    );
+}
+
+#[test]
 fn lifecycle_plugins_are_registered_with_typed_inputs() {
     let r = kiti_plugins::builtin();
     let ok = |name: &str, v: serde_json::Value| r.get(name).unwrap().validate(&v).is_ok();

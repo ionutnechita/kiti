@@ -84,10 +84,25 @@ current directory. A later run **reuses** a step when its plugin and fully
 rendered input are unchanged — so after fixing a failure, a re-run continues
 at the failed step. Exceptions:
 
-- plugins that observe the outside world (`core.assert`, `day0.init`) always run;
+- of the built-in plugins only `core.echo`, `core.exec`, `core.download` and
+  `core.extract` are reused; every other one runs each time, as its result
+  depends on more than its input. `day0.init`, `cluster.build`,
+  `cluster.join`, `os.provision`, `service.build` and `service.deploy` are
+  made to be repeated: they only do what is missing. A spec run by
+  `executor.run` has to be written that way. Steps that remove or replace
+  something (`cluster.remove`, `os.deprovision`, `service.remove`,
+  `day0.deinit`, `pki.rotate`) do it again on every run, so keep them in
+  workflows of their own;
+- external plugins are sent the kit, so a changed kit runs them again; those
+  marked not `reusable` always run;
 - `confidential: true` steps always run, and their outputs are never written
   to the state file or printed;
 - `--fresh` ignores all recorded results.
+
+kiti does not notice a changed file behind an unchanged input: the files of a
+`core.exec` command, a local archive of `core.extract`, or, for external
+plugins, files the kit points to (`valuesFiles`, `caFile`, secret files). Use
+`--fresh` then.
 
 Only one run per workflow and workspace at a time (file lock).
 

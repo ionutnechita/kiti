@@ -36,6 +36,8 @@ impl TypedPlugin for Run {
     type Output = Value;
     const NAME: &'static str = "executor.run";
     const DESCRIPTION: &'static str = "Run an executor spec on the kit's Day-0 host and nodes.";
+    // The spec, the files it copies and the kit's hosts may have changed.
+    const REUSABLE: bool = false;
 
     async fn run(&self, ctx: &PluginContext, i: RunInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;

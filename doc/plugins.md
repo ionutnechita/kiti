@@ -94,7 +94,9 @@ Sent when the workflow is loaded (`validate`, `run`, `plugin list -w`).
   checks every input against `input` itself, at validation time and before
   every run. `$ref`s must point inside the schema; nothing is fetched.
 - `reusable` (default `true`): set it to `false` for plugins that look at the
-  outside world, so they run every time instead of reusing an old result.
+  outside world, so they run every time instead of reusing an old result. A
+  result is only reused while the input and the kit are unchanged; files the
+  kit points to are not looked at.
 - `protocol` must be `1`.
 
 ### `validate`: the plugin's own checks
