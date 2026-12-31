@@ -217,19 +217,26 @@ common problems, see [Troubleshooting](troubleshooting.md).
 
 | Code | Message | Hint |
 |---|---|---|
+| `kiti::kubeadm::admin_conf_only` | [{node}] has `/etc/kubernetes/admin.conf`, but nothing else of a cluster | delete the file if someone put it there. If a `kubeadm init` or `join` stopped early, clean up with `kiti cluster remove --node {node}` (without `--node` when no other control plane runs) |
 | `kiti::kubeadm::api` | Kubernetes API: {0} |  |
 | `kiti::kubeadm::ca` | cluster CA: {0} |  |
 | `kiti::kubeadm::control_plane` | no node has role `control-plane` |  |
+| `kiti::kubeadm::etcd_data` | [{node}] holds etcd data in `/var/lib/etcd`, but nothing else of a cluster | it may be the last copy of a cluster's state, so kiti leaves it alone: if nobody needs it, delete `/var/lib/etcd/member` on the node and try again |
 | `kiti::kubeadm::etcd_health` | without `{node}`, only {healthy} of {voters} etcd members would be healthy: the cluster would stop. Not healthy: {sick} | bring these members back first; for one that is gone for good, follow "A control plane that is gone for good" in doc/clusters.md: remove its etcd member, then its Node, then its entry in the kit |
 | `kiti::kubeadm::etcd_unclear` | [{node}] cannot tell what removing a control plane does to etcd: {reason} | nothing was deleted from the node to remove; etcd must run and have a quorum on a control plane that stays. If the reason is that the node runs an etcd cluster of its own, and nobody needs that cluster, run `kubeadm reset -f` on the node and repeat the command |
+| `kiti::kubeadm::interrupted` | [{node}] an earlier `kubeadm init` or `join` was interrupted; the node may be half set up | kiti does not reset a node that may be a cluster member. Run `kiti cluster remove --node {node}` (without `--node` when no other control plane runs) and build again. If the node does work, delete `/etc/kiti/kubeadm/started` on it instead |
 | `kiti::kubeadm::io` | I/O error on `{}` |  |
 | `kiti::kubeadm::last_control_plane` | refusing to remove every control-plane node still in the cluster | use `kiti cluster remove` without `--node` to remove the whole cluster |
 | `kiti::kubeadm::missing` | [{node}] {what} is missing |  |
+| `kiti::kubeadm::no_admin_conf` | [{node}] belongs to a cluster, but no control-plane node has `/etc/kubernetes/admin.conf` | creating a cluster now could destroy that one: restore the file on a control-plane node, or remove the cluster with `kiti cluster remove` |
 | `kiti::kubeadm::no_kubeconfig` | the cluster has no admin kubeconfig in this workspace | run `kiti cluster build` first |
+| `kiti::kubeadm::no_kubelet_conf` | [{node}] runs parts of a control plane but has no `/etc/kubernetes/kubelet.conf` | it may be a cluster member, so kiti neither joins nor resets it: restore the file, or remove the node with `kiti cluster remove --node {node}` and build again |
 | `kiti::kubeadm::not_created` | the cluster does not exist yet | run `kiti cluster build` first, or include the first control-plane node `{0}` |
+| `kiti::kubeadm::process_check` | [{node}] cannot tell whether `kubeadm` is running: `pgrep` ended with status {status} | kiti needs `pgrep` (procps) on the node; check it with `sudo pgrep -x kubeadm` |
 | `kiti::kubeadm::provider` | the kit's cluster provider is `{0}`, not `kubeadm` |  |
 | `kiti::kubeadm::quorum` | removing {removing} of {total} control-plane nodes at once breaks etcd quorum | remove control-plane nodes one at a time |
 | `kiti::kubeadm::render` | rendering: {0} |  |
+| `kiti::kubeadm::running` | [{node}] `kubeadm` is still running | an interrupted build left it running: wait until it ends, then try again |
 | `kiti::kubeadm::secret` | bootstrap token |  |
 | `kiti::kubeadm::token` | `spec.cluster.token` is not a bootstrap token | expected `[a-z0-9]{{6}}.[a-z0-9]{{16}}` |
 | `kiti::kubeadm::upgrade` | [{node}] runs Kubernetes {installed}, the kit asks for {wanted} | in-place upgrades are not supported: keep the installed version, or remove the node (or cluster) and build again |

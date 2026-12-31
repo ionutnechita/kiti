@@ -18,6 +18,8 @@ pub(crate) const INIT_CONFIG: &str = "/etc/kiti/kubeadm/init.yaml";
 pub(crate) const JOIN_CONFIG: &str = "/etc/kiti/kubeadm/join.yaml";
 /// Kubernetes version installed by kiti.
 pub(crate) const VERSION_FILE: &str = "/etc/kiti/kubeadm/version";
+/// On a node from before `kubeadm init`/`join` until it succeeded.
+pub(crate) const STARTED_FILE: &str = "/etc/kiti/kubeadm/started";
 pub(crate) const CONTAINERD_CONFIG: &str = "/etc/containerd/config.toml";
 pub(crate) const KUBELET_UNIT: &str = "/etc/systemd/system/kubelet.service";
 pub(crate) const KUBELET_DROPIN: &str = "/etc/systemd/system/kubelet.service.d/10-kubeadm.conf";

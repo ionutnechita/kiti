@@ -39,6 +39,8 @@ pub(crate) struct Fake {
     pub(crate) active: Mutex<BTreeSet<String>>,
     /// The connection drops on commands containing this text.
     pub(crate) drop_on: Mutex<Option<String>>,
+    /// What `pgrep kubeadm` exits with; 1 (not running) when unset.
+    pub(crate) pgrep: Mutex<Option<&'static str>>,
     /// Commands containing this text exit 1.
     pub(crate) fail_on: Mutex<Option<String>>,
     /// The cluster's etcd, and the member that runs here.
@@ -80,6 +82,13 @@ impl Fake {
             .unwrap()
             .keys()
             .any(|k| k == path || k.starts_with(&dir))
+    }
+
+    /// Whether a command containing `text` ran since the last call.
+    pub(crate) fn ran(&self, text: &str) -> bool {
+        std::mem::take(&mut *self.log.lock().unwrap())
+            .iter()
+            .any(|l| l.contains(text))
     }
 
     /// `etcdctl` in the container of member `id`.
@@ -179,6 +188,9 @@ impl Transport for Fake {
             ["test", "-e", p] => test(self.has(p)),
             ["sh", "-c", script, "sh", p] if script.contains("[ -e ") => {
                 exit(0, if self.has(p) { "yes\n" } else { "no\n" })
+            }
+            ["sh", "-c", script] if script.starts_with("pgrep") => {
+                exit(0, self.pgrep.lock().unwrap().unwrap_or("1"))
             }
             ["env", _, "crictl", .., "-q"] => {
                 let runs = self.etcd.as_ref().is_some_and(|(e, id)| {

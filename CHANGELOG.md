@@ -43,6 +43,10 @@ All notable changes to this project are documented here. The format follows
 - Cluster API: a node deleted from the kit without `cluster remove --node`, or given another
   role, no longer scales the cluster down with machines picked by Cluster API. `build` and
   `join` never lower the number of machines, and `remove --node` only by those it marks.
+- kubeadm: a node whose `kubeadm init` or `join` was interrupted is no longer taken for a
+  finished one. kiti starts it again when it cannot be a member yet, and otherwise stops and
+  says what to do; it never resets a node that has parts of a cluster it does not know.
+  Nodes joined by hand and clusters built by 0.1.0 are kept as they are.
 
 ## [0.1.0] - 2026-12-25
 

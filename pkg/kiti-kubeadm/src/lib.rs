@@ -42,8 +42,8 @@ use crate::release::Release;
 use crate::artifacts::NodeFile;
 use crate::render::{
     API_PORT, CONTAINERD_CONFIG, CRI_SOCKET, CRICTL_CONFIG, INIT_CONFIG, JOIN_CONFIG, JoinSecrets,
-    KITI_DIR, KUBELET_DROPIN, KUBELET_UNIT, MODULES, MODULES_FILE, SYSCTL_FILE, SYSCTLS,
-    VERSION_FILE, host_port,
+    KITI_DIR, KUBELET_DROPIN, KUBELET_UNIT, MODULES, MODULES_FILE, STARTED_FILE, SYSCTL_FILE,
+    SYSCTLS, VERSION_FILE, host_port,
 };
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
@@ -85,6 +85,71 @@ pub enum KubeadmError {
         help("run `kiti cluster build` first, or include the first control-plane node `{0}`")
     )]
     NotCreated(String),
+
+    #[error(
+        "[{node}] an earlier `kubeadm init` or `join` was interrupted; the node may be half set up"
+    )]
+    #[diagnostic(
+        code(kiti::kubeadm::interrupted),
+        help(
+            "kiti does not reset a node that may be a cluster member. Run `kiti cluster remove --node {node}` (without `--node` when no other control plane runs) and build again. If the node does work, delete `/etc/kiti/kubeadm/started` on it instead"
+        )
+    )]
+    Interrupted { node: String },
+
+    #[error("[{node}] `kubeadm` is still running")]
+    #[diagnostic(
+        code(kiti::kubeadm::running),
+        help("an interrupted build left it running: wait until it ends, then try again")
+    )]
+    StillRunning { node: String },
+
+    #[error(
+        "[{node}] cannot tell whether `kubeadm` is running: `pgrep` ended with status {status}"
+    )]
+    #[diagnostic(
+        code(kiti::kubeadm::process_check),
+        help("kiti needs `pgrep` (procps) on the node; check it with `sudo pgrep -x kubeadm`")
+    )]
+    ProcessCheck { node: String, status: String },
+
+    #[error("[{node}] runs parts of a control plane but has no `/etc/kubernetes/kubelet.conf`")]
+    #[diagnostic(
+        code(kiti::kubeadm::no_kubelet_conf),
+        help(
+            "it may be a cluster member, so kiti neither joins nor resets it: restore the file, or remove the node with `kiti cluster remove --node {node}` and build again"
+        )
+    )]
+    NoKubeletConf { node: String },
+
+    #[error("[{node}] holds etcd data in `/var/lib/etcd`, but nothing else of a cluster")]
+    #[diagnostic(
+        code(kiti::kubeadm::etcd_data),
+        help(
+            "it may be the last copy of a cluster's state, so kiti leaves it alone: if nobody needs it, delete `/var/lib/etcd/member` on the node and try again"
+        )
+    )]
+    EtcdData { node: String },
+
+    #[error("[{node}] has `/etc/kubernetes/admin.conf`, but nothing else of a cluster")]
+    #[diagnostic(
+        code(kiti::kubeadm::admin_conf_only),
+        help(
+            "delete the file if someone put it there. If a `kubeadm init` or `join` stopped early, clean up with `kiti cluster remove --node {node}` (without `--node` when no other control plane runs)"
+        )
+    )]
+    AdminConfOnly { node: String },
+
+    #[error(
+        "[{node}] belongs to a cluster, but no control-plane node has `/etc/kubernetes/admin.conf`"
+    )]
+    #[diagnostic(
+        code(kiti::kubeadm::no_admin_conf),
+        help(
+            "creating a cluster now could destroy that one: restore the file on a control-plane node, or remove the cluster with `kiti cluster remove`"
+        )
+    )]
+    NoAdminConf { node: String },
 
     #[error("the cluster has no admin kubeconfig in this workspace")]
     #[diagnostic(
@@ -357,13 +422,11 @@ impl Kubeadm {
             .collect();
         targets.sort_by_key(|n| !n.node.has_role(Role::ControlPlane));
 
-        let mut primary = None;
-        for cp in &cps {
-            if cp.remote.exists(ADMIN_CONF).await? {
-                primary = Some(*cp);
-                break;
-            }
-        }
+        let Survey {
+            primary,
+            fresh,
+            leftovers,
+        } = survey(&cps, &targets).await?;
         if primary.is_none() && !targets.iter().any(|t| t.node.name == first.node.name) {
             return Err(KubeadmError::NotCreated(first.node.name.clone()));
         }
@@ -405,6 +468,10 @@ impl Kubeadm {
         let mut files: BTreeMap<&'static str, Vec<NodeFile>> = BTreeMap::new();
         let mut actions: BTreeMap<String, NodeAction> = BTreeMap::new();
         for t in &targets {
+            if leftovers.contains(&t.node.name) {
+                tracing::warn!(node = %t.node.name, "an earlier build was interrupted: resetting the node");
+                reset(t).await?;
+            }
             let arch = t.remote.arch().await?;
             if !files.contains_key(arch.as_str()) {
                 let f =
@@ -467,12 +534,12 @@ impl Kubeadm {
         }
 
         // Join the others.
-        let mut to_join = Vec::new();
-        for t in &targets {
-            if t.node.name != primary.node.name && !t.remote.exists(KUBELET_CONF).await? {
-                to_join.push(*t);
-            }
-        }
+        // By what the survey saw: a missing file alone does not make a node new.
+        let to_join: Vec<&ClusterNode> = targets
+            .iter()
+            .copied()
+            .filter(|t| fresh.contains(&t.node.name) && t.node.name != primary.node.name)
+            .collect();
         if !to_join.is_empty() {
             refresh_token(&kube, &secrets).await?;
             let ca_hash = secrets::ca_cert_hash(&admin)?;
@@ -557,7 +624,7 @@ impl Kubeadm {
             Some(cps) => {
                 let mut primary = None;
                 for cp in cps {
-                    if cp.remote.exists(ADMIN_CONF).await? {
+                    if state(cp).await? == State::Member && cp.remote.present(ADMIN_CONF).await? {
                         primary = Some(cp);
                         break;
                     }
@@ -606,31 +673,16 @@ impl Kubeadm {
     ) -> Result<(), KubeadmError> {
         let cp_nodes: Vec<_> = cps.iter().map(|c| &c.node).collect();
         let cfg = render::init_config(&self.spec, release.version, &node.node, &cp_nodes, secrets)?;
-        node.remote
-            .write(INIT_CONFIG, cfg.as_bytes(), 0o600)
-            .await?;
         tracing::info!(node = %node.node.name, version = release.version, "kubeadm init");
-        let r = node
-            .remote
-            .exec(kubeadm(&[
-                "init",
-                "--config",
-                INIT_CONFIG,
-                "--upload-certs",
-                "--skip-token-print",
-                "--skip-certificate-key-print",
-            ]))
-            .await;
-        // The file holds the join secrets; kubeadm keeps what it needs.
-        node.remote.remove(&[INIT_CONFIG]).await?;
-        if let Err(e) = r {
-            reset_after_failure(node).await;
-            return Err(e.into());
-        }
-        node.remote
-            .write(VERSION_FILE, release.version.as_bytes(), 0o644)
-            .await?;
-        Ok(())
+        let args = [
+            "init",
+            "--config",
+            INIT_CONFIG,
+            "--upload-certs",
+            "--skip-token-print",
+            "--skip-certificate-key-print",
+        ];
+        enter(node, release, INIT_CONFIG, &cfg, &args).await
     }
 
     async fn join(
@@ -642,23 +694,9 @@ impl Kubeadm {
         secrets: &JoinSecrets,
     ) -> Result<(), KubeadmError> {
         let cfg = render::join_config(&self.spec, &node.node, api_server, ca_hash, secrets)?;
-        node.remote
-            .write(JOIN_CONFIG, cfg.as_bytes(), 0o600)
-            .await?;
         tracing::info!(node = %node.node.name, "kubeadm join");
-        let r = node
-            .remote
-            .exec(kubeadm(&["join", "--config", JOIN_CONFIG]))
-            .await;
-        node.remote.remove(&[JOIN_CONFIG]).await?;
-        if let Err(e) = r {
-            reset_after_failure(node).await;
-            return Err(e.into());
-        }
-        node.remote
-            .write(VERSION_FILE, release.version.as_bytes(), 0o644)
-            .await?;
-        Ok(())
+        let args = ["join", "--config", JOIN_CONFIG];
+        enter(node, release, JOIN_CONFIG, &cfg, &args).await
     }
 
     /// Drain and delete `names` from the cluster, then uninstall them.
@@ -672,6 +710,13 @@ impl Kubeadm {
             .iter()
             .filter(|n| names.contains(&n.node.name))
             .collect();
+        for n in &doomed {
+            if kubeadm_runs(n).await? {
+                return Err(KubeadmError::StillRunning {
+                    node: n.node.name.clone(),
+                });
+            }
+        }
         // The kit may list nodes removed earlier, and not list members that
         // still exist: ask the nodes, and etcd.
         let mut etcd = EtcdRemoval::plan(nodes, &doomed).await?;
@@ -1191,16 +1236,214 @@ async fn label_nodes(kube: &KubeClient, targets: &[&ClusterNode]) -> Result<(), 
     Ok(())
 }
 
-/// Best effort after a failed `kubeadm init`/`join`, so the next build
-/// starts clean.
-async fn reset_after_failure(n: &ClusterNode) {
-    tracing::warn!(node = %n.node.name, "kubeadm failed: resetting the node");
-    if let Err(e) = n
+/// Run `kubeadm init`/`join` (`args`) with the configuration `cfg` at
+/// `path`. [`STARTED_FILE`] stays on the node unless it succeeds or the
+/// node is reset.
+async fn enter(
+    n: &ClusterNode,
+    release: &Release,
+    path: &str,
+    cfg: &str,
+    args: &[&str],
+) -> Result<(), KubeadmError> {
+    let r = &n.remote;
+    r.remove(&[VERSION_FILE]).await?;
+    r.write(STARTED_FILE, b"", 0o644).await?;
+    r.write(path, cfg.as_bytes(), 0o600).await?;
+    let res = r.exec(kubeadm(args)).await;
+    // The file holds the join secrets; kubeadm keeps what it needs.
+    let cleaned = r.remove(&[path]).await;
+    if let Err(e) = res {
+        // Without an exit code (connection lost, timeout) kubeadm may still
+        // be running or have succeeded: the next build looks again.
+        if matches!(
+            e,
+            NodesError::Exec(kiti_exec::ExecError::Failed { code: Some(_), .. })
+        ) {
+            tracing::warn!(node = %n.node.name, "kubeadm failed: resetting the node");
+            if let Err(e) = reset(n).await {
+                tracing::warn!(node = %n.node.name, error = %e, "kubeadm reset failed");
+            }
+        }
+        return Err(e.into());
+    }
+    r.write(VERSION_FILE, release.version.as_bytes(), 0o644)
+        .await?;
+    r.remove(&[STARTED_FILE]).await?;
+    cleaned?;
+    Ok(())
+}
+
+/// `kubeadm reset` after an `init`/`join` that did not finish, so the next
+/// one starts clean.
+async fn reset(n: &ClusterNode) -> Result<(), KubeadmError> {
+    let r = &n.remote;
+    r.exec(kubeadm(&["reset", "-f", "--cri-socket", CRI_SOCKET]))
+        .await?;
+    r.remove(&[STARTED_FILE]).await?;
+    Ok(())
+}
+
+/// How far a node is into the cluster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Nothing of a cluster is on it.
+    Out,
+    /// kiti's `init`/`join` was interrupted before the node could become a
+    /// member: safe to reset.
+    Leftover,
+    /// Interrupted later: it may be a member, or not.
+    Interrupted,
+    /// kubeadm still runs on it.
+    Running,
+    /// etcd's static pod, but no kubelet kubeconfig.
+    NoKubeletConf,
+    /// Only etcd's data.
+    EtcdData,
+    /// Only the admin kubeconfig.
+    AdminConfOnly,
+    /// A member: kiti saw kubeadm succeed, or did not run it (a node
+    /// joined by hand).
+    Member,
+}
+
+/// What is on a node.
+#[derive(Clone, Copy, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "one per file")]
+struct Traces {
+    /// kiti ran kubeadm and did not see it succeed.
+    started: bool,
+    kubelet_conf: bool,
+    etcd_manifest: bool,
+    etcd_data: bool,
+    /// On a control plane; kubeadm writes it before the others.
+    admin_conf: bool,
+}
+
+fn classify(t: Traces) -> State {
+    match t {
+        Traces {
+            started: true,
+            kubelet_conf: false,
+            etcd_manifest: false,
+            etcd_data: false,
+            ..
+        } => State::Leftover,
+        Traces { started: true, .. } => State::Interrupted,
+        Traces {
+            kubelet_conf: true, ..
+        } => State::Member,
+        Traces {
+            etcd_manifest: true,
+            ..
+        } => State::NoKubeletConf,
+        Traces {
+            etcd_data: true, ..
+        } => State::EtcdData,
+        Traces {
+            admin_conf: true, ..
+        } => State::AdminConfOnly,
+        _ => State::Out,
+    }
+}
+
+/// Whether kubeadm runs on `n`. `pgrep` exits 1 when nothing matches, and
+/// above when it could not look.
+async fn kubeadm_runs(n: &ClusterNode) -> Result<bool, KubeadmError> {
+    let out = n
         .remote
-        .exec(kubeadm(&["reset", "-f", "--cri-socket", CRI_SOCKET]))
-        .await
-    {
-        tracing::warn!(node = %n.node.name, error = %e, "kubeadm reset failed");
+        .run(["sh", "-c", "pgrep -x kubeadm >/dev/null; echo $?"])
+        .await?
+        .stdout_str();
+    match out.trim() {
+        "0" => Ok(true),
+        "1" => Ok(false),
+        status => Err(KubeadmError::ProcessCheck {
+            node: n.node.name.clone(),
+            status: status.to_owned(),
+        }),
+    }
+}
+
+async fn state(n: &ClusterNode) -> Result<State, KubeadmError> {
+    let r = &n.remote;
+    let started = r.present(STARTED_FILE).await? && !r.present(VERSION_FILE).await?;
+    if started && kubeadm_runs(n).await? {
+        return Ok(State::Running);
+    }
+    Ok(classify(Traces {
+        started,
+        kubelet_conf: r.present(KUBELET_CONF).await?,
+        etcd_manifest: r.present(ETCD_MANIFEST).await?,
+        etcd_data: r.present(ETCD_DATA).await?,
+        admin_conf: n.node.has_role(Role::ControlPlane) && r.present(ADMIN_CONF).await?,
+    }))
+}
+
+/// What [`Kubeadm::build`] finds on the nodes.
+#[derive(Debug)]
+struct Survey<'a> {
+    /// The control plane new nodes join through; `None`: no cluster yet.
+    primary: Option<&'a ClusterNode>,
+    /// Nodes that are in no cluster: to be initialised or joined.
+    fresh: Vec<String>,
+    /// Those of them to reset before anything else ([`State::Leftover`]).
+    leftovers: Vec<String>,
+}
+
+/// Look at the control planes and the targets, changing nothing. Fails
+/// when a target's state does not allow building on it, or a control
+/// plane's leaves open whether there is a cluster.
+async fn survey<'a>(
+    cps: &[&'a ClusterNode],
+    targets: &[&'a ClusterNode],
+) -> Result<Survey<'a>, KubeadmError> {
+    let mut primary = None;
+    let mut unclear = None;
+    let mut fresh = Vec::new();
+    let mut leftovers = Vec::new();
+    let others = targets
+        .iter()
+        .filter(|t| !cps.iter().any(|c| c.node.name == t.node.name));
+    for n in cps.iter().chain(others) {
+        let node = n.node.name.clone();
+        let problem = match state(n).await? {
+            State::Out => {
+                fresh.push(node);
+                continue;
+            }
+            State::Leftover => {
+                fresh.push(node.clone());
+                leftovers.push(node);
+                continue;
+            }
+            State::Member if !cps.iter().any(|c| c.node.name == node) => continue,
+            State::Member => {
+                if n.remote.present(ADMIN_CONF).await? {
+                    primary.get_or_insert(*n);
+                } else {
+                    unclear.get_or_insert(KubeadmError::NoAdminConf { node });
+                }
+                continue;
+            }
+            State::Interrupted => KubeadmError::Interrupted { node },
+            State::Running => KubeadmError::StillRunning { node },
+            State::NoKubeletConf => KubeadmError::NoKubeletConf { node },
+            State::EtcdData => KubeadmError::EtcdData { node },
+            State::AdminConfOnly => KubeadmError::AdminConfOnly { node },
+        };
+        if targets.iter().any(|t| t.node.name == n.node.name) {
+            return Err(problem);
+        }
+        unclear.get_or_insert(problem);
+    }
+    match (primary, unclear) {
+        (None, Some(e)) => Err(e),
+        _ => Ok(Survey {
+            primary,
+            fresh,
+            leftovers,
+        }),
     }
 }
 
@@ -1436,6 +1679,172 @@ mod tests {
         ];
         assert!(k.remove_nodes(&nodes, &["cp-1".into()]).await.is_err());
         assert!(going.has(ETCD_DATA));
+    }
+
+    fn release() -> &'static Release {
+        release::release(None).unwrap()
+    }
+
+    /// What `kubeadm init` leaves on a node.
+    fn initialised(f: &Fake) {
+        for p in [ADMIN_CONF, KUBELET_CONF, ETCD_MANIFEST, ETCD_DATA] {
+            f.touch(p);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_init_is_not_taken_as_a_cluster() {
+        let f = Fake::with(&[]);
+        let cp = f.node("cp-1", Role::ControlPlane);
+        *f.drop_on.lock().unwrap() = Some("kubeadm init".into());
+        let args = ["init"];
+        assert!(
+            enter(&cp, release(), INIT_CONFIG, "x", &args)
+                .await
+                .is_err()
+        );
+        assert!(!f.ran("kubeadm reset"), "it may be running");
+        // Before the node could run anything: reset and tried again.
+        let s = survey(&[&cp], &[&cp]).await.unwrap();
+        assert!(s.primary.is_none());
+        assert_eq!(s.leftovers, ["cp-1"]);
+        // Later: only the user can tell.
+        initialised(&f);
+        let e = survey(&[&cp], &[&cp]).await.unwrap_err();
+        assert!(matches!(e, KubeadmError::Interrupted { .. }), "{e}");
+        assert!(!f.ran("kubeadm reset"));
+
+        // Once kubeadm succeeded it is a cluster.
+        *f.drop_on.lock().unwrap() = None;
+        enter(&cp, release(), INIT_CONFIG, "x", &args)
+            .await
+            .unwrap();
+        assert!(!f.has(STARTED_FILE) && !f.has(INIT_CONFIG));
+        let s = survey(&[&cp], &[&cp]).await.unwrap();
+        assert_eq!(s.primary.unwrap().node.name, "cp-1");
+        assert!(s.leftovers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_join_is_not_skipped() {
+        let first = control_plane();
+        let f = Fake::with(&[STARTED_FILE, KUBELET_CONF]);
+        let cp = first.node("cp-1", Role::ControlPlane);
+        let w = f.node("w-1", Role::Worker);
+        let e = survey(&[&cp], &[&cp, &w]).await.unwrap_err();
+        assert!(
+            matches!(&e, KubeadmError::Interrupted { node } if node == "w-1"),
+            "{e}"
+        );
+        // Not asked for: the others can still be built.
+        assert!(survey(&[&cp], &[&cp]).await.is_ok());
+        *f.pgrep.lock().unwrap() = Some("0");
+        assert!(matches!(
+            survey(&[&cp], &[&w]).await,
+            Err(KubeadmError::StillRunning { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_running_kubeadm_stops_a_removal() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let first = control_planes(&etcd(1)).remove(0);
+        let f = Fake::with(&[STARTED_FILE, KUBELET_CONF]);
+        let nodes = [
+            first.node("cp-1", Role::ControlPlane),
+            f.node("w-2", Role::Worker),
+        ];
+        *f.pgrep.lock().unwrap() = Some("0");
+        let e = k.remove_nodes(&nodes, &["w-2".into()]).await.unwrap_err();
+        assert!(matches!(e, KubeadmError::StillRunning { .. }), "{e}");
+        // No `pgrep` on the node: not the same as "not running".
+        *f.pgrep.lock().unwrap() = Some("127");
+        let e = k.remove_nodes(&nodes, &["w-2".into()]).await.unwrap_err();
+        assert!(
+            matches!(&e, KubeadmError::ProcessCheck { status, .. } if status == "127"),
+            "{e}"
+        );
+        assert!(f.has(KUBELET_CONF));
+        *f.pgrep.lock().unwrap() = None;
+        k.remove_nodes(&nodes, &["w-2".into()]).await.unwrap();
+        assert!(!f.has(KUBELET_CONF));
+    }
+
+    #[tokio::test]
+    async fn a_control_plane_without_kubelet_conf_is_not_joined() {
+        let first = control_plane();
+        let f = Fake::with(&[ADMIN_CONF, ETCD_MANIFEST, ETCD_DATA, VERSION_FILE]);
+        let a = first.node("cp-1", Role::ControlPlane);
+        let b = f.node("cp-2", Role::ControlPlane);
+        assert!(matches!(
+            survey(&[&a, &b], &[&a, &b]).await,
+            Err(KubeadmError::NoKubeletConf { node }) if node == "cp-2"
+        ));
+        // Not asked for: no obstacle, and not taken for a new node.
+        let s = survey(&[&a, &b], &[&a]).await.unwrap();
+        assert_eq!(s.primary.unwrap().node.name, "cp-1");
+        assert!(s.fresh.is_empty());
+    }
+
+    #[tokio::test]
+    async fn etcd_data_alone_is_left_alone() {
+        let f = Fake::with(&[ETCD_DATA]);
+        let cp = f.node("cp-1", Role::ControlPlane);
+        assert!(matches!(
+            survey(&[&cp], &[&cp]).await,
+            Err(KubeadmError::EtcdData { .. })
+        ));
+        // Not kiti's marker, not `interrupted`.
+        let f = Fake::with(&[ADMIN_CONF]);
+        let cp = f.node("cp-1", Role::ControlPlane);
+        assert!(matches!(
+            survey(&[&cp], &[&cp]).await,
+            Err(KubeadmError::AdminConfOnly { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_control_plane_is_no_primary() {
+        let half = Fake::with(&[STARTED_FILE, ADMIN_CONF, KUBELET_CONF]);
+        let whole = control_plane();
+        let a = half.node("cp-1", Role::ControlPlane);
+        let b = whole.node("cp-2", Role::ControlPlane);
+        let w = Fake::with(&[]).node("w-1", Role::Worker);
+        let s = survey(&[&a, &b], &[&w]).await.unwrap();
+        assert_eq!(s.primary.unwrap().node.name, "cp-2");
+        // Alone, it leaves open whether there is a cluster.
+        assert!(matches!(
+            survey(&[&a], &[&w]).await,
+            Err(KubeadmError::Interrupted { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn members_without_kitis_files_are_kept() {
+        // Neither has kiti's version file: joined by hand.
+        let first = control_plane();
+        let by_hand = Fake::with(&[KUBELET_CONF]);
+        // From a release that wrote no marker.
+        let older = Fake::with(&[KUBELET_CONF, VERSION_FILE]);
+        let cp = first.node("cp-1", Role::ControlPlane);
+        let w1 = by_hand.node("w-1", Role::Worker);
+        let w2 = older.node("w-2", Role::Worker);
+        let s = survey(&[&cp], &[&cp, &w1, &w2]).await.unwrap();
+        assert_eq!(s.primary.unwrap().node.name, "cp-1");
+        assert!(s.leftovers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_second_cluster_next_to_one_without_admin_conf() {
+        let f = Fake::with(&[KUBELET_CONF, ETCD_MANIFEST, ETCD_DATA]);
+        let fresh = Fake::with(&[]);
+        let a = fresh.node("cp-1", Role::ControlPlane);
+        let b = f.node("cp-2", Role::ControlPlane);
+        assert!(matches!(
+            survey(&[&a, &b], &[&a]).await,
+            Err(KubeadmError::NoAdminConf { node }) if node == "cp-2"
+        ));
     }
 
     #[test]

@@ -237,6 +237,14 @@ kiti cluster remove -k kit.yaml                # every node, workers first
   `labels` are applied to the Node objects.
 - A second `build` changes nothing and restarts nothing (`Unchanged`).
   Upgrades are not supported: a node running another version is an error.
+- If kiti or the connection dies during `kubeadm init` or `join`,
+  `/etc/kiti/kubeadm/started` stays on the node. The next `build` resets the
+  node and tries again when it cannot be a cluster member yet; when it may be
+  one, kiti stops (`kiti::kubeadm::interrupted`) and leaves the choice to you:
+  `remove --node` it and build again, or delete that file if the node works.
+  kiti also stops, and resets nothing, when a node has only part of a cluster's
+  files: etcd's pod without `kubelet.conf`, etcd data alone, or `admin.conf`
+  alone. `remove --node` is refused while `kubeadm` still runs on the node.
 - `remove --node` cordons, runs `kubeadm reset` (which also leaves etcd
   for control planes), deletes the Node and removes kiti's files,
   `/etc/kubernetes`, `/var/lib/{kubelet,etcd,containerd}` and
@@ -247,11 +255,11 @@ kiti cluster remove -k kit.yaml                # every node, workers first
   members at once, or a member without which the healthy ones would be no
   majority, and it stops when etcd gives no clear answer.
 - Node prerequisites (not installed by kiti): systemd, `iptables`,
-  `conntrack`, `socat`, `ethtool`, `ip`, `modprobe`, `sudo` without
-  password, swap off (or `kubelet: {failSwapOn: false, resolvConf: /etc/kiti-test/resolv.conf}`).
+  `conntrack`, `socat`, `ethtool`, `ip`, `modprobe`, `pgrep` (procps),
+  `sudo` without password, swap off (or `kubelet: {failSwapOn: false, resolvConf: /etc/kiti-test/resolv.conf}`).
   `disableSwap: true` makes kiti turn swap off for good (it comments out swap
   lines in `/etc/fstab`, masks `.swap` units and runs `swapoff -a`); off by
-  default. `kiti doctor` checks these prerequisites (`node.prereq`,
+  default. `kiti doctor` checks these prerequisites except `pgrep` (`node.prereq`,
   `node.swap`).
 
 Test-bed knobs (all optional): `kubelet` and `kubeProxy` merge extra fields
