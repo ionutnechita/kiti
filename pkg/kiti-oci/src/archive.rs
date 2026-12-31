@@ -12,6 +12,9 @@
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -113,6 +116,48 @@ fn bad(source: &Path, reason: impl Into<String>) -> OciError {
     }
 }
 
+/// Reads until its [`Unpacking`] is dropped.
+struct Stoppable<R> {
+    inner: R,
+    stop: Arc<AtomicBool>,
+    _done: mpsc::Sender<()>,
+}
+
+impl<R: std::io::Read> std::io::Read for Stoppable<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("interrupted"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+/// Stops an unpacking thread when dropped, and waits for it: it would bring
+/// back the directory that is deleted next.
+struct Unpacking {
+    stop: Arc<AtomicBool>,
+    done: mpsc::Receiver<()>,
+}
+
+impl Drop for Unpacking {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Not for ever: it may wait for a pipe.
+        let _ = self.done.recv_timeout(Duration::from_secs(1));
+    }
+}
+
+fn unpacking<R>(inner: R) -> (Stoppable<R>, Unpacking) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (running, done) = mpsc::channel();
+    let reader = Stoppable {
+        inner,
+        stop: Arc::clone(&stop),
+        _done: running,
+    };
+    (reader, Unpacking { stop, done })
+}
+
 /// Reads the JSON files of one archive, within [`MAX_JSON_TOTAL`].
 struct JsonFiles {
     left: u64,
@@ -182,7 +227,7 @@ impl ImageArchive {
                 .prefix("kiti-import-")
                 .tempdir_in(scratch)
                 .map_err(|e| bad(path, format!("cannot create a scratch directory: {e}")))?;
-            let (src, dest) = (path.to_owned(), tmp.path().to_owned());
+            let dest = tmp.path().to_owned();
             let opts = ExtractOptions {
                 // `docker save` links identical layers.
                 allow_links: true,
@@ -190,10 +235,16 @@ impl ImageArchive {
                 max_total_bytes: unpack_limit(meta.len()),
                 ..ExtractOptions::default()
             };
-            tokio::task::spawn_blocking(move || kiti_artifact::extract_tar(&src, &dest, &opts))
+            let file = tokio::fs::File::open(path)
                 .await
-                .map_err(|e| bad(path, e.to_string()))?
-                .map_err(|e| bad(path, unpack_error(&e)))?;
+                .map_err(|e| bad(path, e.to_string()))?;
+            let (reader, _unpacking) = unpacking(file.into_std().await);
+            tokio::task::spawn_blocking(move || {
+                kiti_artifact::extract_tar_reader(reader, &dest, &opts)
+            })
+            .await
+            .map_err(|e| bad(path, e.to_string()))?
+            .map_err(|e| bad(path, unpack_error(&e)))?;
             (tmp.path().to_owned(), Some(tmp))
         };
         let mut a = Self {

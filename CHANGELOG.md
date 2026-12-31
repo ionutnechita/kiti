@@ -135,6 +135,8 @@ All notable changes to this project are documented here. The format follows
   started: SIGTERM first, which `sudo` passes on, then SIGKILL. Only the command itself was
   killed, so a script's commands, or with `sudo` everything, went on. What cannot be ended is
   named in the error.
+- `kiti image import` ended by Ctrl-C, SIGTERM or a closed terminal deletes the unpacked archive
+  in `.kiti/tmp`.
 
 ## [0.1.0] - 2026-12-25
 

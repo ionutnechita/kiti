@@ -124,6 +124,30 @@ fn an_interrupted_pull_leaves_no_partial_file() {
 }
 
 #[test]
+fn an_interrupted_image_import_leaves_no_unpacked_archive() {
+    let ws = tempfile::tempdir().unwrap();
+    let host = stuck_registry(ws.path());
+    workspace(ws.path(), &host);
+    let blobs = ws.path().join("layout/blobs/sha256");
+    std::fs::create_dir_all(&blobs).unwrap();
+    for i in 0..20000 {
+        std::fs::write(blobs.join(i.to_string()), "x").unwrap();
+    }
+    let tar = Command::new("tar")
+        .args(["-cf", "a.tar", "-C", "layout", "."])
+        .current_dir(ws.path())
+        .status()
+        .unwrap();
+    assert!(tar.success());
+    let tmp = ws.path().join(".kiti/tmp");
+    for (signal, number) in SIGNALS {
+        let args = ["image", "import", "a.tar"];
+        assert_eq!(interrupt(ws.path(), &args, &tmp, signal), Some(number));
+        assert_eq!(names(&tmp), [] as [PathBuf; 0], "SIG{signal}");
+    }
+}
+
+#[test]
 fn an_interrupted_exec_run_leaves_no_staged_file() {
     let ws = tempfile::tempdir().unwrap();
     let host = stuck_registry(ws.path());

@@ -142,7 +142,7 @@ fn run(cli: &Cli) -> miette::Result<ExitCode> {
         Command::Deinit { kit, purge, force } => {
             block_on(day0::deinit(kit, *purge, *force, cli.output))
         }
-        Command::Image(cmd) => block_on(day0::image(cmd, cli.output)),
+        Command::Image(cmd) => block_on(interrupt::drop_on_signal(day0::image(cmd, cli.output))),
         Command::Artifact(cmd) => {
             block_on(interrupt::drop_on_signal(artifact::run(cmd, cli.output)))
         }
