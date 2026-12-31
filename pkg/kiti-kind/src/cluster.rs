@@ -11,7 +11,7 @@ use kiti_container::{Runtime, RuntimeKind, RuntimePreference};
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
 use kiti_day0::{HostImageSource, MirroredImage, RegistryAccess};
-use kiti_exec::{Cmd, Local, Transport};
+use kiti_exec::{Cmd, ExecError, Local, Transport};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 
@@ -79,6 +79,11 @@ impl Kind {
         self.dir().join("config.yaml")
     }
 
+    /// There from before `kind create` until it succeeded.
+    fn creating_path(&self) -> PathBuf {
+        self.dir().join("creating")
+    }
+
     /// Admin kubeconfig of the cluster (mode 0600).
     pub fn kubeconfig(&self) -> PathBuf {
         self.ws.run_dir().join("kubeconfig")
@@ -104,9 +109,60 @@ impl Kind {
     }
 
     async fn exists(&self, bin: &Path) -> Result<bool, KindError> {
-        let cmd = self.kind_cmd(bin, &["get", "clusters"]).await?;
-        let out = Local::default().run(&cmd).await?;
+        let list = self.kind_cmd(bin, &["get", "clusters"]).await?;
+        self.listed(&list).await
+    }
+
+    /// Whether `list` (`kind get clusters`) names the cluster.
+    async fn listed(&self, list: &Cmd) -> Result<bool, KindError> {
+        let out = Local::default().run(list).await?;
         Ok(out.stdout_str().lines().any(|l| l.trim() == self.name))
+    }
+
+    /// Whether the cluster that exists is the one `config` describes,
+    /// built here and complete.
+    fn check_existing(&self, config: &str) -> Result<(), KindError> {
+        let name = || self.name.clone();
+        let Ok(old) = std::fs::read_to_string(self.config_path()) else {
+            return Err(KindError::Foreign(name()));
+        };
+        if self.creating_path().exists() {
+            return Err(KindError::Interrupted(name()));
+        }
+        if old != config {
+            return Err(KindError::ConfigChanged(name()));
+        }
+        Ok(())
+    }
+
+    /// Run `create` (`kind create cluster`) for `config`. The files that
+    /// say the cluster is ours, and incomplete, stay when `kind` was killed
+    /// and `list` still shows something of it.
+    async fn create(&self, config: &str, create: &Cmd, list: &Cmd) -> Result<(), KindError> {
+        // Pulling the images took a while: another workspace may have
+        // created a cluster of this name.
+        if self.listed(list).await? {
+            return Err(KindError::Foreign(self.name.clone()));
+        }
+        let (config_path, creating) = (self.config_path(), self.creating_path());
+        write_atomic(&creating, b"", MODE_SECRET).map_err(io(&creating))?;
+        write_atomic(&config_path, config.as_bytes(), MODE_SECRET).map_err(io(&config_path))?;
+        if let Err(e) = Local::default().run(create).await {
+            // `kind` deletes what it made when it fails, so a cluster of this
+            // name is somebody else's; killed (timeout), it leaves its own.
+            let killed = matches!(
+                e,
+                ExecError::Timeout { .. } | ExecError::Failed { code: None, .. }
+            );
+            if killed && !matches!(self.listed(list).await, Ok(false)) {
+                tracing::warn!(cluster = %self.name, "the cluster is incomplete: run `kiti cluster remove` before building again");
+            } else {
+                let _ = std::fs::remove_file(&config_path);
+                let _ = std::fs::remove_file(&creating);
+            }
+            return Err(e.into());
+        }
+        std::fs::remove_file(&creating).map_err(io(&creating))
     }
 
     /// Point a built cluster's nodes at every registry `access` mirrors:
@@ -224,30 +280,24 @@ impl Kind {
         let kc = kubeconfig.to_string_lossy().into_owned();
 
         let outcome = if self.exists(&bin).await? {
-            match std::fs::read_to_string(&config_path) {
-                Ok(old) if old == config => {
-                    let cmd = self
-                        .kind_cmd(
-                            &bin,
-                            &[
-                                "export",
-                                "kubeconfig",
-                                "--name",
-                                &self.name,
-                                "--kubeconfig",
-                                &kc,
-                            ],
-                        )
-                        .await?;
-                    Local::default().run(&cmd).await?;
-                    BuildOutcome::Unchanged
-                }
-                Ok(_) => return Err(KindError::ConfigChanged(self.name.clone())),
-                Err(_) => return Err(KindError::Foreign(self.name.clone())),
-            }
+            self.check_existing(&config)?;
+            let cmd = self
+                .kind_cmd(
+                    &bin,
+                    &[
+                        "export",
+                        "kubeconfig",
+                        "--name",
+                        &self.name,
+                        "--kubeconfig",
+                        &kc,
+                    ],
+                )
+                .await?;
+            Local::default().run(&cmd).await?;
+            BuildOutcome::Unchanged
         } else {
             self.ensure_images(access, image).await?;
-            write_atomic(&config_path, config.as_bytes(), MODE_SECRET).map_err(io(&config_path))?;
             let cp = config_path.to_string_lossy().into_owned();
             let mut cmd = self
                 .kind_cmd(
@@ -274,11 +324,8 @@ impl Kind {
                 }
             }
             tracing::info!(cluster = %self.name, %image, "creating KIND cluster");
-            if let Err(e) = Local::default().run(&cmd).await {
-                // `kind` removes the half-built cluster; forget its config.
-                let _ = std::fs::remove_file(&config_path);
-                return Err(e.into());
-            }
+            let list = self.kind_cmd(&bin, &["get", "clusters"]).await?;
+            self.create(&config, &cmd, &list).await?;
             BuildOutcome::Created
         };
         std::fs::set_permissions(
@@ -398,6 +445,86 @@ mod tests {
         let link = d.path().join("link");
         std::os::unix::fs::symlink(d.path().join(".kiti"), &link).unwrap();
         assert!(kind(&link).check_mounts().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_create_is_not_a_finished_cluster() {
+        let d = tempfile::tempdir().unwrap();
+        let kind = Kind {
+            ws: Workspace::new(d.path()),
+            name: "k".into(),
+            spec: serde_json::from_value(serde_json::json!({})).unwrap(),
+            kubelet: serde_json::Map::new(),
+            runtime: ContainerRuntime::Auto,
+        };
+        std::fs::create_dir_all(kind.dir()).unwrap();
+        // Stand-ins for `kind`: its node containers are a file.
+        let nodes = d.path().join("nodes");
+        let sh = |script: &str| Cmd::new(["sh", "-c", script, "sh", &nodes.to_string_lossy()]);
+        let list = sh("if [ -e \"$1\" ]; then echo k; fi");
+
+        // Killed by the timeout: the nodes stay, so must kiti's files.
+        let hangs = sh("touch \"$1\"; exec sleep 60").timeout(Duration::from_millis(500));
+        assert!(kind.create("cfg", &hangs, &list).await.is_err());
+        assert!(kind.listed(&list).await.unwrap());
+        assert!(kind.config_path().exists(), "`cluster remove` needs it");
+        let e = kind.check_existing("cfg").unwrap_err();
+        assert!(matches!(e, KindError::Interrupted(_)), "{e}");
+
+        // kiti itself killed while `kind` runs.
+        std::fs::remove_file(&nodes).unwrap();
+        let slow = sh("touch \"$1\"; exec sleep 60");
+        let run = kind.create("cfg", &slow, &list);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), run)
+                .await
+                .is_err()
+        );
+        let e = kind.check_existing("cfg").unwrap_err();
+        assert!(matches!(e, KindError::Interrupted(_)), "{e}");
+
+        // `kind` failed and cleaned up: forgotten.
+        std::fs::remove_file(&nodes).unwrap();
+        assert!(kind.create("cfg", &sh("exit 1"), &list).await.is_err());
+        assert!(!kind.config_path().exists() && !kind.creating_path().exists());
+
+        kind.create("cfg", &sh("touch \"$1\""), &list)
+            .await
+            .unwrap();
+        kind.check_existing("cfg").unwrap();
+        assert!(matches!(
+            kind.check_existing("other"),
+            Err(KindError::ConfigChanged(_))
+        ));
+        std::fs::remove_file(kind.config_path()).unwrap();
+        assert!(matches!(
+            kind.check_existing("cfg"),
+            Err(KindError::Foreign(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_cluster_of_another_workspace_is_not_adopted() {
+        let d = tempfile::tempdir().unwrap();
+        let kind = Kind {
+            ws: Workspace::new(d.path()),
+            name: "k".into(),
+            spec: serde_json::from_value(serde_json::json!({})).unwrap(),
+            kubelet: serde_json::Map::new(),
+            runtime: ContainerRuntime::Auto,
+        };
+        std::fs::create_dir_all(kind.dir()).unwrap();
+        let nodes = d.path().join("nodes");
+        let sh = |script: &str| Cmd::new(["sh", "-c", script, "sh", &nodes.to_string_lossy()]);
+        let list = sh("if [ -e \"$1\" ]; then echo k; fi");
+        // Created by someone else while `kind` starts: it refuses the name.
+        let refused = sh("touch \"$1\"; exit 1");
+        assert!(kind.create("cfg", &refused, &list).await.is_err());
+        assert!(!kind.config_path().exists() && !kind.creating_path().exists());
+        // There already: `kind` is not even run.
+        let e = kind.create("cfg", &sh("exit 0"), &list).await.unwrap_err();
+        assert!(matches!(e, KindError::Foreign(_)), "{e}");
+        assert!(!kind.config_path().exists());
     }
 
     #[test]

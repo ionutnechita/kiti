@@ -188,6 +188,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::kind::config` | rendering the KIND configuration |  |
 | `kiti::kind::config_changed` | cluster `{0}` exists with a different configuration | KIND clusters cannot be changed in place: `kiti cluster remove`, then build again |
 | `kiti::kind::foreign` | cluster `{0}` exists but was not created by kiti in this workspace | delete it with `kind delete cluster --name {0}` or rename the kit |
+| `kiti::kind::interrupted` | creating cluster `{0}` was interrupted (or is still going on): it may be incomplete | when no other `kiti cluster build` runs: `kiti cluster remove`, then build again |
 | `kiti::kind::io` | I/O error on `{}` |  |
 | `kiti::kind::loopback_registry` | the registry at {0} is on a loopback address, which cluster nodes cannot reach | set `spec.host.address` to an address of this host on a real interface |
 | `kiti::kind::mount` | `{}` cannot be mounted into the nodes: it holds or is inside the workspace state | mount a directory outside `.kiti` that does not contain it |

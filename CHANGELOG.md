@@ -51,6 +51,9 @@ All notable changes to this project are documented here. The format follows
   interrupted before it; the next build does it. RKE2: an interrupted installation is
   repeated, or removed completely by `cluster remove`, and one failing agent no longer stops
   the others.
+- KIND: when `kind create cluster` is killed or times out, the next `cluster build` stops and
+  asks for `cluster remove`, instead of reporting the incomplete cluster as unchanged or as
+  somebody else's.
 
 ## [0.1.0] - 2026-12-25
 

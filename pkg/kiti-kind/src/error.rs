@@ -34,6 +34,13 @@ pub enum KindError {
     )]
     ConfigChanged(String),
 
+    #[error("creating cluster `{0}` was interrupted (or is still going on): it may be incomplete")]
+    #[diagnostic(
+        code(kiti::kind::interrupted),
+        help("when no other `kiti cluster build` runs: `kiti cluster remove`, then build again")
+    )]
+    Interrupted(String),
+
     #[error("cluster `{0}` exists but was not created by kiti in this workspace")]
     #[diagnostic(
         code(kiti::kind::foreign),

@@ -107,6 +107,9 @@ spec:
   resolved), so keys and tokens never reach the nodes.
 - KIND clusters cannot change in place: a changed topology (including the
   settings above) is reported; remove and build again.
+- When `cluster build` is interrupted or times out while `kind` creates the
+  cluster, the next one stops (`kiti::kind::interrupted`): run
+  `kiti cluster remove`, then build again.
 - Podman is used when it is the selected container runtime.
 
 ## Nodes (RKE2, kubeadm)
