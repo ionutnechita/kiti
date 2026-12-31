@@ -339,6 +339,27 @@ impl KubeClient {
         cm.map(|cm| decode_record(inv, &cm)).transpose()
     }
 
+    /// Names of the sets recorded in [`DEFAULT_INVENTORY_NAMESPACE`].
+    pub async fn inventory_names(&self) -> Result<Vec<String>, KubeError> {
+        let records: Api<ConfigMap> =
+            Api::namespaced(self.client().clone(), DEFAULT_INVENTORY_NAMESPACE);
+        let labels = format!("{MANAGED_BY_LABEL}={MANAGED_BY_VALUE},{INVENTORY_LABEL}");
+        let list = records
+            .list(&ListParams::default().labels(&labels))
+            .await
+            .map_err(|e| KubeError::api("list", "ConfigMaps kube-system", e))?;
+        Ok(list
+            .items
+            .into_iter()
+            .filter_map(|cm| {
+                // Members are labelled too: only a set's record counts.
+                let name = cm.metadata.labels?.remove(INVENTORY_LABEL)?;
+                let record = format!("{RECORD_PREFIX}{name}");
+                (cm.metadata.name? == record).then_some(name)
+            })
+            .collect())
+    }
+
     async fn write_record(&self, inv: &Inventory, refs: &[ObjectRef]) -> Result<(), KubeError> {
         let cm = ConfigMap {
             metadata: ObjectMeta {

@@ -328,6 +328,10 @@ to do reports every object unchanged. A chart object of a cluster-scoped kind
 that sets `metadata.namespace` is applied without it, as Helm does (Akri's
 chart does this); objects kiti renders itself are refused instead.
 
+A service that no catalog of the kit names any more (its catalog was dropped
+with it) is left installed, unlike a deselected one: `deploy` warns about it, and
+`kiti service remove NAME` removes it (without its `remove` executor spec).
+
 A namespace used by several services belongs to the first of them in deploy
 order (usually the one the others depend on), so removing the others keeps
 it. Services the kit no longer selects are removed dependents first. Within a

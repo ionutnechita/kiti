@@ -629,7 +629,9 @@ pub async fn deploy(
         let delete = delete_options(opts.cancel.as_ref());
         let mut gone = extensions::prune_sets(&client, &keep, &delete).await?;
         let keep: BTreeSet<&str> = services.iter().map(ResolvedService::name).collect();
-        for name in catalog_names(loaded)? {
+        let known = catalog_names(loaded)?;
+        warn_orphans(&client, &known).await;
+        for name in known {
             if !keep.contains(name.as_str())
                 && let Some(r) = remove_one(loaded, &client, &name, &delete).await?
             {
@@ -647,6 +649,27 @@ pub async fn deploy(
         removed,
         kept,
     })
+}
+
+/// A service dropped together with its catalog is left installed, as
+/// nothing says it was this kit's: say so.
+async fn warn_orphans(client: &KubeClient, known: &[String]) {
+    let sets = match client.inventory_names().await {
+        Ok(sets) => sets,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot look for services no catalog names");
+            return;
+        }
+    };
+    for name in sets.iter().filter_map(|s| s.strip_prefix("svc-")) {
+        if !known.iter().any(|k| k == name) {
+            tracing::warn!(
+                service = name,
+                "installed, but in none of the kit's catalogs: left as is; \
+                 `kiti service remove {name}` removes it"
+            );
+        }
+    }
 }
 
 /// Run the service's executor `remove` spec (its default catalog entry),

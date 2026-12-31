@@ -69,3 +69,53 @@ async fn kept_objects_are_reported() {
     let r = serde_json::to_value(remove(&loaded, "app").await.unwrap()).unwrap();
     assert_eq!(r, Value::Null);
 }
+
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A service no catalog names any more is not pruned: the user is told, and
+/// the command the warning gives removes it.
+#[tokio::test]
+async fn a_service_dropped_with_its_catalog_is_warned_about() {
+    let api = FakeApi::start().await;
+    api.status_on_create(PVC, json!({"phase": "Bound"}));
+    let d = tempfile::tempdir().unwrap();
+    deploy(&kit(&api, d.path(), "[{name: app}]"), false, None)
+        .await
+        .unwrap();
+    kit(&api, d.path(), "[]");
+    std::fs::write(
+        d.path().join("catalog.yaml"),
+        "apiVersion: kiti.dev/v1alpha1\nkind: ServiceCatalog\nmetadata: {name: t}\nspec:\n  services: []\n",
+    )
+    .unwrap();
+    let loaded = kiti_config::Loader::new()
+        .load(&d.path().join("kit.yaml"))
+        .unwrap();
+
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let r = deploy(&loaded, false, None).await.unwrap();
+    drop(guard);
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("`kiti service remove app`"), "{log}");
+    assert!(r.removed.is_empty());
+
+    assert!(remove(&loaded, "app").await.unwrap().is_some());
+}

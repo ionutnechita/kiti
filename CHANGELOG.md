@@ -97,6 +97,8 @@ All notable changes to this project are documented here. The format follows
 - kubeadm: `cluster remove` reports `unchanged` when there was nothing to remove, instead of
   `removed` or `changed`.
 - KIND: `cluster remove` uses the kit's proxy when it has to download `kind`.
+- `kiti service deploy` warns about an installed service that no catalog of the kit names any
+  more, with the command that removes it; before, it stayed without a word.
 
 ## [0.1.0] - 2026-12-25
 
