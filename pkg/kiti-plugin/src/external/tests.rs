@@ -315,6 +315,53 @@ async fn dropping_a_call_kills_the_process() {
     }
 }
 
+/// Whether the process whose number is in `file` runs.
+fn runs(file: &Path) -> bool {
+    let pid = std::fs::read_to_string(file).unwrap();
+    std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|s| !s.contains(") Z "))
+}
+
+#[tokio::test]
+async fn a_killed_plugin_takes_its_children_with_it() {
+    let f = Fixture::new();
+    let p = f.plugin("sleep 60 & echo $! > pid; wait").await;
+    let ctx = f.ctx();
+    let r = tokio::time::timeout(Duration::from_millis(500), p.run(&ctx, json!({}))).await;
+    assert!(r.is_err());
+    let pid = absolute(&ctx.workspace.run_dir()).join("plugins/wf/s/pid");
+    let start = Instant::now();
+    while runs(&pid) {
+        assert!(start.elapsed() < Duration::from_secs(5), "still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn how_it_is_started_does_not_show() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = Fixture::new();
+    let run = format!(
+        "ps -o args= -p $$ > args; {}",
+        reply(r#"{"jsonrpc":"2.0","id":1,"result":1}"#)
+    );
+    let (path, sha) = f.script("-a 'b' \"$(c)\" d.sh", DESCRIBE, &run, ":");
+    let p = load(&path, &sha).await.unwrap().remove(0);
+    let ctx = f.ctx();
+    p.run(&ctx, json!({})).await.unwrap();
+    let dir = absolute(&ctx.workspace.run_dir()).join("plugins/wf/s");
+    let args = std::fs::read_to_string(dir.join("args")).unwrap();
+    assert_eq!(
+        args.trim(),
+        format!("/bin/sh {}", path.canonicalize().unwrap().display())
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let e = load(&path, &sha).await.unwrap_err().to_string();
+    assert!(
+        e.contains("cannot start") && e.contains("Permission denied"),
+        "{e}"
+    );
+}
+
 #[tokio::test]
 async fn bounded_lines() {
     let data = b"short\nthis line is too long\nend".to_vec();

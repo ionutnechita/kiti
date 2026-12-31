@@ -169,24 +169,36 @@ fn signal(signal: &str, processes: &[Process]) {
     }
 }
 
-/// Ends the command when dropped, unless [`EndOnDrop::take`] was called.
+/// Ends a child process and what it started when dropped: SIGTERM, then
+/// SIGKILL half a second later.
 #[derive(Debug)]
-pub(crate) struct EndOnDrop(Option<Tree>);
+pub struct EndOnDrop(Option<Tree>);
 
 impl EndOnDrop {
-    /// Nothing without a usable `/proc`: use `kill_on_drop` then.
-    pub(crate) fn new(pid: Option<u32>) -> Self {
+    /// Whether this works here; use `kill_on_drop` otherwise.
+    pub fn supported() -> bool {
+        Tree::supported()
+    }
+
+    /// For the child `pid`, not waited for yet.
+    pub fn new(pid: Option<u32>) -> Self {
         Self(Tree::supported().then(|| Tree::new(pid)))
     }
 
     pub(crate) fn take(&mut self) -> Option<Tree> {
         self.0.take()
     }
-}
 
-impl Drop for EndOnDrop {
-    fn drop(&mut self) {
-        let Some(mut tree) = self.take() else { return };
+    /// The process ended by itself: do nothing any more.
+    pub fn release(&mut self) {
+        self.0 = None;
+    }
+
+    /// End it now; false when there is nothing to do or no way to do it.
+    pub fn end(&mut self) -> bool {
+        let Some(mut tree) = self.take() else {
+            return false;
+        };
         tree.terminate();
         // The runtime waits for this before it ends.
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
@@ -197,5 +209,12 @@ impl Drop for EndOnDrop {
                 }
             });
         }
+        true
+    }
+}
+
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        self.end();
     }
 }

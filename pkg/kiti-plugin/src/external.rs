@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use kiti_exec::EndOnDrop;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -43,6 +44,10 @@ pub const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// After `cancel` (or once it answered), how long the process may take to
 /// exit before it is killed.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+/// Starts `$0` with SIGINT ignored: a Ctrl-C in the terminal then reaches a
+/// plugin only as `cancel`. The variables are the shell's own.
+const IGNORE_SIGINT: &str = "trap '' INT; unset PWD OLDPWD; exec \"$0\"";
 
 /// Longest accepted protocol line (bytes).
 const MAX_MESSAGE: usize = 16 << 20;
@@ -138,7 +143,7 @@ impl Executable {
         let me = Arc::new(self.clone());
         let label = self.path.display().to_string();
         let answer = tokio::time::timeout(QUERY_TIMEOUT, async {
-            let mut s = Session::start(&me, Path::new("/"), &[], &label)
+            let mut s = Session::start(&me, Path::new("/"), &[], &label, false)
                 .await
                 .map_err(|e| protocol(e.chain()))?;
             let r = s
@@ -245,7 +250,8 @@ impl External {
         self.check_schema(&input)?;
         let params = json!({"plugin": self.info.name, "input": input});
         let call = async {
-            let mut s = Session::start(&self.exe, Path::new("/"), &[], &self.info.name).await?;
+            let mut s =
+                Session::start(&self.exe, Path::new("/"), &[], &self.info.name, false).await?;
             let r = s.call("validate", params, None).await;
             s.finish().await;
             r.map(drop)
@@ -332,7 +338,7 @@ impl Plugin for External {
             ("KITI_STEP", ctx.step.clone()),
         ];
         let label = format!("{} ({})", self.info.name, ctx.step);
-        let mut s = Session::start(&self.exe, &work_dir, &env, &label).await?;
+        let mut s = Session::start(&self.exe, &work_dir, &env, &label, true).await?;
         let params = json!({"plugin": self.info.name, "input": input, "context": context});
         let r = s.call("run", params, Some(&ctx.cancel)).await;
         s.finish().await;
@@ -432,6 +438,7 @@ fn clip(s: &str, max: usize) -> &str {
 /// One running plugin process.
 struct Session {
     child: Child,
+    processes: EndOnDrop,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     partial: Vec<u8>,
@@ -443,23 +450,33 @@ struct Session {
 }
 
 impl Session {
+    /// `cancellable` calls outlive a Ctrl-C, to be sent `cancel`.
     async fn start(
         exe: &Executable,
         cwd: &Path,
         env: &[(&str, String)],
         label: &str,
+        cancellable: bool,
     ) -> Result<Self, PluginError> {
         exe.verify()
             .await
             .map_err(|e| PluginError::fatal(e.to_string()))?;
-        let mut child = Command::new(&exe.path)
+        let mut command = if cancellable {
+            let mut sh = Command::new("/bin/sh");
+            sh.args(["-c", IGNORE_SIGINT]).arg(&exe.path);
+            sh
+        } else {
+            Command::new(&exe.path)
+        };
+        let mut child = command
             .env_clear()
             .envs(child_env(env))
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
+            // Otherwise `EndOnDrop` does it.
+            .kill_on_drop(!EndOnDrop::supported())
             .spawn()
             .map_err(|e| {
                 PluginError::fatal(format!("cannot start {}", exe.path.display())).with_source(e)
@@ -490,6 +507,7 @@ impl Session {
             }
         });
         Ok(Self {
+            processes: EndOnDrop::new(child.id()),
             child,
             stdin,
             stdout,
@@ -547,7 +565,7 @@ impl Session {
                         None => std::future::pending().await,
                     }
                 } => {
-                    let _ = self.child.start_kill();
+                    self.kill();
                     return Err(PluginError::fatal("cancelled"));
                 }
             };
@@ -627,8 +645,15 @@ impl Session {
         }
     }
 
+    /// Kill the plugin and what it started.
+    fn kill(&mut self) {
+        if !self.processes.end() {
+            let _ = self.child.start_kill();
+        }
+    }
+
     fn protocol(&mut self, message: &str) -> PluginError {
-        let _ = self.child.start_kill();
+        self.kill();
         PluginError::fatal(format!("{}: protocol error: {message}", self.label))
     }
 
@@ -639,7 +664,7 @@ impl Session {
         {
             s.to_string()
         } else {
-            let _ = self.child.start_kill();
+            self.kill();
             "still running".to_owned()
         };
         // Let the stderr reader drain what the process wrote last.
@@ -675,9 +700,11 @@ impl Session {
             Ok(_) => {}
             Err(_) => {
                 tracing::warn!(plugin = %self.label, "plugin did not exit; killing it");
-                let _ = self.child.kill().await;
+                self.kill();
+                let _ = self.child.wait().await;
             }
         }
+        self.processes.release();
         self.drain_stderr().await;
     }
 }

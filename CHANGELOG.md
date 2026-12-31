@@ -137,6 +137,9 @@ All notable changes to this project are documented here. The format follows
   named in the error.
 - `kiti image import` ended by Ctrl-C, SIGTERM or a closed terminal deletes the unpacked archive
   in `.kiti/tmp`.
+- Ctrl-C during `kiti workflow run` reaches external plugins as the documented `cancel`, with 5
+  seconds to clean up; the terminal used to end them at once. A plugin kiti has to kill is
+  ended together with the processes it started.
 
 ## [0.1.0] - 2026-12-25
 

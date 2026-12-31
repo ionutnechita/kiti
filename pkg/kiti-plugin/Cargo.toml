@@ -14,6 +14,7 @@ hex.workspace = true
 jsonschema.workspace = true
 kiti-config.workspace = true
 kiti-core.workspace = true
+kiti-exec.workspace = true
 miette.workspace = true
 schemars.workspace = true
 serde.workspace = true

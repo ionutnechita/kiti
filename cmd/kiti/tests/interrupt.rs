@@ -367,3 +367,72 @@ fn a_reader_that_stopped_does_not_hold_up_the_exit() {
     kill("INT", &child.id().to_string());
     assert_eq!(ended(child).signal(), Some(2));
 }
+
+/// A workflow `w.yaml` with an external plugin that runs `run` for its
+/// request and `cancel` when cancelled.
+fn plugin_workspace(ws: &Path, run: &str, cancel: &str) {
+    let plugin = ws.join("plugin.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"describe"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocol":1,"plugins":[{"name":"t.x"}]}}' ;;
+    *'"validate"'*) echo '{"jsonrpc":"2.0","id":1,"result":null}' ;;
+    *'"run"'*) touch "$HOME/ready"; RUN ;;
+    *'"cancel"'*) CANCEL; echo '{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"stopped"}}' ;;
+  esac
+done
+"#;
+    std::fs::write(
+        &plugin,
+        script.replace("RUN", run).replace("CANCEL", cancel),
+    )
+    .unwrap();
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sum = Command::new("sha256sum").arg(&plugin).output().unwrap();
+    let sum = String::from_utf8(sum.stdout).unwrap();
+    let sum = sum.split_whitespace().next().unwrap();
+    let workflow = format!(
+        "apiVersion: kiti.dev/v1alpha1\nkind: Workflow\nmetadata: {{name: w}}\nspec:\n  plugins: [{{path: plugin.sh, sha256: {sum}}}]\n  steps: [{{id: p, uses: t.x}}]\n"
+    );
+    std::fs::write(ws.join("w.yaml"), workflow).unwrap();
+}
+
+#[test]
+fn ctrl_c_lets_an_external_plugin_clean_up() {
+    let ws = tempfile::tempdir().unwrap();
+    plugin_workspace(ws.path(), ":", "sleep 1; touch \"$HOME/cleaned\"");
+    let child = Command::new(env!("CARGO_BIN_EXE_kiti"))
+        .args(["workflow", "run", "w.yaml"])
+        .current_dir(ws.path())
+        .env("HOME", ws.path())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    assert!(wait_for(|| ws.path().join("ready").exists()));
+    kill("INT", &format!("-{}", child.id()));
+    assert_eq!(ended(child).code(), Some(1));
+    assert!(ws.path().join("cleaned").exists(), "it was not cancelled");
+}
+
+#[test]
+fn an_external_plugin_can_ask_in_the_terminal() {
+    // `script` gives kiti a terminal.
+    let ws = tempfile::tempdir().unwrap();
+    let ask = r#"echo question > /dev/tty; read -r a < /dev/tty; echo "$a" > "$HOME/answer"; echo '{"jsonrpc":"2.0","id":1,"result":null}'"#;
+    plugin_workspace(ws.path(), ask, ":");
+    let command = format!("'{}' workflow run w.yaml", env!("CARGO_BIN_EXE_kiti"));
+    let mut child = Command::new("script")
+        .args(["-qec", &command, "/dev/null"])
+        .current_dir(ws.path())
+        .env("HOME", ws.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut keyboard = child.stdin.take().unwrap();
+    assert!(wait_for(|| ws.path().join("ready").exists()));
+    keyboard.write_all(b"yes\n").unwrap();
+    assert_eq!(ended(child).code(), Some(0));
+    let answer = std::fs::read_to_string(ws.path().join("answer")).unwrap();
+    assert_eq!(answer.trim(), "yes");
+}

@@ -174,8 +174,16 @@ On Ctrl-C, or when the step's `timeout` expires, kiti sends
 ```
 
 The plugin should stop, clean up and answer the request (with an error).
-After 5 s kiti kills the process. `describe` and `validate` must answer
-within 30 s.
+After 5 s kiti ends the process and the processes it started: SIGTERM, then
+SIGKILL half a second later. What runs as root through `sudo`, or detached
+itself, may go on; kiti warns when it sees such a process. `describe` and
+`validate` must answer within 30 s.
+
+For `run`, kiti starts the plugin with SIGINT ignored, so the terminal's
+Ctrl-C reaches it only as `cancel`. The programs the plugin starts inherit
+this: end them yourself when `cancel` arrives. A shell script cannot `trap` an
+ignored SIGINT. When kiti itself is killed, stdin closes without `cancel`:
+stop then, too.
 
 ## Writing a plugin in Rust
 

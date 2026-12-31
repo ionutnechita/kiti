@@ -2600,6 +2600,7 @@ dependencies = [
  "jsonschema",
  "kiti-config",
  "kiti-core",
+ "kiti-exec",
  "miette",
  "schemars",
  "serde",

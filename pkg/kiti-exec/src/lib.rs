@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+pub use end::EndOnDrop;
 pub use local::Local;
 pub use quote::{shell_join, shell_quote};
 
