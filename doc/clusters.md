@@ -19,6 +19,16 @@ in the workspace and mirrors its images into the Day-0 registry, every one
 verified by digest, touching no node; a later `kiti cluster build` then works
 with the Day-0 host offline. Running it again downloads and copies nothing.
 
+An image already complete in the Day-0 registry is not looked up upstream when
+its reference has a digest. One named by tag only is, as the tag may have
+moved; when nothing answers for the upstream or the proxy to it (no name
+resolution, no route, connection refused, timeout), kiti uses the image
+mirrored earlier and warns. It waits for such a registry once per run, not for
+every image. Any other failure stops the build: an unknown image, a refused
+login, a failed TLS handshake, and every error a proxy answers with, 502 and
+504 included, because kiti cannot tell a missing network from a wrong setting
+there.
+
 Images the Day-0 host runs itself, the KIND node image and Ironic, are taken
 from the host's image store when it has the pinned digest. Otherwise kiti
 loads them from the Day-0 registry: it copies the image for the host's

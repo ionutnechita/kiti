@@ -58,6 +58,10 @@ All notable changes to this project are documented here. The format follows
   to stop at a host "not used by a Machine yet".
 - Cluster API: the warning about registries first mirrored after the cluster was built no longer
   promises that `cluster build` brings them to running machines.
+- `kiti cluster build` and `kiti service build` copy images already in the Day-0 registry
+  without asking the upstream: with a digest never, with a tag only while the upstream cannot
+  be reached (with a warning). Before, a build failed offline even after `--download-only`.
+  An image with parts missing in the Day-0 registry is no longer taken as mirrored.
 
 ## [0.1.0] - 2026-12-25
 

@@ -288,7 +288,9 @@ provider's default release); for an `existing` or plugin cluster without
 build time, so `.Capabilities.APIVersions` lists Helm's defaults only. Each image is
 copied into the Day-0 registry at `<registry>/<source-host>/<repository>`
 with all platforms, so digests and digest-pinned references stay valid.
-Copies are incremental: an up-to-date mirror costs a few HEAD requests.
+Copies are incremental: an up-to-date image is only checked for completeness
+in the Day-0 registry, and by tag upstream unless it is pinned by digest (see
+[clusters](clusters.md) for what happens offline).
 
 Cluster nodes are configured to pull those upstream registries through the
 Day-0 registry (see [clusters](clusters.md)), so manifests are not rewritten.

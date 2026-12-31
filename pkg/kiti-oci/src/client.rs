@@ -2,11 +2,11 @@
 //! The registry client: connections, retries, authentication and the
 //! distribution API operations.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -155,6 +155,8 @@ struct Inner {
     uploads: reqwest::Client,
     opts: ClientOptions,
     auth: AuthState,
+    /// Registries that did not answer (see [`crate::copy`]).
+    unreachable: Mutex<HashSet<String>>,
 }
 
 /// Body of a request: replayable, or a stream that can be sent once.
@@ -233,6 +235,7 @@ impl Client {
                 uploads,
                 opts,
                 auth: AuthState::default(),
+                unreachable: Mutex::default(),
             }),
         })
     }
@@ -263,6 +266,13 @@ impl Client {
         builder
             .build()
             .map_err(|e| OciError::Client(e.without_url()))
+    }
+
+    pub(crate) fn unreachable(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.inner
+            .unreachable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn options(&self) -> &ClientOptions {
