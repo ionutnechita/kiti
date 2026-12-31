@@ -162,6 +162,15 @@ All notable changes to this project are documented here. The format follows
 - A first `kiti service deploy` that failed or was interrupted is repeated as an installation:
   `post-install` hooks used to be skipped for good, and so was the pass through the service's
   new admission webhooks. Until then `kiti service list` shows the service as `partly` installed.
+- `kiti os provision`, run again while Ironic still installs a node, waits for it and repeats the
+  power-on request for a node without a BMC. It timed out, or installed the finished node again.
+- A node that fails in `kiti os provision` no longer stops the others halfway.
+- A corrected `bmc` (password, address, protocol, CA) reaches a node Ironic already knows; the
+  same `kiti::os::bmc` error came back for ever. `kiti os deprovision` also uses it, and repeats
+  a teardown that failed.
+- `kiti os provision` creates the network port of a node when an interrupted run did not.
+- `kiti os provision` stops with `kiti::os::other_image` when Ironic installed another image than
+  the kit's now, instead of recording the kit's.
 
 ## [0.1.0] - 2026-12-25
 

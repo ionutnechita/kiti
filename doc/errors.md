@@ -302,6 +302,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::os::kernel_args` | node `{node}`: cannot set the kernel arguments: {reason} | use an image with GRUB (grubby or update-grub), or bake the arguments into the image |
 | `kiti::os::key` | node `{node}`: SSH key |  |
 | `kiti::os::none` | the kit has no `spec.os` | add `spec.os` with `provider: pxe` |
+| `kiti::os::other_image` | node `{0}`: Ironic installed, or is installing, another image than the kit's | `kiti os deprovision --node {0}` then `provision` installs the kit's image; to keep what is there, set the kit's image back |
 | `kiti::os::package_mirror` | package mirror: {reason} | check `spec.os.packages` and `spec.os.packageMirror.snapshot`; a first build needs the archive (`snapshot.ubuntu.com`) reachable from the Day-0 host |
 | `kiti::os::ssh_timeout` | node `{node}`: SSH not ready after {waited:?}: {last} |  |
 | `kiti::os::unknown_node` | node `{0}` is not in `spec.nodes` |  |

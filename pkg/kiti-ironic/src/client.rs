@@ -29,6 +29,20 @@ pub struct Node {
     pub last_error: Option<String>,
     #[serde(default)]
     pub maintenance: bool,
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub instance_info: Option<InstanceInfo>,
+}
+
+/// The image Ironic deploys, or deployed, to a node. The rest of the
+/// document may hold the config drive, with the host key: not kept.
+#[derive(Clone, Debug, Deserialize)]
+pub struct InstanceInfo {
+    #[serde(default)]
+    pub image_os_hash_algo: Option<String>,
+    #[serde(default)]
+    pub image_os_hash_value: Option<String>,
 }
 
 /// Authenticated, CA-verified access to one Ironic API.
@@ -193,6 +207,38 @@ impl IronicClient {
         Ok(())
     }
 
+    /// MAC addresses of the node's ports.
+    pub async fn ports(&self, node_uuid: &str) -> Result<Vec<String>, IronicError> {
+        let path = format!("/v1/ports?node={node_uuid}");
+        let v = self.must(Method::GET, &path, None).await?;
+        let ports = v["ports"].as_array().ok_or_else(|| IronicError::Api {
+            call: format!("GET {path}"),
+            status: 200,
+            message: "no list of ports".into(),
+        })?;
+        Ok(ports
+            .iter()
+            .filter_map(|p| p["address"].as_str().map(ToOwned::to_owned))
+            .collect())
+    }
+
+    /// Switch the node to another driver, with that driver's default
+    /// interfaces. `driver_info` contains the BMC password.
+    pub async fn change_driver(
+        &self,
+        id: &str,
+        driver: &str,
+        driver_info: &Value,
+    ) -> Result<(), IronicError> {
+        let ops = json!([
+            { "op": "add", "path": "/driver", "value": driver },
+            { "op": "add", "path": "/driver_info", "value": driver_info },
+        ]);
+        let path = format!("/v1/nodes/{id}?reset_interfaces=true");
+        self.must(Method::PATCH, &path, Some(&ops)).await?;
+        Ok(())
+    }
+
     /// Apply a JSON patch to the node.
     pub async fn patch_node(&self, id: &str, ops: &Value) -> Result<(), IronicError> {
         self.must(Method::PATCH, &format!("/v1/nodes/{id}"), Some(ops))
@@ -305,17 +351,16 @@ impl IronicClient {
         .await
     }
 
-    /// Poll until the node is in provision state `want`, even with a
-    /// transition still pending (`wait call-back` on the way to `active`).
-    /// Failure states end the wait with the node's `last_error`.
-    pub async fn wait_state(
-        &self,
-        id: &str,
-        want: &str,
-        timeout: Duration,
-    ) -> Result<Node, IronicError> {
-        self.poll(id, want, timeout, |n| n.provision_state == want)
-            .await
+    /// Poll until a node being deployed waits for its deploy ramdisk
+    /// (`wait call-back`) or, past that, is `active`. Failure states end
+    /// the wait with the node's `last_error`.
+    pub async fn wait_ramdisk(&self, id: &str, timeout: Duration) -> Result<Node, IronicError> {
+        let want = "wait call-back";
+        self.poll(id, want, timeout, |n| {
+            n.provision_state == want
+                || (n.provision_state == "active" && n.target_provision_state.is_none())
+        })
+        .await
     }
 
     async fn poll(

@@ -542,7 +542,7 @@ impl Ironic {
                         container = specs[0].name(),
                         "Ironic still needs its state for these nodes: it keeps running as it is, \
                      and a new certificate, login, ramdisk or version waits. An `active` one is \
-                     finished with `kiti os provision <node>`; if they may be installed again, \
+                     finished with `kiti os provision --node <node>`; if they may be installed again, \
                      `docker rm -f <container>`"
                     );
                 }

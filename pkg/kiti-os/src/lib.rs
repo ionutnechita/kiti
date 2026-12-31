@@ -31,13 +31,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::future::try_join_all;
+use futures::future::join_all;
 use kiti_api::v1alpha1::{Node, Os, Pxe};
 use kiti_artifact::{Cache, Digest, Downloader};
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, MODE_SECRET, ensure_dir, write_atomic};
-use kiti_ironic::{Ironic, IronicClient, IronicEndpoint};
+use kiti_ironic::{DriverConfig, Ironic, IronicClient, IronicEndpoint};
 use kiti_nodes::{Remote, UnknownHosts};
 use serde::Serialize;
 
@@ -106,6 +106,14 @@ pub enum OsError {
         )
     )]
     Bmc { node: String, error: String },
+    #[error("node `{0}`: Ironic installed, or is installing, another image than the kit's")]
+    #[diagnostic(
+        code(kiti::os::other_image),
+        help(
+            "`kiti os deprovision --node {0}` then `provision` installs the kit's image; to keep what is there, set the kit's image back"
+        )
+    )]
+    OtherImage(String),
     #[error(transparent)]
     #[diagnostic(transparent)]
     Nodes(#[from] kiti_nodes::NodesError),
@@ -235,7 +243,7 @@ impl ManualRequest {
                 format!("power on `{n}` and boot it from the network (PXE); kiti is waiting for it")
             }
             ManualStep::PowerOnFromDisk => format!(
-                "the OS is written to `{n}` and the machine powered off: power it on again, from its disk"
+                "the OS is written to `{n}` and the machine powered off: power it on again, from its disk (unless it is already running)"
             ),
             ManualStep::PowerOff => {
                 format!("`{n}` is undeployed: power the machine off")
@@ -477,12 +485,13 @@ pub async fn provision_with(
         &images.iter().find(|(x, _)| x == c).expect("published").1
     };
 
-    let done = try_join_all(todo.iter().map(|n| {
+    let done = finish_all(todo.iter().map(|n| {
         let target = Target {
             image: image_of(n),
             apt: apt_source.as_ref(),
         };
-        provision_node(loaded, pxe, &ws, &client, target, n, opts)
+        let run = provision_node(loaded, pxe, &ws, &client, target, n, opts);
+        (n.name.as_str(), run)
     }))
     .await?;
     reports.extend(done);
@@ -653,7 +662,6 @@ async fn provision_node(
 ) -> Result<OsNodeReport, OsError> {
     let image = target.image;
     let ssh = n.ssh.as_ref().expect("selected");
-    let mac = n.mac.as_deref().expect("selected");
     let dir = node_dir(ws, &n.name);
     ensure_dir(&ws.state_dir().join("os"), MODE_DIR_PRIVATE).map_err(io(&dir))?;
     ensure_dir(&dir, MODE_DIR_PRIVATE).map_err(io(&dir))?;
@@ -668,42 +676,11 @@ async fn provision_node(
         reason,
     })?;
 
-    let node = enrolled(loaded, c, n).await?;
-    if node.provision_state != "active" {
-        to_available(c, &n.name).await?;
-        c.patch_node(&n.name, &instance_info(&image.url, &image.sha256, pxe))
-            .await?;
-        let proxy = package_proxy(loaded);
-        let custom = Customisation {
-            ntp: &loaded.kit.spec.host.ntp,
-            packages: &pxe.packages,
-            extra: &pxe.user_data,
-            proxy: proxy.as_ref().map(|(h, s)| (h.as_deref(), s.as_deref())),
-            apt: target.apt,
-        };
-        let drive = config_drive(
-            &node.uuid,
-            n,
-            &custom_user_data(&n.name, &ssh.user, &authorized, &host_key, &custom),
-            &network_data(n, mac, &pxe.network, &loaded.kit.spec.host.dns),
-        );
-        tracing::info!(node = %n.name, "deploying");
-        c.provision(
-            &n.name,
-            "active",
-            Some(serde_json::json!({ "configdrive": drive })),
-        )
-        .await?;
-        if n.bmc.is_none() {
-            c.wait_state(&n.name, "wait call-back", Duration::from_mins(10))
-                .await?;
-            opts.ask(&n.name, ManualStep::PowerOnNetworkBoot);
-            c.wait_provision(&n.name, "active", MANUAL_TIMEOUT).await?;
-            opts.ask(&n.name, ManualStep::PowerOnFromDisk);
-        } else {
-            c.wait_provision(&n.name, "active", DEPLOY_TIMEOUT).await?;
-        }
-    }
+    let login = Login {
+        authorized: &authorized,
+        host_key: &host_key,
+    };
+    let node = deploy(loaded, pxe, c, target, n, &login, opts).await?;
     let wait = if n.bmc.is_none() {
         MANUAL_TIMEOUT
     } else {
@@ -720,31 +697,202 @@ async fn provision_node(
     })
 }
 
-/// The node in Ironic, enrolled (with its port) if missing.
-async fn enrolled(
+/// Run every node to its end, though others fail; then the first error.
+/// Errors are logged at once: the other nodes may take hours.
+async fn finish_all<'a, T>(
+    nodes: impl IntoIterator<Item = (&'a str, impl Future<Output = Result<T, OsError>>)>,
+) -> Result<Vec<T>, OsError> {
+    let done = join_all(nodes.into_iter().map(|(node, run)| async move {
+        let r = run.await;
+        if let Err(e) = &r {
+            tracing::error!(node, "{e}");
+        }
+        r
+    }))
+    .await;
+    done.into_iter().collect()
+}
+
+/// Who may log in to a deployed node, and the host key it presents.
+struct Login<'a> {
+    /// Public key of `ssh.key`.
+    authorized: &'a str,
+    host_key: &'a HostKey,
+}
+
+/// Write the OS to `n` through Ironic, unless it is there already.
+async fn deploy(
     loaded: &LoadedKit,
+    pxe: &Pxe,
+    c: &IronicClient,
+    target: Target<'_>,
+    n: &Node,
+    login: &Login<'_>,
+    opts: &OsOptions,
+) -> Result<kiti_ironic::Node, OsError> {
+    let image = target.image;
+    let user = &n.ssh.as_ref().expect("selected").user;
+    let mac = n.mac.as_deref().expect("selected");
+    let known = c.node(&n.name).await?;
+    if let Some(node) = &known
+        && (node.provision_state == "active" || deploying(node))
+    {
+        same_image(node, image, &n.name)?;
+        if deploying(node) {
+            tracing::info!(node = %n.name, "already being deployed: waiting for it");
+            // Where the earlier run got to is unknown: its whole time.
+            wait_deployed(c, n, MANUAL_TIMEOUT, opts).await?;
+        } else if n.bmc.is_none() {
+            // It powered itself off; the earlier run may not have asked.
+            opts.ask(&n.name, ManualStep::PowerOnFromDisk);
+        }
+        return Ok(node.clone());
+    }
+    let cfg = driver_settings(loaded, n)?;
+    let node = if let Some(node) = known {
+        // Interrupted between the node and its port.
+        let ports = c.ports(&node.uuid).await?;
+        if !ports.iter().any(|p| p.eq_ignore_ascii_case(mac)) {
+            c.create_port(&node.uuid, mac).await?;
+        }
+        node
+    } else {
+        enroll(c, n, &cfg).await?
+    };
+    to_available(c, &n.name, &cfg).await?;
+    c.patch_node(&n.name, &instance_info(&image.url, &image.sha256, pxe))
+        .await?;
+    let proxy = package_proxy(loaded);
+    let custom = Customisation {
+        ntp: &loaded.kit.spec.host.ntp,
+        packages: &pxe.packages,
+        extra: &pxe.user_data,
+        proxy: proxy.as_ref().map(|(h, s)| (h.as_deref(), s.as_deref())),
+        apt: target.apt,
+    };
+    let drive = config_drive(
+        &node.uuid,
+        n,
+        &custom_user_data(&n.name, user, login.authorized, login.host_key, &custom),
+        &network_data(n, mac, &pxe.network, &loaded.kit.spec.host.dns),
+    );
+    tracing::info!(node = %n.name, "deploying");
+    c.provision(
+        &n.name,
+        "active",
+        Some(serde_json::json!({ "configdrive": drive })),
+    )
+    .await?;
+    wait_deployed(c, n, Duration::from_mins(10), opts).await?;
+    Ok(node)
+}
+
+/// Whether Ironic is writing the OS to the node (or waits for its deploy
+/// ramdisk).
+fn deploying(node: &kiti_ironic::Node) -> bool {
+    matches!(
+        node.provision_state.as_str(),
+        "deploying" | "wait call-back" | "deploy hold"
+    )
+}
+
+/// Refuse a node on which Ironic writes, or wrote, another image than the
+/// kit's: finishing it would record the wrong one.
+fn same_image(node: &kiti_ironic::Node, image: &Image, name: &str) -> Result<(), OsError> {
+    let Some(info) = &node.instance_info else {
+        return Ok(());
+    };
+    match (&info.image_os_hash_algo, &info.image_os_hash_value) {
+        (Some(algo), Some(sha)) if algo == "sha256" && *sha != image.sha256 => {
+            Err(OsError::OtherImage(name.to_owned()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Wait until the requested deploy is done, asking for what a person has
+/// to do for a node without a BMC. `ramdisk`: how long Ironic may take to
+/// wait for the deploy ramdisk of such a node.
+async fn wait_deployed(
     c: &IronicClient,
     n: &Node,
-) -> Result<kiti_ironic::Node, OsError> {
-    if let Some(node) = c.node(&n.name).await? {
-        return Ok(node);
+    ramdisk: Duration,
+    opts: &OsOptions,
+) -> Result<(), OsError> {
+    if n.bmc.is_some() {
+        c.wait_provision(&n.name, "active", DEPLOY_TIMEOUT).await?;
+        return Ok(());
     }
-    let cfg = match &n.bmc {
-        Some(bmc) => {
-            let password = bmc.password.resolve(&loaded.base_dir)?;
-            let mut cfg = kiti_ironic::driver_config(bmc, &password)?;
-            if bmc.ca_file.is_some() {
-                cfg.set_ca_file(&Ironic::bmc_ca_path(&n.name));
-            }
-            cfg
-        }
-        None => kiti_ironic::DriverConfig::manual(),
+    let node = c.wait_ramdisk(&n.name, ramdisk).await?;
+    if node.provision_state != "active" {
+        opts.ask(&n.name, ManualStep::PowerOnNetworkBoot);
+        c.wait_provision(&n.name, "active", MANUAL_TIMEOUT).await?;
+    }
+    opts.ask(&n.name, ManualStep::PowerOnFromDisk);
+    Ok(())
+}
+
+/// How Ironic manages `n`, from the kit. Contains the BMC password.
+fn driver_settings(loaded: &LoadedKit, n: &Node) -> Result<DriverConfig, OsError> {
+    let Some(bmc) = &n.bmc else {
+        return Ok(DriverConfig::manual());
     };
+    let password = bmc.password.resolve(&loaded.base_dir)?;
+    let mut cfg = kiti_ironic::driver_config(bmc, &password)?;
+    if bmc.ca_file.is_some() {
+        cfg.set_ca_file(&Ironic::bmc_ca_path(&n.name));
+    }
+    Ok(cfg)
+}
+
+/// Create the node, with its port, in Ironic.
+async fn enroll(
+    c: &IronicClient,
+    n: &Node,
+    cfg: &DriverConfig,
+) -> Result<kiti_ironic::Node, OsError> {
     tracing::info!(node = %n.name, driver = cfg.driver, "enrolling");
-    let node = c.create_node(&ironic_node(n, &cfg, cpu_arch())).await?;
+    let node = c.create_node(&ironic_node(n, cfg, cpu_arch())).await?;
     c.create_port(&node.uuid, n.mac.as_deref().expect("selected"))
         .await?;
     Ok(node)
+}
+
+/// Give Ironic the BMC settings of the kit, which may have been corrected
+/// (it masks passwords, so there is nothing to compare). Returns whether it
+/// has all of them now: a node that was deployed keeps its driver and
+/// interfaces until it is torn down, and one in any other state is left
+/// alone.
+async fn update_driver(
+    c: &IronicClient,
+    node: &kiti_ironic::Node,
+    cfg: &DriverConfig,
+) -> Result<bool, OsError> {
+    let same = node.driver.as_deref() == Some(cfg.driver);
+    let mut ops = vec![serde_json::json!({
+        "op": "add", "path": "/driver_info", "value": cfg.driver_info,
+    })];
+    match node.provision_state.as_str() {
+        "enroll" | "manageable" | "available" => {}
+        "deploy failed" | "active" | "error" if same => {
+            c.patch_node(&node.uuid, &ops.into()).await?;
+            return Ok(false);
+        }
+        _ => return Ok(false),
+    }
+    if !same {
+        c.change_driver(&node.uuid, cfg.driver, &cfg.driver_info)
+            .await?;
+    }
+    let own = [
+        ("boot_interface", cfg.boot_interface),
+        ("deploy_interface", "direct"),
+    ];
+    for (k, v) in own.iter().chain(cfg.interfaces) {
+        ops.push(serde_json::json!({ "op": "add", "path": format!("/{k}"), "value": v }));
+    }
+    c.patch_node(&node.uuid, &ops.into()).await?;
+    Ok(true)
 }
 
 /// What [`to_available`] does next for a settled node.
@@ -767,17 +915,22 @@ fn next_step(state: &str, managing: bool) -> Step {
         "enroll" => Step::Request("manage"),
         "manageable" => Step::Request("provide"),
         // A failed earlier attempt: tear down, then start over.
-        "deploy failed" | "active" | "wait call-back" => Step::Request("deleted"),
+        "deploy failed" => Step::Request("deleted"),
         _ => Step::Fail,
     }
 }
 
-/// Walk the node to `available` (verify BMC access; no cleaning).
-async fn to_available(c: &IronicClient, id: &str) -> Result<(), OsError> {
+/// Walk the node to `available` with the BMC settings `cfg` (verify BMC
+/// access; no cleaning).
+async fn to_available(c: &IronicClient, id: &str, cfg: &DriverConfig) -> Result<(), OsError> {
     let t = Duration::from_mins(10);
     let mut managing = false;
+    let mut updated = false;
     loop {
         let node = c.wait_settled(id, t).await?;
+        if !updated {
+            updated = update_driver(c, &node, cfg).await?;
+        }
         match next_step(&node.provision_state, managing) {
             Step::Done => return Ok(()),
             Step::Request(target) => {
@@ -902,15 +1055,28 @@ async fn undeploy(
     n: &Node,
     opts: &OsOptions,
 ) -> Result<(), OsError> {
-    let node = enrolled(loaded, c, n).await?;
     let t = Duration::from_mins(15);
-    let mut node = c.wait_settled(&n.name, t).await.unwrap_or(node);
+    let mut node = if let Some(node) = c.node(&n.name).await? {
+        let node = c.wait_settled(&n.name, t).await.unwrap_or(node);
+        // The settings Ironic has may do, so this is no reason to stop.
+        let updated = match driver_settings(loaded, n) {
+            Ok(cfg) => update_driver(c, &node, &cfg).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = updated {
+            tracing::warn!(node = %n.name, "BMC settings of the kit not used: {e}");
+        }
+        node
+    } else {
+        let node = enroll(c, n, &driver_settings(loaded, n)?).await?;
+        c.wait_settled(&n.name, t).await.unwrap_or(node)
+    };
     if node.provision_state == "enroll" {
         c.provision(&n.name, "manage", None).await?;
         node = c.wait_settled(&n.name, t).await?;
     }
     match node.provision_state.as_str() {
-        "active" | "deploy failed" | "wait call-back" => {
+        "active" | "deploy failed" | "error" | "wait call-back" => {
             tracing::info!(node = %n.name, "undeploying");
             c.provision(&n.name, "deleted", None).await?;
             c.wait_provision(&n.name, "available", t).await?;
@@ -1123,6 +1289,9 @@ mod tests {
         assert_eq!(next_step("deploy failed", false), Step::Request("deleted"));
         // `manage` failed: back in `enroll`; stop instead of looping.
         assert_eq!(next_step("enroll", true), Step::Fail);
+        // Only a failed deploy is torn down.
+        assert_eq!(next_step("active", false), Step::Fail);
+        assert_eq!(next_step("wait call-back", false), Step::Fail);
         assert_eq!(next_step("clean failed", true), Step::Fail);
     }
 
@@ -1139,5 +1308,415 @@ mod tests {
         };
         let s = r.summary();
         assert!(s.contains("Provisioned") && s.contains("running"), "{s}");
+    }
+
+    /// The state of the one node a fake Ironic has.
+    #[derive(Default)]
+    struct Fake {
+        node: Option<serde_json::Value>,
+        /// Provision states taken one after the other, one per answer.
+        next: std::collections::VecDeque<&'static str>,
+        /// MACs of its ports.
+        ports: Vec<String>,
+        /// Provision state in which `manage` ends.
+        managed: &'static str,
+    }
+
+    fn state(fake: &mut Fake, state: &str) {
+        let node = fake.node.as_mut().unwrap();
+        node["provision_state"] = state.into();
+        node["target_provision_state"] = match state {
+            "deploying" | "wait call-back" | "deploy failed" => "active".into(),
+            _ => serde_json::Value::Null,
+        };
+    }
+
+    struct Api(Arc<std::sync::Mutex<Fake>>);
+
+    impl wiremock::Respond for Api {
+        fn respond(&self, r: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use serde_json::{Value, json};
+            let mut fake = self.0.lock().unwrap();
+            let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let ok = |v: Value| wiremock::ResponseTemplate::new(200).set_body_json(v);
+            match (r.method.as_str(), r.url.path()) {
+                ("GET", "/v1/ports") => {
+                    let ports: Vec<Value> =
+                        fake.ports.iter().map(|m| json!({ "address": m })).collect();
+                    ok(json!({ "ports": ports }))
+                }
+                ("POST", "/v1/ports") => {
+                    fake.ports.push(body["address"].as_str().unwrap().into());
+                    ok(body)
+                }
+                ("POST", "/v1/nodes") => {
+                    let mut node = body;
+                    node["uuid"] = "u-1".into();
+                    fake.node = Some(node);
+                    state(&mut fake, "enroll");
+                    ok(fake.node.clone().unwrap())
+                }
+                ("PUT", _) => {
+                    let to = match body["target"].as_str().unwrap() {
+                        "manage" => fake.managed,
+                        "active" => "active",
+                        _ => "available",
+                    };
+                    state(&mut fake, to);
+                    ok(Value::Null)
+                }
+                ("GET", _) if fake.node.is_some() => {
+                    let now = fake.node.clone().unwrap();
+                    if let Some(s) = fake.next.pop_front() {
+                        state(&mut fake, s);
+                    }
+                    ok(now)
+                }
+                ("PATCH", _) => {
+                    // As Ironic: no other interfaces once deployed.
+                    let node = fake.node.as_mut().unwrap();
+                    let free = ["enroll", "manageable", "available"]
+                        .contains(&node["provision_state"].as_str().unwrap());
+                    for op in body.as_array().unwrap() {
+                        let field = &op["path"].as_str().unwrap()[1..];
+                        if field.ends_with("_interface") && !free && node[field] != op["value"] {
+                            return wiremock::ResponseTemplate::new(400);
+                        }
+                        node[field] = op["value"].clone();
+                    }
+                    ok(Value::Null)
+                }
+                _ => wiremock::ResponseTemplate::new(404),
+            }
+        }
+    }
+
+    /// A fake Ironic in front of the kit [`KIT`].
+    struct Lab {
+        server: wiremock::MockServer,
+        fake: Arc<std::sync::Mutex<Fake>>,
+        dir: tempfile::TempDir,
+        kit: LoadedKit,
+        client: IronicClient,
+        asked: Arc<std::sync::Mutex<Vec<ManualRequest>>>,
+        opts: OsOptions,
+    }
+
+    const PASSWORD: &str = "new-bmc-password";
+
+    impl Lab {
+        async fn new() -> Self {
+            Self::with(KIT).await
+        }
+
+        async fn with(kit: &str) -> Self {
+            let (dir, kit) = loaded(&kit.replace("{env: P}", "{file: p}"));
+            std::fs::write(dir.path().join("p"), PASSWORD).unwrap();
+            let fake = Arc::new(std::sync::Mutex::new(Fake {
+                managed: "manageable",
+                ..Fake::default()
+            }));
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::any())
+                .respond_with(Api(fake.clone()))
+                .mount(&server)
+                .await;
+            let ca = kiti_pki::Pki::open(dir.path())
+                .ensure_ca(&kiti_pki::CaOptions::default())
+                .unwrap();
+            let url: url::Url = server.uri().parse().unwrap();
+            let client = IronicClient::new(&IronicEndpoint {
+                api: url.clone(),
+                ca_pem: ca.cert_pem().as_bytes().to_vec(),
+                username: "kiti".into(),
+                password: secrecy::SecretString::from("pw"),
+                http: url.clone(),
+                deploy_kernel: url.clone(),
+                deploy_ramdisk: url,
+                postponed: false,
+            })
+            .unwrap();
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let a = asked.clone();
+            let opts = OsOptions {
+                operator: Some(Arc::new(move |r: &ManualRequest| {
+                    a.lock().unwrap().push(r.clone());
+                })),
+            };
+            Self {
+                server,
+                fake,
+                dir,
+                kit,
+                client,
+                asked,
+                opts,
+            }
+        }
+
+        /// The node is known, with its port; its states follow each other.
+        fn node(&self, name: &str, states: &[&'static str]) {
+            let n = self.kit.kit.spec.nodes.iter().find(|n| n.name == name);
+            let mut fake = self.fake.lock().unwrap();
+            fake.node = Some(serde_json::json!({
+                "uuid": "u-1", "name": name,
+                "driver": if name == "a" { "redfish" } else { "manual-management" },
+                "boot_interface": "ipxe",
+                "deploy_interface": "direct",
+                "driver_info": { "redfish_address": "https://old", "redfish_password": "******" },
+                "instance_info": { "image_os_hash_algo": "sha256", "image_os_hash_value": "raw" },
+            }));
+            fake.ports = vec![n.unwrap().mac.clone().unwrap()];
+            fake.next = states[1..].iter().copied().collect();
+            state(&mut fake, states[0]);
+        }
+
+        async fn deploy(&self, name: &str) -> Result<kiti_ironic::Node, OsError> {
+            let n = self.kit.kit.spec.nodes.iter().find(|n| n.name == name);
+            let image = Image {
+                url: "https://example.com/os.raw".into(),
+                sha256: "raw".into(),
+                source: "sha256:00".into(),
+            };
+            let target = Target {
+                image: &image,
+                apt: None,
+            };
+            let login = Login {
+                authorized: "ssh-ed25519 AAAA",
+                host_key: &keys::host_key(self.dir.path(), name).unwrap(),
+            };
+            let pxe = pxe(&self.kit).unwrap();
+            let run = deploy(
+                &self.kit,
+                pxe,
+                &self.client,
+                target,
+                n.unwrap(),
+                &login,
+                &self.opts,
+            );
+            tokio::time::timeout(Duration::from_secs(20), run)
+                .await
+                .expect("ends")
+        }
+
+        /// The changes requested so far: provision targets and, for other
+        /// calls, `METHOD path`.
+        async fn changes(&self) -> Vec<String> {
+            let all = self.server.received_requests().await.unwrap();
+            all.iter()
+                .filter(|r| r.method.as_str() != "GET")
+                .map(|r| match r.method.as_str() {
+                    "PUT" => {
+                        let b: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                        b["target"].as_str().unwrap().to_owned()
+                    }
+                    m => format!("{m} {}", r.url.path()),
+                })
+                .collect()
+        }
+
+        fn steps(&self) -> Vec<ManualStep> {
+            self.asked.lock().unwrap().iter().map(|r| r.step).collect()
+        }
+
+        fn known(&self) -> serde_json::Value {
+            self.fake.lock().unwrap().node.clone().unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn rerun_waits_for_a_node_being_deployed() {
+        for now in ["deploying", "wait call-back"] {
+            let lab = Lab::new().await;
+            lab.node("a", &[now, "active"]);
+            lab.deploy("a").await.unwrap();
+            assert_eq!(lab.changes().await, [""; 0], "{now}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rerun_repeats_the_manual_request() {
+        let lab = Lab::new().await;
+        lab.node("c", &["wait call-back", "wait call-back", "active"]);
+        lab.deploy("c").await.unwrap();
+        assert_eq!(lab.changes().await, [""; 0]);
+        let both = [ManualStep::PowerOnNetworkBoot, ManualStep::PowerOnFromDisk];
+        assert_eq!(lab.steps(), both);
+
+        // The image was written in the meantime: no network boot any more.
+        let lab = Lab::new().await;
+        lab.node("c", &["deploying", "active"]);
+        lab.deploy("c").await.unwrap();
+        assert_eq!(lab.changes().await, [""; 0]);
+        assert_eq!(lab.steps(), [ManualStep::PowerOnFromDisk]);
+    }
+
+    #[tokio::test]
+    async fn an_awaited_deploy_that_fails_is_an_error() {
+        let lab = Lab::new().await;
+        lab.node("a", &["deploying", "deploy failed"]);
+        let e = lab.deploy("a").await.unwrap_err();
+        assert!(e.to_string().contains("deploy failed"), "{e}");
+        assert_eq!(lab.changes().await, [""; 0]);
+        // The next run starts over.
+        lab.deploy("a").await.unwrap();
+        let changes = lab.changes().await;
+        assert!(changes.contains(&"deleted".into()), "{changes:?}");
+        assert_eq!(changes.last().unwrap(), "active");
+    }
+
+    #[tokio::test]
+    async fn every_node_finishes_though_one_fails() {
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        let run = |name: &'static str| {
+            let finished = &finished;
+            async move {
+                if name == "b" {
+                    return Err(OsError::Unreachable(name.into()));
+                }
+                tokio::task::yield_now().await;
+                finished.store(true, std::sync::atomic::Ordering::Relaxed);
+                if name == "c" {
+                    return Err(OsError::UnknownNode(name.into()));
+                }
+                Ok(name)
+            }
+        };
+        let all = ["a", "b", "c"].map(|n| (n, run(n)));
+        let e = finish_all(all).await.unwrap_err();
+        assert!(matches!(e, OsError::Unreachable(_)), "{e:?}");
+        assert!(finished.load(std::sync::atomic::Ordering::Relaxed));
+        let all = ["a", "d"].map(|n| (n, run(n)));
+        assert_eq!(finish_all(all).await.unwrap(), ["a", "d"]);
+    }
+
+    #[tokio::test]
+    async fn corrected_bmc_settings_reach_ironic() {
+        for now in ["enroll", "manageable", "available", "deploy failed"] {
+            let lab = Lab::new().await;
+            lab.node("a", &[now]);
+            lab.deploy("a").await.unwrap();
+            let info = lab.known()["driver_info"].clone();
+            assert_eq!(info["redfish_password"], PASSWORD, "{now}");
+            assert_eq!(info["redfish_address"], "https://b", "{now}");
+            // Before Ironic uses them.
+            assert_eq!(lab.changes().await[0], "PATCH /v1/nodes/u-1", "{now}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_corrected_protocol_reaches_ironic() {
+        let kit = KIT.replace(
+            "redfish://b/redfish/v1/Systems/1'",
+            "ipmi://b', protocol: ipmi",
+        );
+        for now in ["enroll", "deploy failed"] {
+            let lab = Lab::with(&kit).await;
+            lab.node("a", &[now]);
+            lab.deploy("a").await.unwrap();
+            let node = lab.known();
+            assert_eq!(node["driver"], "ipmi", "{now}");
+            assert_eq!(node["driver_info"]["ipmi_password"], PASSWORD, "{now}");
+            // The interfaces of the old driver go with it.
+            let all = lab.server.received_requests().await.unwrap();
+            assert!(
+                all.iter()
+                    .any(|r| r.url.query() == Some("reset_interfaces=true")),
+                "{now}"
+            );
+        }
+        // Same driver, another boot interface: refused until torn down.
+        let kit = KIT.replace("Systems/1'", "Systems/1', protocol: redfish-virtualmedia");
+        let lab = Lab::with(&kit).await;
+        lab.node("a", &["deploy failed"]);
+        lab.deploy("a").await.unwrap();
+        assert_eq!(lab.known()["boot_interface"], "redfish-virtual-media");
+    }
+
+    #[tokio::test]
+    async fn a_refused_bmc_shows_no_password() {
+        let lab = Lab::new().await;
+        lab.node("a", &["enroll"]);
+        lab.fake.lock().unwrap().managed = "enroll";
+        let e = lab.deploy("a").await.unwrap_err();
+        assert!(matches!(e, OsError::Bmc { .. }), "{e:?}");
+        assert!(!format!("{e} {e:?}").contains(PASSWORD));
+    }
+
+    #[tokio::test]
+    async fn a_missing_port_is_created() {
+        let lab = Lab::new().await;
+        lab.node("a", &["enroll"]);
+        lab.fake.lock().unwrap().ports.clear();
+        lab.deploy("a").await.unwrap();
+        lab.fake.lock().unwrap().ports[0].make_ascii_uppercase();
+        let ports = || lab.fake.lock().unwrap().ports.len();
+        assert_eq!(ports(), 1);
+        // Known, whatever its case: not created twice.
+        state(&mut lab.fake.lock().unwrap(), "available");
+        lab.deploy("a").await.unwrap();
+        assert_eq!(ports(), 1);
+    }
+
+    #[tokio::test]
+    async fn undeploy_uses_the_corrected_bmc_settings() {
+        let lab = Lab::new().await;
+        lab.node("a", &["active"]);
+        let n = &lab.kit.kit.spec.nodes[0];
+        // The fake keeps its node: what was sent before `deleted` counts.
+        undeploy(&lab.kit, &lab.client, n, &lab.opts).await.ok();
+        assert_eq!(lab.changes().await[..2], ["PATCH /v1/nodes/u-1", "deleted"]);
+        // Without the password: as before, with the settings Ironic has.
+        std::fs::remove_file(lab.dir.path().join("p")).unwrap();
+        let before = lab.changes().await.len();
+        state(&mut lab.fake.lock().unwrap(), "active");
+        undeploy(&lab.kit, &lab.client, n, &lab.opts).await.ok();
+        assert_eq!(lab.changes().await[before], "deleted");
+    }
+
+    #[tokio::test]
+    async fn undeploy_repeats_a_failed_teardown() {
+        let lab = Lab::new().await;
+        lab.node("a", &["error"]);
+        let n = &lab.kit.kit.spec.nodes[0];
+        undeploy(&lab.kit, &lab.client, n, &lab.opts).await.unwrap();
+        assert_eq!(
+            lab.changes().await,
+            ["PATCH /v1/nodes/u-1", "deleted", "DELETE /v1/nodes/a"]
+        );
+        assert_eq!(lab.known()["driver_info"]["redfish_password"], PASSWORD);
+    }
+
+    #[tokio::test]
+    async fn rerun_asks_to_power_on_an_installed_node() {
+        let lab = Lab::new().await;
+        lab.node("c", &["active"]);
+        lab.deploy("c").await.unwrap();
+        assert_eq!(lab.changes().await, [""; 0]);
+        assert_eq!(lab.steps(), [ManualStep::PowerOnFromDisk]);
+        let message = lab.asked.lock().unwrap()[0].message();
+        assert!(message.contains("already running"), "{message}");
+        // With a BMC, Ironic powers it on.
+        lab.node("a", &["active"]);
+        lab.deploy("a").await.unwrap();
+        assert_eq!(lab.steps().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn another_image_on_the_node_is_not_recorded() {
+        for now in ["active", "deploying"] {
+            let lab = Lab::new().await;
+            lab.node("a", &[now, "active"]);
+            // The kit's image: finished.
+            lab.deploy("a").await.unwrap();
+            lab.node("a", &[now, "active"]);
+            lab.fake.lock().unwrap().node.as_mut().unwrap()["instance_info"]["image_os_hash_value"] =
+                "other".into();
+            let e = lab.deploy("a").await.unwrap_err();
+            assert!(e.to_string().contains("another image"), "{e}");
+            assert_eq!(lab.changes().await, [""; 0]);
+        }
     }
 }

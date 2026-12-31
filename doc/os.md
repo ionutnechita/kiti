@@ -95,18 +95,32 @@ BMC addresses: `redfish://`, `redfish+https://` (TLS verified against
 | `ipmi` | `ipmi` | iPXE | no |
 
 If Ironic cannot verify a BMC (address, credentials or certificate),
-`kiti os provision` stops with `kiti::os::bmc` and Ironic's reason.
+`kiti os provision` stops with `kiti::os::bmc` and Ironic's reason. Correct the
+kit and run it again: each run gives Ironic the `bmc` settings of the kit (not
+while the node is being installed). A new `protocol` after a failed installation
+is used once Ironic has torn that one down with the old settings.
+
+### Running it again
+
+One node that fails while it is installed does not stop the others: its error is
+logged at once, and the command ends with it when all nodes are done. If kiti
+was interrupted, run `kiti os provision` again. A node that Ironic is still
+installing is waited for, not installed again; only a failed installation is
+torn down and repeated. If Ironic installed, or is installing, another image
+than the kit's now, kiti stops with `kiti::os::other_image` instead of recording
+the wrong one.
 
 ### Machines without a BMC
 
-A node without `bmc` is provisioned by hand (Ironic `manual-management`):
-`kiti os provision` prints `ACTION REQUIRED: power on <node> and boot it from
-the network (PXE)` once Ironic waits for it, then, when the image is written and
-the machine powered itself off, `power it on again, from its disk`. kiti waits
-up to two hours for each step. `kiti os deprovision` asks you to power it off.
-`kit validate` warns (`os.bmc.manual`). In workflows (`os.provision`,
-`os.deprovision`) the requests appear in the run's progress as
-`!  <step>: ACTION REQUIRED: …`.
+A node without `bmc` is provisioned by hand (Ironic `manual-management`): `kiti
+os provision` prints `ACTION REQUIRED: power on <node> and boot it from the
+network (PXE)` once Ironic waits for it, then, when the image is written and the
+machine powered itself off, `power it on again, from its disk`. kiti waits up to
+two hours for each step. Run again before the node is finished, it repeats the
+request; leave a machine that is already running (the installer or the installed
+OS) alone. `kiti os deprovision` asks you to power it off. `kit validate` warns
+(`os.bmc.manual`). In workflows (`os.provision`, `os.deprovision`) the requests
+appear in the run's progress as `!  <step>: ACTION REQUIRED: …`.
 
 ### Per-node images
 
@@ -140,7 +154,7 @@ or removed, or is `active` though kiti did not see it finish (its SSH wait timed
 out, say), Ironic keeps running exactly as it is, the command goes on with it
 and warns. `kiti os provision` makes the change once its nodes are finished, also
 when it finds nothing to install; Cluster API: the next `cluster build`. An
-`active` node is finished with `kiti os provision <node>`; one deleted from the
+`active` node is finished with `kiti os provision --node <node>`; one deleted from the
 kit does not count.
 
 If Ironic has to restart but cannot be asked (its certificate expired, its

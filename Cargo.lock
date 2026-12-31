@@ -2560,6 +2560,7 @@ dependencies = [
  "kiti-exec",
  "kiti-ironic",
  "kiti-nodes",
+ "kiti-pki",
  "kiti-ssh",
  "miette",
  "rand",
@@ -2572,6 +2573,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "wiremock",
 ]
 
 [[package]]
