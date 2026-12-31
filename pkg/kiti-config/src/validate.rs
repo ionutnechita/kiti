@@ -1528,11 +1528,11 @@ impl Validator {
                 );
             }
         }
-        if n.pod_cidr == n.service_cidr {
+        if cidrs_overlap(&n.pod_cidr, &n.service_cidr) {
             self.error(
                 "cidr.overlap",
                 format!("{path}.serviceCidr"),
-                "must differ from podCidr",
+                "must not overlap podCidr",
             );
         }
     }
@@ -1619,6 +1619,23 @@ fn is_cidr(s: &str) -> bool {
     prefix <= if ip.is_ipv4() { 32 } else { 128 }
 }
 
+/// Whether two CIDRs share addresses: the same family and the same bits up
+/// to the shorter prefix.
+fn cidrs_overlap(a: &str, b: &str) -> bool {
+    let parse = |s: &str| {
+        let (ip, prefix) = s.split_once('/').filter(|_| is_cidr(s))?;
+        let (bits, width) = match ip.parse().ok()? {
+            IpAddr::V4(ip) => (u128::from(ip.to_bits()), 32),
+            IpAddr::V6(ip) => (ip.to_bits(), 128),
+        };
+        Some((bits, width, prefix.parse::<u32>().ok()?))
+    };
+    let (Some((a, width, p)), Some((b, other, q))) = (parse(a), parse(b)) else {
+        return false;
+    };
+    width == other && (a ^ b).checked_shr(width - p.min(q)).unwrap_or(0) == 0
+}
+
 /// kubeadm bootstrap token: `[a-z0-9]{6}.[a-z0-9]{16}`.
 fn is_bootstrap_token(s: &str) -> bool {
     let ok = |p: &str, n: usize| {
@@ -1667,6 +1684,25 @@ mod tests {
     #[case("10.0.0.0", false)]
     fn cidr(#[case] s: &str, #[case] ok: bool) {
         assert_eq!(is_cidr(s), ok);
+    }
+
+    #[rstest]
+    #[case("10.42.0.0/16", "10.42.0.0/16", true)]
+    #[case("10.42.0.0/15", "10.43.0.0/16", true)]
+    #[case("10.43.128.0/17", "10.43.0.0/16", true)]
+    #[case("0.0.0.0/0", "10.43.0.0/16", true)]
+    #[case("10.42.0.0/16", "10.43.0.0/16", false)]
+    #[case("fd00:42::/48", "fd00:42:0:1::/112", true)]
+    #[case("fd00:42::/56", "fd00:43::/112", false)]
+    #[case("0.0.0.0/0", "fd00:43::/112", false)]
+    fn overlapping_networks(#[case] pods: &str, #[case] services: &str, #[case] overlap: bool) {
+        let n = ClusterNetwork {
+            pod_cidr: pods.into(),
+            service_cidr: services.into(),
+        };
+        let mut v = Validator::default();
+        v.network("spec.cluster.network", &n);
+        assert_eq!(v.out.iter().any(|f| f.code == "cidr.overlap"), overlap);
     }
 
     #[rstest]

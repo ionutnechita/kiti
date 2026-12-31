@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
   Helm's default.
 - `kiti kit validate` reports a `spec.cluster.version` kiti has no pinned release for
   (`cluster.version-unsupported`); before, only `cluster build` did.
+- Overlapping pod and service networks are reported (`cidr.overlap`), not only equal ones.
 
 ## [0.1.0] - 2026-12-25
 

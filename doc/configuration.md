@@ -291,7 +291,7 @@ A Day-0 host without internet can receive both artifacts with
 | `image.checksum` | error | `sha256:<64 hex>` |
 | `os.mac` | error | MAC required for OS provisioning |
 | `range.family`, `range.order` | error | DHCP ranges |
-| `cidr`, `cidr.overlap` | error | pod/service CIDRs |
+| `cidr`, `cidr.overlap` | error | pod/service CIDRs; the two networks must not overlap |
 | `service.duplicate` | error | service selected twice |
 | `sriov.num-vfs`, `sriov.selector`, `sriov.resource` | error | SR-IOV policies and networks |
 | `host.ntp` | warning | multi-node cluster without NTP |
