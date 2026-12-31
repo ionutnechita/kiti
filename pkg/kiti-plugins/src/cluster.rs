@@ -49,7 +49,7 @@ impl TypedPlugin for Build {
     }
 }
 
-fn options(accept_new_host_keys: bool) -> Options {
+pub(crate) fn options(accept_new_host_keys: bool) -> Options {
     Options {
         unknown_hosts: if accept_new_host_keys {
             UnknownHosts::AcceptNew

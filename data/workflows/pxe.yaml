@@ -17,7 +17,8 @@ spec:
     - id: host
       uses: day0.init
 
-    # Charts fetched and every image mirrored into the local registry.
+    # Charts fetched and every image mirrored into the local registry, before
+    # the cluster is built: its nodes are told which registries are mirrored.
     - id: mirror
       uses: service.build
       needs: [host]
@@ -32,7 +33,7 @@ spec:
 
     - id: cluster
       uses: cluster.build
-      needs: [os]
+      needs: [os, mirror]
       timeout: 1h
       with:
         acceptNewHostKeys: "{{ vars.accept_new_host_keys | string == 'true' }}"

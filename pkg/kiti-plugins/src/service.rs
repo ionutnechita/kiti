@@ -11,6 +11,15 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 pub(crate) struct NoInput {}
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BuildInput {
+    /// Trust and record SSH host keys of nodes not yet in `known_hosts`
+    /// (services' executor `build` specs can run on nodes).
+    #[serde(default)]
+    accept_new_host_keys: bool,
+}
+
 fn out<T: serde::Serialize>(v: &T) -> Result<Value, PluginError> {
     serde_json::to_value(v).map_err(|e| PluginError::fatal(format!("output: {e}")))
 }
@@ -20,7 +29,7 @@ pub(crate) struct Build;
 
 #[async_trait]
 impl TypedPlugin for Build {
-    type Input = NoInput;
+    type Input = BuildInput;
     type Output = Value;
     const NAME: &'static str = "service.build";
     const DESCRIPTION: &'static str =
@@ -28,13 +37,15 @@ impl TypedPlugin for Build {
     // Depends on the kit and the registry, not on its input; incremental.
     const REUSABLE: bool = false;
 
-    async fn run(&self, ctx: &PluginContext, _: NoInput) -> Result<Value, PluginError> {
+    async fn run(&self, ctx: &PluginContext, input: BuildInput) -> Result<Value, PluginError> {
         let kit = ctx.require_kit()?;
         let version = kiti_cluster::kubernetes_version(&kit.kit.spec.cluster)
             .map_err(|e| PluginError::fatal("the cluster version").with_source(e))?;
-        let r = crate::with_node_mirrors(kit, kiti_service::build(kit, version.as_deref()))
-            .await
-            .map_err(|e| PluginError::retryable("building services").with_source(e))?;
+        let unknown = crate::cluster::options(input.accept_new_host_keys).unknown_hosts;
+        let r =
+            crate::with_node_mirrors(kit, kiti_service::build(kit, version.as_deref(), unknown))
+                .await
+                .map_err(|e| PluginError::retryable("building services").with_source(e))?;
         out(&r)
     }
 }

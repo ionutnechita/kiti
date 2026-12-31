@@ -16,7 +16,7 @@ mod run;
 mod spec;
 
 pub use error::ExecutorError;
-pub use inventory::{Inventory, Target};
+pub use inventory::{Inventory, Target, selected_nodes};
 pub use report::{Report, Status, StepReport, TargetResult};
 pub use run::{ExportImageFn, ImageExporter, ImagePusher, PushImageFn, RunOptions, Runner};
 pub use spec::{load_spec, validate_spec};

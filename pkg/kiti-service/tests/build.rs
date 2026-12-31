@@ -33,8 +33,12 @@ async fn renders_for_the_kits_kubernetes_version() {
     );
     std::fs::create_dir_all(d.path().join(".kiti/secrets")).unwrap();
     let loaded = Loader::new().load(&d.path().join("kit.yaml")).unwrap();
-    let built = kiti_service::build(&loaded, Some("v1.35.12+rke2r1"))
-        .await
-        .unwrap();
+    let built = kiti_service::build(
+        &loaded,
+        Some("v1.35.12+rke2r1"),
+        kiti_nodes::UnknownHosts::Reject,
+    )
+    .await
+    .unwrap();
     assert_eq!(built[0].objects, 1);
 }

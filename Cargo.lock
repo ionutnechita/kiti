@@ -2643,6 +2643,8 @@ dependencies = [
  "kiti-template",
  "kiti-workflow",
  "miette",
+ "rand",
+ "russh",
  "schemars",
  "secrecy",
  "serde",

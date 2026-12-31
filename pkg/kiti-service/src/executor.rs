@@ -146,7 +146,9 @@ async fn push_archive(
 /// Which executor spec of a catalog service runs.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stage {
-    Build,
+    /// With how unknown SSH host keys are treated: it can be the first to
+    /// connect to a node.
+    Build(UnknownHosts),
     Deploy,
     Remove,
 }
@@ -154,7 +156,7 @@ pub(crate) enum Stage {
 impl Stage {
     fn name(self) -> &'static str {
         match self {
-            Self::Build => "build",
+            Self::Build(_) => "build",
             Self::Deploy => "deploy",
             Self::Remove => "remove",
         }
@@ -162,7 +164,8 @@ impl Stage {
 }
 
 /// Run `spec` (relative to `catalog_dir`) for `service` with `vars`.
-/// Known host keys only: nodes were recorded when the cluster was built.
+/// Later stages take known host keys only: nodes were recorded when the
+/// cluster was built.
 pub(crate) async fn run_service_spec(
     loaded: &LoadedKit,
     service: &str,
@@ -181,7 +184,14 @@ pub(crate) async fn run_service_spec(
         None => spec.to_owned(),
     };
     let (exec, dir) = kiti_executor::load_spec(&path).map_err(|e| fail(e.to_string()))?;
-    let inventory = kiti_nodes::connect(loaded, UnknownHosts::Reject, false)
+    let unknown = match stage {
+        Stage::Build(unknown) => unknown,
+        Stage::Deploy | Stage::Remove => UnknownHosts::Reject,
+    };
+    // The others may not exist yet: `build` can run before the cluster does.
+    let selected = kiti_executor::selected_nodes(&exec.spec, &loaded.kit.spec.nodes)
+        .map_err(|e| fail(e.to_string()))?;
+    let inventory = kiti_nodes::connect_only(loaded, unknown, &selected)
         .await
         .map_err(|e| fail(e.to_string()))?;
     let opts = RunOptions {

@@ -9,7 +9,8 @@ spec:
     - id: host
       uses: day0.init
 
-    # Charts fetched and every image mirrored into the local registry.
+    # Charts fetched and every image mirrored into the local registry, before
+    # the cluster is built: its nodes are told which registries are mirrored.
     - id: mirror
       uses: service.build
       needs: [host]
@@ -18,7 +19,7 @@ spec:
     # Nodes pull through the local registry.
     - id: cluster
       uses: cluster.build
-      needs: [host]
+      needs: [mirror]
 
     - id: services
       uses: service.deploy

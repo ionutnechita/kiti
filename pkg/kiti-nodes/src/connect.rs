@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Turning a kit's nodes into connected executor targets.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -179,20 +180,51 @@ pub async fn connect(
     unknown: UnknownHosts,
     placeholders: bool,
 ) -> Result<Inventory, InventoryError> {
-    let nodes = &loaded.kit.spec.nodes;
-    let mut inventory = Inventory {
-        day0: Some(Target::day0(Arc::new(Local::default()))),
-        nodes: Vec::new(),
-    };
     if placeholders {
-        inventory.nodes = nodes
-            .iter()
-            .map(|n| Target::node(n.clone(), Arc::new(Local::new(n.name.clone()))))
-            .collect();
-        return Ok(inventory);
+        return Ok(Inventory {
+            nodes: loaded
+                .kit
+                .spec
+                .nodes
+                .iter()
+                .map(|n| Target::node(n.clone(), Arc::new(Local::new(n.name.clone()))))
+                .collect(),
+            ..day0_only()
+        });
     }
+    connect_where(loaded, unknown, |_| true).await
+}
+
+/// Like [`connect`], but only the nodes named in `names` are connected; the
+/// others are listed as left out.
+pub async fn connect_only(
+    loaded: &LoadedKit,
+    unknown: UnknownHosts,
+    names: &BTreeSet<String>,
+) -> Result<Inventory, InventoryError> {
+    connect_where(loaded, unknown, |n| names.contains(&n.name)).await
+}
+
+fn day0_only() -> Inventory {
+    Inventory {
+        day0: Some(Target::day0(Arc::new(Local::default()))),
+        ..Inventory::default()
+    }
+}
+
+async fn connect_where(
+    loaded: &LoadedKit,
+    unknown: UnknownHosts,
+    wanted: impl Fn(&Node) -> bool,
+) -> Result<Inventory, InventoryError> {
+    let nodes = &loaded.kit.spec.nodes;
+    let mut inventory = day0_only();
     let mut set = tokio::task::JoinSet::new();
     for (i, n) in nodes.iter().enumerate() {
+        if !wanted(n) {
+            inventory.left_out.insert(n.name.clone());
+            continue;
+        }
         let cfg = ssh_config(n, nodes, &loaded.base_dir, unknown)?;
         set.spawn(async move { (i, SshTransport::connect(cfg).await) });
     }

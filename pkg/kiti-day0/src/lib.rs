@@ -25,6 +25,7 @@ pub use access::{
 };
 pub use containerd::{
     CERTS_D, MIRRORED_REGISTRIES_FILE, MIRRORED_UPSTREAMS, MirroredUpstream, containerd_hosts,
+    forget_node_registries,
 };
 pub use error::Day0Error;
 pub use host_image::{HostImageSource, ensure_host_image};

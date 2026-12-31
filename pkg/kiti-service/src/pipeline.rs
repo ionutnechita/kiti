@@ -8,6 +8,7 @@ use std::sync::Arc;
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_kube::{ApplyOptions, DeleteOptions, KubeClient, ObjectRef, WaitOptions};
+use kiti_nodes::UnknownHosts;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -204,10 +205,12 @@ pub struct ServiceBuild {
 /// placeholders in values render as a fixed string: nothing `build`
 /// produces holds a secret. A service's executor `build` spec runs first.
 /// Charts render for `kube_version`, the cluster's, or for Helm's default
-/// when the kit does not tell it.
+/// when the kit does not tell it. `unknown` is for the nodes the `build`
+/// specs run on.
 pub async fn build(
     loaded: &LoadedKit,
     kube_version: Option<&str>,
+    unknown: UnknownHosts,
 ) -> Result<Vec<ServiceBuild>, ServiceError> {
     let access = kiti_day0::registry_access(loaded)?;
     let oci = oci_client(&access)?;
@@ -219,7 +222,7 @@ pub async fn build(
             run_service_spec(
                 loaded,
                 svc.name(),
-                Stage::Build,
+                Stage::Build(unknown),
                 svc.base_dir.as_deref(),
                 spec,
                 vars,

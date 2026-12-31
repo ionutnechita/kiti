@@ -20,7 +20,8 @@ mod report;
 pub mod system;
 
 pub use connect::{
-    ClusterNode, InventoryError, UnknownHosts, connect, connect_nodes, host_key_pin, ssh_config,
+    ClusterNode, InventoryError, UnknownHosts, connect, connect_nodes, connect_only, host_key_pin,
+    ssh_config,
 };
 pub use error::NodesError;
 pub use pending::PendingRestart;

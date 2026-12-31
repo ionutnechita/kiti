@@ -118,7 +118,7 @@ Only one run per workflow and workspace at a time (file lock).
 | `day0.init` | — (needs `-k`) | the `kiti init` report |
 | `executor.run` | `spec`, `vars`, `acceptNewHostKeys` (needs `-k`) | the executor report |
 | `cluster.build` | `acceptNewHostKeys`, `downloadOnly` (needs `-k`) | the `kiti cluster build` report |
-| `service.build` | — (needs `-k`) | per service: objects, mirrored images |
+| `service.build` | `acceptNewHostKeys` (needs `-k`) | per service: objects, mirrored images |
 | `service.deploy` | — (needs `-k`) | per service: apply counts, readiness; removed services |
 | `day0.deinit` | `purge`, `force` (needs `-k`) | the `kiti deinit` report |
 | `cluster.join` | `nodes`, `acceptNewHostKeys` (needs `-k`) | the cluster report |

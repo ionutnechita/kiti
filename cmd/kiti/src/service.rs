@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::process::ExitCode;
 
+use kiti_nodes::UnknownHosts;
 use serde::Serialize;
 
 use crate::cli::{Output, ServiceCommand};
@@ -41,7 +42,7 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
             let version = kiti_cluster::kubernetes_version(&loaded.kit.spec.cluster)?;
             let report = kiti_plugins::with_node_mirrors(
                 &loaded,
-                kiti_service::build(&loaded, version.as_deref()),
+                kiti_service::build(&loaded, version.as_deref(), UnknownHosts::Reject),
             )
             .await?;
             if output == Output::Json {

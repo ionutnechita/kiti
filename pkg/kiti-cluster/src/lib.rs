@@ -8,7 +8,6 @@
 pub mod kubeconfig;
 mod plugin;
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use kiti_api::v1alpha1::Cluster;
@@ -265,10 +264,11 @@ pub async fn build(loaded: &LoadedKit, opts: Options) -> Result<ClusterReport, C
         _ => {}
     }
     let access = kiti_day0::registry_access(loaded)?;
-    match provider {
+    before_build(loaded, &access);
+    let report = match provider {
         Provider::Kind(k) => {
             let r = k.build(&access).await?;
-            Ok(ClusterReport {
+            ClusterReport {
                 cluster: r.cluster,
                 provider: "kind".into(),
                 outcome: match r.outcome {
@@ -278,25 +278,49 @@ pub async fn build(loaded: &LoadedKit, opts: Options) -> Result<ClusterReport, C
                 version: r.node_image,
                 kubeconfig: Some(r.kubeconfig),
                 nodes: Vec::new(),
-            })
+            }
         }
-        Provider::Rke2(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, &[]).await?),
-        Provider::Kubeadm(p) => Ok(p.build(&access, &nodes(loaded, opts).await?, &[]).await?),
-        Provider::Capi(p) => Ok(Box::pin(p.build(&access, &[])).await?),
+        Provider::Rke2(p) => p.build(&access, &nodes(loaded, opts).await?, &[]).await?,
+        Provider::Kubeadm(p) => p.build(&access, &nodes(loaded, opts).await?, &[]).await?,
+        Provider::Capi(p) => Box::pin(p.build(&access, &[])).await?,
         Provider::Existing(_) | Provider::Plugin(_) => unreachable!("handled above"),
+    };
+    if nodes_configured(&loaded.kit.spec.cluster, report.outcome) {
+        record_registries(&access);
+    }
+    Ok(report)
+}
+
+/// Whether a build that ended with `outcome` configured every node. Cluster
+/// API machines are configured when they are installed; a later build only
+/// updates the templates, so what running machines know stays as it was.
+fn nodes_configured(cluster: &Cluster, outcome: ClusterOutcome) -> bool {
+    !matches!(cluster, Cluster::Capi(_)) || outcome == ClusterOutcome::Created
+}
+
+/// A build that fails half-way leaves nodes in an unknown state. Not so with
+/// Cluster API: machines keep the registries they are installed with, so what
+/// the first build gives them is recorded before it can be interrupted.
+fn before_build(loaded: &LoadedKit, access: &kiti_day0::RegistryAccess) {
+    if !matches!(loaded.kit.spec.cluster, Cluster::Capi(_)) {
+        forget_registries(loaded);
+    } else if !kubeconfig_path(loaded).exists() && !access.has_node_registries() {
+        record_registries(access);
     }
 }
 
-/// The upstream registries nodes pull through the Day-0 registry besides
-/// the built-in ones (`.kiti/run/mirrored-registries.json` and
-/// `spec.registry.upstream`); empty before `kiti init`. Take it before a
-/// step that mirrors images and pass it to [`sync_registry_mirrors`].
-pub fn mirrored_registries(loaded: &LoadedKit) -> BTreeSet<String> {
-    kiti_day0::existing_registry_access(loaded)
-        .ok()
-        .flatten()
-        .map(|a| a.mirrors)
-        .unwrap_or_default()
+/// Remember that the nodes know the registries of `access`. Without the
+/// record they are only told again, so a failure is no reason to fail.
+fn record_registries(access: &kiti_day0::RegistryAccess) {
+    if let Err(e) = access.record_node_registries() {
+        tracing::warn!(error = %e, "could not record the registries the nodes know; the next step that mirrors images updates them again");
+    }
+}
+
+fn forget_registries(loaded: &LoadedKit) {
+    if let Err(e) = kiti_day0::forget_node_registries(&Workspace::new(&loaded.base_dir)) {
+        tracing::warn!(error = %e, "could not forget the registries the nodes know; if this command fails, nodes may miss new registry mirrors until `kiti cluster build`");
+    }
 }
 
 /// What [`sync_registry_mirrors`] did about registries first mirrored
@@ -304,7 +328,7 @@ pub fn mirrored_registries(loaded: &LoadedKit) -> BTreeSet<String> {
 #[derive(Clone, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MirrorSync {
-    /// Registries added since `before`.
+    /// Registries the nodes were not configured for.
     pub registries: Vec<String>,
     /// Nodes whose mirror configuration was updated (`kind` for all nodes
     /// of a KIND cluster).
@@ -314,22 +338,21 @@ pub struct MirrorSync {
     pub pending: Option<String>,
 }
 
-/// Point a built cluster's nodes at registries mirrored since `before`
-/// (see [`mirrored_registries`]): KIND and kubeadm nodes are updated in
-/// place (containerd reads `certs.d` on every pull). RKE2 renders its
-/// containerd configuration at start, so it keeps a warning to run
-/// `kiti cluster build` again; CAPI machines are templated, so theirs says
-/// that running ones are not updated. `None` when no registry was added or
-/// there is no cluster yet.
+/// Point a built cluster's nodes at the registries mirrored since they were
+/// last configured ([`kiti_day0::RegistryAccess::registries_new_to_nodes`]):
+/// KIND and kubeadm nodes are updated in place (containerd reads `certs.d`
+/// on every pull). RKE2 renders its containerd configuration at start, so it
+/// keeps a warning to run `kiti cluster build` again; CAPI machines are
+/// templated, so theirs says that running ones are not updated. `None` when
+/// no registry was added or there is no cluster yet.
 pub async fn sync_registry_mirrors(
     loaded: &LoadedKit,
-    before: &BTreeSet<String>,
     opts: Options,
 ) -> Result<Option<MirrorSync>, ClusterError> {
     let Some(access) = kiti_day0::existing_registry_access(loaded)? else {
         return Ok(None);
     };
-    let registries: Vec<String> = access.mirrors.difference(before).cloned().collect();
+    let registries: Vec<String> = access.registries_new_to_nodes().into_iter().collect();
     if registries.is_empty() {
         return Ok(None);
     }
@@ -366,7 +389,10 @@ pub async fn sync_registry_mirrors(
         }
         Provider::Existing(_) | Provider::Plugin(_) => return Ok(None),
     }
-    tracing::info!(registries = ?sync.registries, nodes = ?sync.nodes, "registry mirrors updated on the nodes");
+    if sync.pending.is_none() {
+        record_registries(&access);
+        tracing::info!(registries = ?sync.registries, nodes = ?sync.nodes, "registry mirrors updated on the nodes");
+    }
     Ok(Some(sync))
 }
 
@@ -405,7 +431,11 @@ pub async fn remove(
     opts: Options,
 ) -> Result<ClusterReport, ClusterError> {
     check_names(loaded, names)?;
-    match provider(loaded)? {
+    let provider = provider(loaded)?;
+    if names.is_empty() {
+        forget_registries(loaded);
+    }
+    match provider {
         Provider::Kind(k) => {
             if !names.is_empty() {
                 return Err(ClusterError::Unsupported {
@@ -611,6 +641,79 @@ mod tests {
             "metadata": {"name": name, "labels": labels},
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_build_records_the_registries_its_nodes_know() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join(".kiti/run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("mirrored-registries.json"), r#"["nvcr.io"]"#).unwrap();
+        let kit = serde_json::json!({
+            "apiVersion": "kiti.dev/v1alpha1", "kind": "Kit", "metadata": {"name": "t"},
+            "spec": {
+                "cluster": {"provider": "rke2"},
+                "registry": {"backend": "external", "url": "https://registry.example:443",
+                             "username": "u", "password": {"value": "p"}},
+            }
+        });
+        let mut loaded = LoadedKit {
+            kit: serde_json::from_value(kit).unwrap(),
+            base_dir: d.path().to_owned(),
+            sources: Vec::new(),
+        };
+        let access = kiti_day0::registry_access(&loaded).unwrap();
+        let new = || access.registries_new_to_nodes().len();
+        assert_eq!(new(), 1);
+        record_registries(&access);
+        assert_eq!(new(), 0);
+
+        // A record that cannot be written only warns.
+        let file = run.join("node-registries.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        record_registries(&access);
+        assert_eq!(new(), 1);
+        std::fs::remove_dir(&file).unwrap();
+
+        // Rebuilding a Cluster API cluster does not reach running machines.
+        let shipped = |kit: &str| {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/kits");
+            let loaded = kiti_config::Loader::new().load(&dir.join(kit)).unwrap();
+            loaded.kit.spec.cluster
+        };
+        let (rke2, capi) = (shipped("pxe.yaml"), shipped("capi-metal3.yaml"));
+        for (c, outcome, want) in [
+            (&rke2, ClusterOutcome::Changed, true),
+            (&rke2, ClusterOutcome::Unchanged, true),
+            (&capi, ClusterOutcome::Created, true),
+            (&capi, ClusterOutcome::Changed, false),
+            (&capi, ClusterOutcome::Unchanged, false),
+        ] {
+            assert_eq!(nodes_configured(c, outcome), want, "{outcome:?}");
+        }
+
+        // Before an interrupted build of another cluster nothing is certain.
+        record_registries(&access);
+        before_build(&loaded, &access);
+        assert_eq!(new(), 1);
+
+        // The first machines were given nvcr.io. A registry mirrored before
+        // the interrupted build is run again is still new to them.
+        loaded.kit.spec.cluster = capi;
+        before_build(&loaded, &access);
+        assert_eq!(new(), 0);
+        std::fs::write(
+            run.join("mirrored-registries.json"),
+            r#"["nvcr.io", "registry.gitlab.com"]"#,
+        )
+        .unwrap();
+        let access = kiti_day0::registry_access(&loaded).unwrap();
+        before_build(&loaded, &access);
+        assert_eq!(
+            Vec::from_iter(access.registries_new_to_nodes()),
+            ["registry.gitlab.com"]
+        );
     }
 
     #[test]

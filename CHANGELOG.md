@@ -79,6 +79,15 @@ All notable changes to this project are documented here. The format follows
   until its timeout.
 - An image layer whose upload to the registry takes longer than a minute no longer fails with
   a timeout: an upload fails when the registry takes nothing more for a minute.
+- A registry first mirrored by a `kiti service build` or `kiti image import` that then failed
+  or was interrupted reaches the cluster's nodes on the next run; it was forgotten. For the
+  same reason the `kind`, `kubeadm`, `rke2` and `pxe` workflows build the cluster after
+  mirroring the images, no longer in parallel; `metal3` is unchanged.
+- The `service.build` workflow plugin takes `acceptNewHostKeys`, like `cluster.build`: a
+  service's executor `build` spec can be the first to connect to a node. The `kubeadm`
+  and `rke2` workflows set it from `accept_new_host_keys`.
+- A service's executor spec connects only to the nodes its steps select, so a `build` spec
+  for the Day-0 host works before the cluster's nodes can be reached.
 
 ## [0.1.0] - 2026-12-25
 

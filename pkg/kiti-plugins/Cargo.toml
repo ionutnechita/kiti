@@ -38,6 +38,8 @@ url.workspace = true
 
 [dev-dependencies]
 kiti-workflow.workspace = true
+rand.workspace = true
+russh.workspace = true
 tokio-util.workspace = true
 
 [lints]

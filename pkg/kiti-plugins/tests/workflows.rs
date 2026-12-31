@@ -33,6 +33,31 @@ fn every_shipped_workflow_is_valid() {
     assert!(n >= 2);
 }
 
+/// The registries `service.build` mirrors are part of the nodes'
+/// configuration, which `cluster.build` writes. The machines of `metal3`
+/// only exist after `cluster.build`, which must not wait for a `build` spec
+/// that runs on them.
+#[test]
+fn shipped_workflows_mirror_before_they_build_the_cluster() {
+    let registry = kiti_plugins::builtin();
+    let (mut waits, mut parallel) = (Vec::new(), Vec::new());
+    for entry in std::fs::read_dir(data("workflows")).unwrap() {
+        let lw = kiti_workflow::load(&entry.unwrap().path(), &registry).unwrap();
+        let step = |uses: &str| lw.workflow.spec.steps.iter().position(|s| s.uses == uses);
+        let (Some(mirror), Some(cluster)) = (step("service.build"), step("cluster.build")) else {
+            continue;
+        };
+        if lw.graph.deps[cluster].contains(&mirror) {
+            waits.push(lw.name().to_owned());
+        } else {
+            parallel.push(lw.name().to_owned());
+        }
+    }
+    waits.sort();
+    assert_eq!(waits, ["kind", "kubeadm", "pxe", "rke2"]);
+    assert_eq!(parallel, ["metal3"]);
+}
+
 fn kit(dir: &Path) -> Arc<kiti_config::LoadedKit> {
     let file = dir.join("kit.yaml");
     std::fs::write(
@@ -216,13 +241,17 @@ async fn node_workflows_pass_host_key_trust_as_a_bool() {
             }
             let report = kiti_workflow::run(&lw, &registry, &opts).await.unwrap();
             assert!(report.success(), "{file}: {report}");
-            let at = steps.iter().position(|s| *s == "cluster.build").unwrap();
-            let build = &mocks[at];
-            assert_eq!(
-                build.calls(),
-                [json!({"acceptNewHostKeys": want})],
-                "{file}"
-            );
+            for step in ["service.build", "cluster.build"] {
+                let at = steps.iter().position(|s| *s == step).unwrap();
+                // Runs while the nodes still answer with their old system.
+                let unset = file == "workflows/pxe.yaml" && step == "service.build";
+                let with = json!({"acceptNewHostKeys": want});
+                assert_eq!(
+                    mocks[at].calls(),
+                    [if unset { json!(null) } else { with }],
+                    "{file}: {step}"
+                );
+            }
             for (m, s) in mocks.iter().zip(steps) {
                 assert_eq!(m.calls().len(), 1, "{file}: {s}");
             }

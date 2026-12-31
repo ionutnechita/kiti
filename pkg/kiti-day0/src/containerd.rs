@@ -27,6 +27,10 @@ pub const MIRRORED_UPSTREAMS: &[(&str, &str)] = &[
 /// mirrored images from (JSON array of host names, no secrets).
 pub const MIRRORED_REGISTRIES_FILE: &str = "mirrored-registries.json";
 
+/// File next to [`MIRRORED_REGISTRIES_FILE`] listing the registries the
+/// cluster's nodes are configured to mirror (same format).
+const NODE_REGISTRIES_FILE: &str = "node-registries.json";
+
 /// An upstream registry nodes pull through the Day-0 registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirroredUpstream {
@@ -75,15 +79,63 @@ pub(crate) fn record_registries(
         return Ok(new);
     }
     all.extend(new.iter().cloned());
+    write_registries(file, &all)?;
+    Ok(new)
+}
+
+fn write_registries(file: &Path, hosts: &BTreeSet<String>) -> Result<(), crate::Day0Error> {
     if let Some(dir) = file.parent() {
         kiti_core::fs::ensure_dir(dir, kiti_core::fs::MODE_DIR_PRIVATE)
             .map_err(crate::error::io(dir))?;
     }
-    let mut data = serde_json::to_vec_pretty(&all).expect("hosts serialize");
+    let mut data = serde_json::to_vec_pretty(hosts).expect("hosts serialize");
     data.push(b'\n');
     kiti_core::fs::write_atomic(file, &data, kiti_core::fs::MODE_PUBLIC)
-        .map_err(crate::error::io(file))?;
-    Ok(new)
+        .map_err(crate::error::io(file))
+}
+
+impl RegistryAccess {
+    /// Registries of [`Self::mirrors`] the cluster's nodes were not
+    /// configured for yet, as far as [`Self::record_node_registries`] knows.
+    /// It outlives a failed or interrupted run, unlike a comparison with
+    /// what was recorded when the run began.
+    pub fn registries_new_to_nodes(&self) -> BTreeSet<String> {
+        let known = self
+            .mirrors_file
+            .as_ref()
+            .map(|f| recorded_registries(&f.with_file_name(NODE_REGISTRIES_FILE)))
+            .unwrap_or_default();
+        self.mirrored_upstreams()
+            .into_iter()
+            .map(|u| u.host)
+            .filter(|h| !known.contains(h) && !MIRRORED_UPSTREAMS.iter().any(|(d, _)| d == h))
+            .collect()
+    }
+
+    /// Record that every node of the cluster is configured for this access.
+    pub fn record_node_registries(&self) -> Result<(), crate::Day0Error> {
+        match &self.mirrors_file {
+            Some(f) => write_registries(&f.with_file_name(NODE_REGISTRIES_FILE), &self.mirrors),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether [`Self::record_node_registries`] left a record.
+    pub fn has_node_registries(&self) -> bool {
+        self.mirrors_file
+            .as_ref()
+            .is_some_and(|f| f.with_file_name(NODE_REGISTRIES_FILE).exists())
+    }
+}
+
+/// Forget which registries the nodes know ([`RegistryAccess::record_node_registries`]):
+/// the cluster is gone, or about to be changed.
+pub fn forget_node_registries(ws: &kiti_core::Workspace) -> Result<(), crate::Day0Error> {
+    let file = ws.run_dir().join(NODE_REGISTRIES_FILE);
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(crate::error::io(&file)(e)),
+        _ => Ok(()),
+    }
 }
 
 /// Where the generated `certs.d` tree is mounted in every node.

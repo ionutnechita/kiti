@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use kiti_api::v1alpha1::{Node, Role, Targets};
+use kiti_api::v1alpha1::{ExecutorSpec, Node, Role, Targets};
 use kiti_exec::Transport;
 use serde::Serialize;
 
@@ -69,47 +69,83 @@ pub(crate) struct NodeView<'a> {
 pub struct Inventory {
     pub day0: Option<Target>,
     pub nodes: Vec<Target>,
+    /// Nodes of the kit left out of `nodes` as no step selects them (see
+    /// [`selected_nodes`]); naming one is not an error.
+    pub left_out: BTreeSet<String>,
 }
 
 impl Inventory {
     /// Resolve a step's selector.
     pub(crate) fn select(&self, step: &str, t: &Targets) -> Result<Vec<Target>, ExecutorError> {
-        let err = |message: String| ExecutorError::Selector {
-            step: step.to_owned(),
-            message,
-        };
         if t.day0 {
             return self
                 .day0
                 .clone()
                 .map(|d| vec![d])
-                .ok_or_else(|| err("no Day-0 host in inventory".into()));
+                .ok_or_else(|| ExecutorError::Selector {
+                    step: step.to_owned(),
+                    message: "no Day-0 host in inventory".into(),
+                });
         }
-        for name in &t.nodes {
-            if !self.nodes.iter().any(|n| &n.name == name) {
-                return Err(err(format!("unknown node `{name}`")));
-            }
-        }
-        let mut out: Vec<Target> = self
+        let nodes: Vec<&Node> = self
             .nodes
             .iter()
-            .filter(|tg| {
-                let node = tg.node.as_ref().expect("inventory nodes carry a Node");
-                let by_role = t.roles.is_empty() || t.roles.iter().any(|r| node.has_role(*r));
-                let by_name = t.nodes.is_empty() || t.nodes.contains(&node.name);
-                let excluded = t.exclude_roles.iter().any(|r| node.has_role(*r));
-                by_role && by_name && !excluded
-            })
-            .cloned()
+            .map(|t| t.node.as_ref().expect("inventory nodes carry a Node"))
             .collect();
-        if t.first {
-            out.truncate(1);
-        }
-        if out.is_empty() && !t.optional {
-            return Err(err(
-                "selects no target (set `optional: true` if that is expected)".into(),
-            ));
-        }
-        Ok(out)
+        let picked = select_nodes(step, t, &nodes, &self.left_out)?;
+        Ok(picked.into_iter().map(|i| self.nodes[i].clone()).collect())
     }
+}
+
+/// Names of the `nodes` (the kit's) the steps of `spec` run on. Fails on the
+/// selector errors a run would report.
+pub fn selected_nodes(
+    spec: &ExecutorSpec,
+    nodes: &[Node],
+) -> Result<BTreeSet<String>, ExecutorError> {
+    let nodes: Vec<&Node> = nodes.iter().collect();
+    let mut names = BTreeSet::new();
+    for s in spec.steps.iter().filter(|s| !s.targets.day0) {
+        let picked = select_nodes(&s.name, &s.targets, &nodes, &BTreeSet::new())?;
+        names.extend(picked.into_iter().map(|i| nodes[i].name.clone()));
+    }
+    Ok(names)
+}
+
+/// Indexes of the `nodes` that `t` selects.
+fn select_nodes(
+    step: &str,
+    t: &Targets,
+    nodes: &[&Node],
+    left_out: &BTreeSet<String>,
+) -> Result<Vec<usize>, ExecutorError> {
+    let err = |message: String| ExecutorError::Selector {
+        step: step.to_owned(),
+        message,
+    };
+    for name in &t.nodes {
+        if !nodes.iter().any(|n| &n.name == name) && !left_out.contains(name) {
+            return Err(err(format!("unknown node `{name}`")));
+        }
+    }
+    let mut out: Vec<usize> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| {
+            let by_role = t.roles.is_empty() || t.roles.iter().any(|r| node.has_role(*r));
+            let by_name = t.nodes.is_empty() || t.nodes.contains(&node.name);
+            let excluded = t.exclude_roles.iter().any(|r| node.has_role(*r));
+            by_role && by_name && !excluded
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if t.first {
+        out.truncate(1);
+    }
+    if out.is_empty() && !t.optional {
+        return Err(err(
+            "selects no target (set `optional: true` if that is expected)".into(),
+        ));
+    }
+    Ok(out)
 }

@@ -35,6 +35,7 @@ fn inventory() -> Inventory {
                 Target::node(n, t)
             })
             .collect(),
+        ..Inventory::default()
     }
 }
 
@@ -478,4 +479,23 @@ async fn command_when_skips_single_commands() {
         .await
         .unwrap();
     assert!(!rep.success(), "{rep}");
+}
+
+#[tokio::test]
+async fn nodes_left_out_may_be_named() {
+    let mut inv = inventory();
+    let s = spec(
+        "  steps:\n    - name: s\n      targets: {nodes: [cp-1, w-1], excludeRoles: [worker]}\n      \
+         commands:\n        - {type: run, argv: ['true']}\n",
+    );
+    let nodes: Vec<_> = inv.nodes.iter().filter_map(|t| t.node.clone()).collect();
+    let selected = kiti_executor::selected_nodes(&s.spec, &nodes).unwrap();
+    assert_eq!(selected, ["cp-1".to_owned()].into());
+    inv.nodes.retain(|t| selected.contains(&t.name));
+    inv.left_out = ["w-1".to_owned(), "w-2".to_owned()].into();
+    let report = Runner::default()
+        .run(&s.spec, &inv, &RunOptions::default())
+        .await
+        .unwrap();
+    assert!(report.success(), "{report}");
 }

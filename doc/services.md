@@ -270,7 +270,11 @@ with `url` and `digest`. Review the chart before you commit the pin.
 `executor: {build, deploy, remove}` names [executor specs](executor.md)
 (relative to the catalog) to run for a service:
 
-- `build` runs before its images are mirrored;
+- `build` runs before its images are mirrored. kiti connects only to the nodes
+  its steps select, to none when all target `day0`; most shipped workflows run
+  it before the cluster exists (see [clusters](clusters.md#end-to-end)). A node
+  whose SSH host key is neither pinned nor known is rejected, except by the
+  `service.build` workflow step with `acceptNewHostKeys: true`;
 - `deploy` runs once its objects are ready;
 - `remove` runs before its objects are deleted, also when the service is pruned.
 

@@ -102,6 +102,11 @@ spec:
   registry directly. To avoid that, run `kiti service build` before the first
   `kiti cluster build`. After `kiti service build` the cluster deploys without
   internet access (with Cluster API, only if the machines know every registry).
+- kiti records the registries the nodes know in `.kiti/run/node-registries.json`,
+  so one that a failed or interrupted run did not deliver is delivered, or
+  warned about, by the next run that mirrors images. With Cluster API the
+  record keeps the registries the first machines were installed with, so the
+  warning above is repeated on later runs.
 - With more than one control-plane node, `kind` runs a load balancer in front
   of them (`docker.io/envoyproxy/envoy:v1.36.2`, the image the pinned `kind`
   names). kiti pins it by digest and treats it like the node image:
@@ -550,5 +555,14 @@ kiti init -k kit.yaml
 kiti workflow run data/workflows/kind.yaml -k kit.yaml
 ```
 
-runs `day0.init`, then `service.build` and `cluster.build` in parallel, then
-`service.deploy`.
+runs `day0.init`, `service.build`, `cluster.build` and `service.deploy` in this
+order. Images are mirrored before the cluster is built, so its nodes know from
+the start every registry they pull through the Day-0 registry; keep
+`cluster.build` after `service.build` in your own workflows too. The `kubeadm`,
+`rke2` and `pxe` workflows use the same order. A service's executor `build` spec
+can run on nodes, before Kubernetes is installed there, so `kubeadm` and `rke2`
+pass `accept_new_host_keys` to both steps. `pxe` does not: `service.build` runs
+while the nodes may still answer with their old system, so a spec on nodes fails
+until they are installed; run the workflow again. `metal3` runs the two in
+parallel: the machines do not exist before `cluster.build`, so a `build` spec
+cannot run on them then.
