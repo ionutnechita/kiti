@@ -90,6 +90,8 @@ All notable changes to this project are documented here. The format follows
   for the Day-0 host works before the cluster's nodes can be reached.
 - Steps that mirror images at the same time no longer lose each other's entries in
   `.kiti/run/mirrored-registries.json`.
+- A namespace whose deletion times out is reported with what Kubernetes says holds it back,
+  not only as "terminating".
 
 ## [0.1.0] - 2026-12-25
 

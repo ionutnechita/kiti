@@ -282,11 +282,27 @@ impl KubeClient {
 
 fn deletion_reason(obj: &kube::api::DynamicObject) -> String {
     let finalizers = obj.metadata.finalizers.as_deref().unwrap_or_default();
-    match (&obj.metadata.deletion_timestamp, finalizers) {
-        (None, _) => "still exists (no deletion requested)".into(),
-        (Some(_), []) => "terminating".into(),
+    let mut reason = match (&obj.metadata.deletion_timestamp, finalizers) {
+        (None, _) => return "still exists (no deletion requested)".into(),
+        (Some(_), []) => "terminating".to_owned(),
         (Some(_), f) => format!("terminating, finalizers: {}", f.join(", ")),
+    };
+    // A Namespace says in its conditions what holds it back.
+    if obj.types.as_ref().is_some_and(|t| t.kind == "Namespace") {
+        let conditions = obj.data["status"]["conditions"].as_array();
+        for c in conditions.into_iter().flatten() {
+            if c["status"] == "True"
+                && let Some(message) = c["message"].as_str()
+            {
+                reason.push_str("; ");
+                reason.extend(message.chars().take(200));
+                if message.chars().count() > 200 {
+                    reason.push_str("...");
+                }
+            }
+        }
     }
+    reason
 }
 
 #[cfg(test)]
@@ -383,5 +399,31 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, KubeError::WaitFailed { .. }));
+    }
+
+    #[test]
+    fn stuck_namespace_deletion_says_why() {
+        let long = "x".repeat(500);
+        let obj: kube::api::DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {"name": "a", "deletionTimestamp": "2026-01-01T00:00:00Z"},
+            "status": {"phase": "Terminating", "conditions": [
+                {"type": "NamespaceDeletionDiscoveryFailure", "status": "True",
+                 "message": "unable to retrieve metrics.k8s.io/v1beta1"},
+                {"type": "NamespaceDeletionContentFailure", "status": "False",
+                 "message": "all content deleted"},
+                {"type": "NamespaceContentRemaining", "status": "True", "message": long},
+            ]},
+        }))
+        .unwrap();
+        let reason = deletion_reason(&obj);
+        assert!(
+            reason.starts_with("terminating; unable to retrieve metrics.k8s.io/v1beta1; xxx"),
+            "{reason}"
+        );
+        assert!(reason.ends_with("..."), "{reason}");
+        assert!(!reason.contains("all content deleted"), "{reason}");
+        assert!(reason.len() < 350, "{}", reason.len());
     }
 }
