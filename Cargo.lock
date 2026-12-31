@@ -2253,6 +2253,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bcrypt",
+ "futures",
  "kiti-api",
  "kiti-artifact",
  "kiti-config",
@@ -2272,6 +2273,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "wiremock",
 ]
 
 [[package]]

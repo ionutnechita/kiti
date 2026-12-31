@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - Files written as root on the Day-0 host go through an unpredictable temporary name, removed
   when a step fails. A directory found at the destination is an error, there and over SSH.
 
+### Changed
+- Up to four images are mirrored at once into the Day-0 registry.
+
 ### Fixed
 - A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,
   as in Helm.
