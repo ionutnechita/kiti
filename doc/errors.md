@@ -361,6 +361,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::registry::compose` | Harbor needs Docker Compose v2.24 or newer{} | install the Docker Compose plugin; `docker compose version` must work |
 | `kiti::registry::harbor_api` | Harbor API: cannot {what}: {reason} | check that Harbor is up (`kiti init`) and that the admin password matches |
 | `kiti::registry::harbor_not_ready` | Harbor project {project} is not ready after {waited:?}; waiting for: {pending} | inspect the services with `docker compose -p {project} ps` and `docker compose -p {project} logs` |
+| `kiti::registry::harbor_password` | the password in `spec.registry.password` cannot be Harbor's: it has white space at an end, ` #`, a control character or `$`, or starts with a quote | Harbor's settings pass through an env file that would change it; choose another, or leave `password` out to have one generated |
 | `kiti::registry::harbor_runtime` | Harbor needs Docker, but the container runtime is {found} | install Docker and set `spec.host.containerRuntime` to `docker` or `auto`, or use `backend: zot`, which also runs on Podman |
 | `kiti::registry::hash` | cannot hash registry password |  |
 | `kiti::registry::io` | I/O error on `{}` |  |

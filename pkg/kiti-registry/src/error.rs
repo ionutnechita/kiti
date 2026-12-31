@@ -44,6 +44,17 @@ pub enum RegistryError {
     )]
     Compose { found: Option<String> },
 
+    #[error(
+        "the password in `spec.registry.password` cannot be Harbor's: it has white space at an end, ` #`, a control character or `$`, or starts with a quote"
+    )]
+    #[diagnostic(
+        code(kiti::registry::harbor_password),
+        help(
+            "Harbor's settings pass through an env file that would change it; choose another, or leave `password` out to have one generated"
+        )
+    )]
+    HarborPassword,
+
     #[error("Harbor project {project} is not ready after {waited:?}; waiting for: {pending}")]
     #[diagnostic(
         code(kiti::registry::harbor_not_ready),

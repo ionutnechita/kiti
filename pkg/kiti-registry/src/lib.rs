@@ -18,7 +18,7 @@ pub use error::RegistryError;
 pub use harbor::{
     HARBOR_ADMIN_USER, HARBOR_HTTPS_PORT, HARBOR_PREPARE_IMAGE, HARBOR_VERSION, Harbor,
     HarborContainer, HarborLayout, HarborSettings, TRIVY_DB, TRIVY_JAVA_DB, TrivyDb,
-    harbor_compose_override, harbor_config, harbor_hostname,
+    check_harbor_password, harbor_compose_override, harbor_config, harbor_hostname,
 };
 pub use harbor_api::{ensure_harbor_projects, is_harbor_project_name};
 pub use probe::{ProbeOptions, probe};

@@ -6,7 +6,7 @@
 //! every image by digest, gives each container a per-workspace name, binds
 //! the HTTPS port to the Day-0 host address only and publishes nothing else.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -179,6 +179,13 @@ impl HarborLayout {
         self.root.join("data")
     }
 
+    /// Whether Harbor was set up here before: `prepare` creates its
+    /// database directory. Also when that cannot be told, as the directory
+    /// belongs to another user.
+    pub fn was_prepared(&self) -> bool {
+        !matches!(self.data_dir().join("database").try_exists(), Ok(false))
+    }
+
     /// Harbor's local log location.
     pub fn log_dir(&self) -> PathBuf {
         self.root.join("logs")
@@ -238,7 +245,6 @@ pub fn harbor_config(layout: &HarborLayout, s: &HarborSettings) -> Result<String
             "certificate": utf8(&s.tls_cert)?,
             "private_key": utf8(&s.tls_key)?,
         },
-        "harbor_admin_password": s.admin_password.expose_secret(),
         "database": {
             "password": s.db_password.expose_secret(),
             "max_idle_conns": 100,
@@ -282,7 +288,12 @@ pub fn harbor_config(layout: &HarborLayout, s: &HarborSettings) -> Result<String
             "timeout": "5m0s",
         });
     }
-    Ok(serde_norway::to_string(&doc).expect("harbor.yml serializes"))
+    let mut text = serde_norway::to_string(&doc).expect("harbor.yml serializes");
+    // Always quoted (JSON strings are YAML): `prepare` reads YAML 1.1, where
+    // a plain `yes` or `1_000` is no string.
+    let password = serde_json::to_string(s.admin_password.expose_secret()).expect("a string");
+    writeln!(text, "harbor_admin_password: {password}").expect("write to a string");
+    Ok(text)
 }
 
 /// Compose override for the project `project`: images pinned by digest,
@@ -331,6 +342,21 @@ pub fn harbor_compose_override(project: &str, listen: IpAddr, port: u16, trivy: 
     let mut root = Mapping::new();
     root.insert("services".into(), Value::Mapping(services));
     serde_norway::to_string(&Value::Mapping(root)).expect("override serializes")
+}
+
+/// Refuse an admin password that Harbor would not get as it is. `prepare`
+/// writes it unquoted to an env file, where Docker Compose cuts off white
+/// space at the ends and what follows ` #`, expands `$` and takes a quote at the start
+/// for quoting.
+pub fn check_harbor_password(password: &SecretString) -> Result<(), RegistryError> {
+    let p = password.expose_secret();
+    let changed = |c: char| c.is_control() || c == '$';
+    let comment = |(i, _)| p[..i].ends_with(char::is_whitespace);
+    let cut = p.trim() != p || p.match_indices('#').any(comment);
+    if cut || p.contains(changed) || p.starts_with(['\'', '"']) {
+        return Err(RegistryError::HarborPassword);
+    }
+    Ok(())
 }
 
 fn tagged(tag: &str, value: Value) -> Value {
@@ -793,6 +819,63 @@ mod tests {
         assert!(v.get("trivy").is_none());
         // Deterministic, so re-runs can compare bytes.
         assert_eq!(text, harbor_config(&layout(), &settings()).unwrap());
+    }
+
+    /// Harbor reads it as YAML 1.1, where more than `true` is not a string.
+    #[test]
+    fn the_admin_password_is_always_quoted() {
+        for (password, line) in [
+            ("yes", r#""yes""#),
+            ("1_000", r#""1_000""#),
+            ("12:30:45", r#""12:30:45""#),
+            ("plain", r#""plain""#),
+            (r#"a"b\c: #'"#, r#""a\"b\\c: #'""#),
+        ] {
+            let s = HarborSettings {
+                admin_password: SecretString::from(password.to_owned()),
+                ..settings()
+            };
+            let text = harbor_config(&layout(), &s).unwrap();
+            let line = format!("harbor_admin_password: {line}");
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+            let v: serde_json::Value = serde_norway::from_str(&text).unwrap();
+            assert_eq!(v["harbor_admin_password"], password);
+        }
+    }
+
+    #[test]
+    fn passwords_the_env_file_changes_are_refused() {
+        let check = |p: &str| check_harbor_password(&SecretString::from(p.to_owned()));
+        for p in [
+            "pa$word",
+            "$x",
+            "a #b",
+            "a\u{a0}#b",
+            " a",
+            "a\t",
+            "a\nb",
+            "a\u{a0}",
+            "a\u{7f}",
+            "'a'",
+            "\"a",
+        ] {
+            let e = check(p).unwrap_err();
+            assert!(matches!(e, RegistryError::HarborPassword), "{p:?}: {e:?}");
+        }
+        for p in [
+            "a#b",
+            "#a",
+            "a'b\"",
+            r"a\b",
+            "a`b",
+            "yes",
+            "1_000",
+            "-_=&<>%{}",
+            "pässword",
+            "correct horse battery",
+        ] {
+            check(p).unwrap();
+        }
     }
 
     #[test]

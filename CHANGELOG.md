@@ -175,6 +175,12 @@ All notable changes to this project are documented here. The format follows
   namespace that was there before kiti, with everything in it: kiti uses it and says so.
   Namespaces 0.1.0 already took over keep its label; doc/services.md and doc/clusters.md say
   how to keep them.
+- Harbor: an admin password such as `yes` or `1_000` reaches Harbor as written; it became
+  `True` or `1000`. One that Harbor's setup cannot take (white space at an end, ` #`, `$`,
+  a quote at the start) is refused before Harbor is set up (`kiti::registry::harbor_password`), where
+  `kiti init` waited minutes and failed. `harbor.yml` changes with this, so the next
+  `kiti init` recreates the containers of an existing Harbor once; its data stays. A Harbor that
+  never came up because of its password needs `kiti deinit --purge` first.
 
 ## [0.1.0] - 2026-12-25
 

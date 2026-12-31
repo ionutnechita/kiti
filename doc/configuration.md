@@ -226,7 +226,9 @@ Data (database, blobs) lives in `.kiti/registry/harbor/data`, logs in `.../logs`
 the same configuration and a healthy project reports `unchanged`; a changed configuration or
 a reissued certificate re-runs `prepare` and recreates the containers. Harbor applies its
 admin password only on first start: to change `password` later, change it in Harbor too, or
-`kiti deinit --purge` and start over. `kiti deinit` runs `docker compose down` for the
+`kiti deinit --purge` and start over. Harbor's setup passes that password through an env
+file, so before the first start kiti refuses one with white space at an end, ` #`, control
+characters or `$`, or with a quote at the start (`kiti::registry::harbor_password`). `kiti deinit` runs `docker compose down` for the
 project; `--purge` also deletes Harbor's files, which its containers own as other users
 (postgres 999, Harbor 10000), from a short-lived helper container — no `sudo` needed.
 

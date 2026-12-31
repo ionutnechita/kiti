@@ -337,6 +337,10 @@ fn harbor_files(
     )?;
     let leaf = registry_leaf(loaded, pki, ca, host)?;
     let (creds, pw_file, generated) = registry_credentials(loaded, ws)?;
+    // Harbor takes the password on its first start only.
+    if !layout.was_prepared() {
+        kiti_registry::check_harbor_password(&creds.password)?;
+    }
     let db_store = secrets_dir(ws).join("harbor-db-password");
     let (db_password, _) =
         kiti_registry::load_or_generate_password(None, &loaded.base_dir, &db_store)?;
@@ -739,6 +743,50 @@ mod deinit_tests {
 #[cfg(test)]
 mod restart_tests {
     use super::*;
+
+    /// Harbor would start with another password; one that runs has its own.
+    #[test]
+    fn a_password_harbor_cannot_take_is_refused_before_its_first_start() {
+        let d = tempfile::tempdir().unwrap();
+        let kit = |password: Option<&str>| {
+            let mut registry = serde_json::json!({"backend": "harbor"});
+            if let Some(p) = password {
+                registry["password"] = serde_json::json!({"value": p});
+            }
+            LoadedKit {
+                kit: serde_json::from_value(serde_json::json!({
+                    "apiVersion": "kiti.dev/v1alpha1", "kind": "Kit", "metadata": {"name": "t"},
+                    "spec": {"cluster": {"provider": "kind"}, "registry": registry}
+                }))
+                .unwrap(),
+                base_dir: d.path().to_owned(),
+                sources: Vec::new(),
+            }
+        };
+        let ws = Workspace::new(d.path());
+        ensure_dir(&secrets_dir(&ws), MODE_DIR_PRIVATE).unwrap();
+        let pki = Pki::for_workspace(&ws);
+        let ca = pki.ensure_ca(&kiti_pki::CaOptions::default()).unwrap();
+        let host = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let harbor = harbor_for(&ws);
+        let run = |loaded: &LoadedKit| harbor_files(loaded, &ws, &pki, &ca, host, &harbor);
+
+        let bad = kit(Some("hunter$2"));
+        let e = run(&bad).err().unwrap();
+        assert!(matches!(
+            e,
+            Day0Error::Registry(RegistryError::HarborPassword)
+        ));
+        let report = format!("{:?}", miette::Report::new(e));
+        assert!(!report.contains("hunter"), "{report}");
+        assert!(!harbor.layout().config_file().exists());
+
+        run(&kit(None)).unwrap();
+        run(&kit(Some("hunter#2"))).unwrap();
+        assert!(run(&bad).is_err());
+        std::fs::create_dir_all(harbor.layout().data_dir().join("database")).unwrap();
+        run(&bad).unwrap();
+    }
 
     /// Files as an older kiti left them, then written by runs of this one
     /// that end before the restart.
