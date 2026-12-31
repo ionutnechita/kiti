@@ -735,6 +735,7 @@ impl Kubeadm {
             None
         };
         let mut actions = BTreeMap::new();
+        let mut changed = false;
         for n in &doomed {
             let api: Option<Api<KubeNode>> = kube.as_ref().map(|k| Api::all(k.client().clone()));
             if let Some(api) = &api {
@@ -752,11 +753,15 @@ impl Kubeadm {
                 }
             }
             // Its data goes only once etcd no longer counts on it.
-            etcd.leave(n).await?;
+            changed |= etcd.leave(n).await?;
             let touched = uninstall(n).await?;
+            changed |= touched;
             if let Some(api) = &api {
                 match api.delete(&n.node.name, &DeleteParams::default()).await {
-                    Ok(_) => tracing::info!(node = %n.node.name, "Node deleted"),
+                    Ok(_) => {
+                        changed = true;
+                        tracing::info!(node = %n.node.name, "Node deleted");
+                    }
                     Err(kube::Error::Api(e)) if e.code == 404 => {}
                     Err(e) => return Err(KubeadmError::Api(e)),
                 }
@@ -771,7 +776,12 @@ impl Kubeadm {
             );
         }
         let reports = node_reports(nodes, &actions);
-        Ok(self.report(ClusterOutcome::Changed, release.version, reports))
+        let outcome = if changed {
+            ClusterOutcome::Changed
+        } else {
+            ClusterOutcome::Unchanged
+        };
+        Ok(self.report(outcome, release.version, reports))
     }
 
     /// Uninstall the cluster from every node.
@@ -792,8 +802,10 @@ impl Kubeadm {
                 .filter(|n| n.node.has_role(Role::ControlPlane)),
         );
         let mut actions = BTreeMap::new();
+        let mut changed = false;
         for n in order {
             let touched = uninstall(n).await?;
+            changed |= touched;
             actions.insert(
                 n.node.name.clone(),
                 if touched {
@@ -805,13 +817,18 @@ impl Kubeadm {
         }
         let kc = kubeconfig::path(&self.ws);
         match std::fs::remove_file(&kc) {
-            Ok(()) => {}
+            Ok(()) => changed = true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => return Err(KubeadmError::Io { path: kc, source }),
         }
-        secrets::forget(&self.ws)?;
+        changed |= secrets::forget(&self.ws)?;
         let reports = node_reports(nodes, &actions);
-        Ok(self.report(ClusterOutcome::Removed, &version, reports))
+        let outcome = if changed {
+            ClusterOutcome::Removed
+        } else {
+            ClusterOutcome::Unchanged
+        };
+        Ok(self.report(outcome, &version, reports))
     }
 }
 
@@ -932,17 +949,18 @@ impl<'a> EtcdRemoval<'a> {
 
     /// Remove `n` from etcd, if it is a member, after a fresh look at the
     /// others.
-    async fn leave(&mut self, n: &ClusterNode) -> Result<(), KubeadmError> {
+    async fn leave(&mut self, n: &ClusterNode) -> Result<bool, KubeadmError> {
         let Some((id, _)) = self.members.remove(&n.node.name) else {
-            return Ok(());
+            return Ok(false);
         };
         let (via, view) = etcd::ask(&self.staying).await?;
         if !view.members.iter().any(|m| m.id == id) {
-            return Ok(());
+            return Ok(false);
         }
         view.check_removal(&[id]).map_err(refuse)?;
         tracing::info!(node = %n.node.name, via = %via.node.name, "removing the etcd member");
-        etcd::remove(&via.remote, id).await
+        etcd::remove(&via.remote, id).await?;
+        Ok(true)
     }
 }
 
@@ -1560,6 +1578,25 @@ mod tests {
                 .find(|m| m.id == id)
                 .unwrap(),
         );
+    }
+
+    #[tokio::test]
+    async fn removing_nothing_changes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let f = Arc::new(Fake::default());
+        let nodes = [f.node("w-1", Role::Worker)];
+        let r = k.remove_nodes(&nodes, &["w-1".into()]).await.unwrap();
+        assert_eq!(r.outcome, ClusterOutcome::Unchanged);
+        let r = k.remove(&nodes).await.unwrap();
+        assert_eq!(r.outcome, ClusterOutcome::Unchanged);
+        f.touch(CONTAINERD_CONFIG);
+        f.touch("/usr/local/bin/containerd");
+        let r = k.remove_nodes(&nodes, &["w-1".into()]).await.unwrap();
+        assert_eq!(r.outcome, ClusterOutcome::Changed);
+        f.touch("/usr/local/bin/containerd");
+        let r = k.remove(&nodes).await.unwrap();
+        assert_eq!(r.outcome, ClusterOutcome::Removed);
     }
 
     #[tokio::test]

@@ -114,16 +114,18 @@ pub(crate) fn new_certificate_key() -> String {
     hex::encode(rand::random::<[u8; 32]>())
 }
 
-/// Forget the generated secrets (after the cluster is removed).
-pub(crate) fn forget(ws: &Workspace) -> Result<(), KubeadmError> {
+/// Forget the generated secrets (after the cluster is removed). Returns
+/// whether there were any.
+pub(crate) fn forget(ws: &Workspace) -> Result<bool, KubeadmError> {
+    let mut any = false;
     for p in [token_file(ws), certificate_key_file(ws)] {
         match std::fs::remove_file(&p) {
-            Ok(()) => {}
+            Ok(()) => any = true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => return Err(KubeadmError::Io { path: p, source }),
         }
     }
-    Ok(())
+    Ok(any)
 }
 
 /// `sha256:<hex>` of the CA certificate's `SubjectPublicKeyInfo`, as

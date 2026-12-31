@@ -94,6 +94,8 @@ All notable changes to this project are documented here. The format follows
   not only as "terminating".
 - RKE2: at most four agents are installed at once; each holds a copy of the tarball in
   memory.
+- kubeadm: `cluster remove` reports `unchanged` when there was nothing to remove, instead of
+  `removed` or `changed`.
 
 ## [0.1.0] - 2026-12-25
 
