@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,
+  as in Helm.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

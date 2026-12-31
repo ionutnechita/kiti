@@ -29,7 +29,7 @@ spec:
 ```
 
 Values merge like Helm's: maps merge deeply, everything else is replaced,
-`null` removes a key. Removing a service from the selection uninstalls it on
+`null` removes a key, including a chart default. Removing a service from the selection uninstalls it on
 the next `kiti service deploy`.
 
 `valuesFiles: [file.yaml, …]` (relative to the kit) are merged in order, over

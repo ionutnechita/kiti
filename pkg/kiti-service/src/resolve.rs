@@ -183,15 +183,14 @@ fn read_values_file(path: &Path, context: &Map<String, Value>) -> Result<Value, 
     }
 }
 
-/// Helm value semantics: maps merge deeply, anything else is replaced,
-/// `null` removes the key.
+/// Helm value semantics: maps merge deeply, anything else is replaced.
+/// A `null` is kept, so that rendering removes the key from the chart's
+/// defaults too.
 pub(crate) fn merge_values(base: &mut Value, overlay: &Value) {
     match (base, overlay) {
         (Value::Object(b), Value::Object(o)) => {
             for (k, v) in o {
-                if v.is_null() {
-                    b.remove(k);
-                } else if let Some(slot) = b.get_mut(k) {
+                if let Some(slot) = b.get_mut(k) {
                     merge_values(slot, v);
                 } else {
                     b.insert(k.clone(), v.clone());
@@ -199,6 +198,20 @@ pub(crate) fn merge_values(base: &mut Value, overlay: &Value) {
             }
         }
         (b, o) => *b = o.clone(),
+    }
+}
+
+/// `v` without the map keys set to `null`, for consumers that are not a
+/// chart.
+pub(crate) fn without_nulls(v: Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k, without_nulls(v)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -281,10 +294,74 @@ spec:
         assert_eq!(r[0].namespace, "custom");
         assert_eq!(r[0].timeout, Duration::from_mins(2));
         assert_eq!(r[1].entry.version, "2");
-        assert_eq!(r[1].values, json!({"a": 1, "nested": {"y": 3}}));
+        assert_eq!(r[1].values, json!({"a": 1, "nested": {"x": null, "y": 3}}));
+        assert_eq!(
+            without_nulls(r[1].values.clone()),
+            json!({"a": 1, "nested": {"y": 3}})
+        );
 
         let r = resolve(&sel(json!([{"name": "app", "version": "1"}])), &cats).unwrap();
         assert_eq!(r[0].entry.version, "1");
+    }
+
+    #[test]
+    fn null_values_remove_chart_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        let write = |f: &str, text: &str| {
+            let p = d.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write("Chart.yaml", "apiVersion: v2\nname: c\nversion: 1.0.0\n");
+        write(
+            "values.yaml",
+            "a: {b: 1, c: 2}\ntop: {x: 1}\nagain: {old: 1, set: 1}\next: {z: 1}\n",
+        );
+        write(
+            "values.schema.json",
+            r#"{"properties": {"a": {"properties": {"b": {"type": "integer"}}},
+                "top": {"type": "object"}}}"#,
+        );
+        write(
+            "templates/cm.yaml",
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c}\n\
+             data:\n  all: '{{ omit .Values \"sub\" \"global\" | toJson }}'\n  \
+             sub: '{{ omit .Values.sub \"global\" | toJson }}'\n",
+        );
+        write(
+            "charts/sub/Chart.yaml",
+            "apiVersion: v2\nname: sub\nversion: 1.0.0\n",
+        );
+        write("charts/sub/values.yaml", "s: 1\nt: 2\n");
+
+        let cats = [parse_for_test(CAT).unwrap()];
+        let files = tempfile::tempdir().unwrap();
+        let f = files.path().join("v.yaml");
+        std::fs::write(&f, "top: null\nagain: null\nsub: {s: null}\n").unwrap();
+        let mut s = sel(json!([{"name": "db", "values": {
+            "a": {"b": null}, "again": {"set": 2},
+        }}]));
+        s[0].values_files = vec![f];
+        let svc = resolve(&s, &cats).unwrap().remove(0);
+        let mut chart_svc = svc.clone();
+        chart_svc.entry.manifests = None;
+        let r = crate::render::render_service(
+            &chart_svc,
+            d.path(),
+            svc.values,
+            crate::render::RenderOptions::default(),
+        )
+        .unwrap();
+        let data = |k: &str| -> Value {
+            serde_json::from_str(r.objects[0].data["data"][k].as_str().unwrap()).unwrap()
+        };
+        // Helm: `again` is set anew by the later layer, so the chart's
+        // defaults under it apply again.
+        assert_eq!(
+            data("all"),
+            json!({"a": {"c": 2}, "again": {"old": 1, "set": 2}, "ext": {"z": 1}})
+        );
+        assert_eq!(data("sub"), json!({"t": 2}));
     }
 
     #[test]

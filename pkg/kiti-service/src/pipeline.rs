@@ -137,7 +137,7 @@ fn spec_vars(svc: &ResolvedService, values: Value) -> BTreeMap<String, Value> {
             "version".to_owned(),
             Value::from(svc.entry.version.as_str()),
         ),
-        ("values".to_owned(), values),
+        ("values".to_owned(), crate::resolve::without_nulls(values)),
     ])
 }
 
