@@ -68,19 +68,41 @@ pub(crate) fn recorded_registries(file: &Path) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Add `hosts` to `file`; returns those it did not list yet.
+/// Add `hosts` to `file`; returns those it did not list yet. Steps running
+/// in parallel, or two kiti processes, may do this at once: a lock file next
+/// to it is held from reading to writing.
 pub(crate) fn record_registries(
     file: &Path,
     hosts: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, crate::Day0Error> {
-    let mut all = recorded_registries(file);
-    let new: BTreeSet<String> = hosts.difference(&all).cloned().collect();
+    let unlisted = |all: &BTreeSet<String>| hosts.difference(all).cloned().collect();
+    let new: BTreeSet<String> = unlisted(&recorded_registries(file));
     if new.is_empty() {
         return Ok(new);
     }
+    let _lock = lock_registries(file)?;
+    let mut all = recorded_registries(file);
+    let new: BTreeSet<String> = unlisted(&all);
     all.extend(new.iter().cloned());
     write_registries(file, &all)?;
     Ok(new)
+}
+
+/// Held only for a read and a write, so waiting for it is short.
+fn lock_registries(file: &Path) -> Result<std::fs::File, crate::Day0Error> {
+    if let Some(dir) = file.parent() {
+        kiti_core::fs::ensure_dir(dir, kiti_core::fs::MODE_DIR_PRIVATE)
+            .map_err(crate::error::io(dir))?;
+    }
+    let path = file.with_extension("lock");
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(crate::error::io(&path))?;
+    lock.lock().map_err(crate::error::io(&path))?;
+    Ok(lock)
 }
 
 fn write_registries(file: &Path, hosts: &BTreeSet<String>) -> Result<(), crate::Day0Error> {
@@ -263,5 +285,22 @@ mod tests {
         let up = MirroredUpstream::new("Docker.io");
         assert_eq!(up.endpoint, "https://registry-1.docker.io");
         assert_eq!(MirroredUpstream::new("h:5000").prefix, "h_5000");
+    }
+
+    #[test]
+    fn concurrent_records_are_all_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("run").join(MIRRORED_REGISTRIES_FILE);
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let f = &f;
+                s.spawn(move || {
+                    for i in 0..20 {
+                        record_registries(f, &[format!("r{t}-{i}.example")].into()).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(recorded_registries(&f).len(), 160);
     }
 }

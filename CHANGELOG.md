@@ -88,6 +88,8 @@ All notable changes to this project are documented here. The format follows
   and `rke2` workflows set it from `accept_new_host_keys`.
 - A service's executor spec connects only to the nodes its steps select, so a `build` spec
   for the Day-0 host works before the cluster's nodes can be reached.
+- Steps that mirror images at the same time no longer lose each other's entries in
+  `.kiti/run/mirrored-registries.json`.
 
 ## [0.1.0] - 2026-12-25
 
