@@ -108,6 +108,8 @@ All notable changes to this project are documented here. The format follows
   configuration is made up for by the next run.
 - `kiti exec run` ended by Ctrl-C, SIGTERM or a closed terminal removes the image archives and
   files it had staged.
+- `kiti status` no longer lists the Node Feature Discovery real-time kernel rule (`ext-nfd`) as
+  deployed but no longer selected, and reports it when it is missing.
 
 ## [0.1.0] - 2026-12-25
 

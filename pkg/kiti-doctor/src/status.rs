@@ -492,26 +492,43 @@ pub(crate) fn chart_version(label: &str) -> Option<&str> {
         .map(|i| &label[i..])
 }
 
-async fn services(l: &LoadedKit, client: &KubeClient) -> Result<ServicesStatus, String> {
-    let mut out = ServicesStatus::default();
-    // What the kit wants: services and extension object sets.
+/// What the kit wants: services and extension object sets, each with the
+/// version it selects; and why the services could not be resolved.
+fn expected_sets(l: &LoadedKit) -> (Vec<(String, Option<String>)>, Option<String>) {
     let mut expected: Vec<(String, Option<String>)> = Vec::new();
-    match kiti_service::selected(l) {
-        Ok(s) => expected.extend(
-            s.iter()
-                .map(|s| (format!("svc-{}", s.name()), Some(s.entry.version.clone()))),
-        ),
-        Err(e) => out.error = Some(err_line(&e)),
-    }
+    let mut error = None;
+    let services = kiti_service::selected(l).unwrap_or_else(|e| {
+        error = Some(err_line(&e));
+        Vec::new()
+    });
+    expected.extend(
+        services
+            .iter()
+            .map(|s| (format!("svc-{}", s.name()), Some(s.entry.version.clone()))),
+    );
     // kiti's cluster issuer comes with cert-manager.
     if expected.iter().any(|(n, _)| n == "svc-cert-manager") {
         expected.push((format!("ext-{}", kiti_service::ISSUER_SET), None));
     }
+    // As on deploy: some sets exist only where their service is deployed.
+    let namespace_of = |name: &str| {
+        services
+            .iter()
+            .find(|s| s.name() == name)
+            .map_or_else(String::new, |s| s.namespace.clone())
+    };
     expected.extend(
-        kiti_extensions::object_sets(&l.kit.spec.extensions, |_| String::new())
+        kiti_extensions::object_sets(&l.kit.spec.extensions, namespace_of)
             .iter()
             .map(|s| (format!("ext-{}", s.name), None)),
     );
+    (expected, error)
+}
+
+async fn services(l: &LoadedKit, client: &KubeClient) -> Result<ServicesStatus, String> {
+    let mut out = ServicesStatus::default();
+    let (expected, error) = expected_sets(l);
+    out.error = error;
     let records = Api::<ConfigMap>::namespaced(
         client.client().clone(),
         kiti_kube::DEFAULT_INVENTORY_NAMESPACE,
@@ -787,6 +804,21 @@ mod tests {
         std::fs::write(d.path().join("a/b/f"), [0u8; 100]).unwrap();
         std::fs::write(d.path().join("g"), [0u8; 23]).unwrap();
         assert_eq!(dir_size(d.path()), 123);
+    }
+
+    #[test]
+    fn node_feature_discovery_set_is_expected() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("kit.yaml");
+        std::fs::write(
+            &p,
+            "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: t}\nspec:\n  cluster: {provider: kind}\n  extensions: {nodeFeatureDiscovery: {}}\n",
+        )
+        .unwrap();
+        let l = kiti_config::Loader::new().load(&p).unwrap();
+        let (expected, error) = expected_sets(&l);
+        assert_eq!(error, None);
+        assert!(expected.iter().any(|(n, _)| n == "ext-nfd"), "{expected:?}");
     }
 
     #[tokio::test]
