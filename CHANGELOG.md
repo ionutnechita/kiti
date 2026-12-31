@@ -129,6 +129,8 @@ All notable changes to this project are documented here. The format follows
 - `kiti deinit --purge` also refuses while an RKE2 or kubeadm cluster is half built: it deleted
   the join token its nodes already use. `kiti cluster remove` deletes a generated RKE2 token
   even when the kit now sets its own.
+- `kiti image import` and `pushImage` refuse an image archive made to exhaust memory or to keep
+  kiti busy for ever: too large or too many JSON files, or deeply nested indexes.
 
 ## [0.1.0] - 2026-12-25
 

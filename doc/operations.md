@@ -138,7 +138,10 @@ when they apply, and any part may carry an `error` string.
   A tarball is unpacked in the workspace first, so it needs that much free
   space. A compressed one may unpack to at most 16 GiB: `gunzip` a larger one.
   An archive holding one platform of a multi-platform image imports that
-  platform, so its digest then differs from upstream.
+  platform, so its digest then differs from upstream. An archive is refused
+  when one of its JSON files (index, manifest, config) is larger than 16 MiB,
+  all of them together larger than 256 MiB, or its indexes are nested more
+  than 8 deep.
 
 ## Files in the registry
 

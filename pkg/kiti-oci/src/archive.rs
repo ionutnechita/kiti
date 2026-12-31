@@ -10,6 +10,7 @@
 //! `diff_ids`), so such an image keeps its tag but not its registry digest.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
@@ -28,6 +29,15 @@ const IMAGE_NAME: &str = "io.containerd.image.name";
 const REF_NAME: &str = "org.opencontainers.image.ref.name";
 const DOCKER_CONFIG: &str = "application/vnd.docker.container.image.v1+json";
 const DOCKER_LAYER: &str = "application/vnd.docker.image.rootfs.diff.tar";
+
+/// Indexes below an entry of `index.json`. Tools write one; kiti pushes no
+/// image that needs more.
+const MAX_INDEX_DEPTH: usize = 8;
+/// Longest JSON file read from an archive (bytes). Registries accept
+/// manifests of about 4 MiB.
+const MAX_JSON: u64 = 16 << 20;
+/// JSON read from one archive in total (bytes); manifests stay in memory.
+const MAX_JSON_TOTAL: u64 = 256 << 20;
 
 /// One image of an archive.
 #[derive(Clone, Debug)]
@@ -103,6 +113,60 @@ fn bad(source: &Path, reason: impl Into<String>) -> OciError {
     }
 }
 
+/// Reads the JSON files of one archive, within [`MAX_JSON_TOTAL`].
+struct JsonFiles {
+    left: u64,
+}
+
+impl JsonFiles {
+    async fn read(&mut self, source: &Path, path: &Path) -> Result<Vec<u8>, OciError> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let io = |e: std::io::Error| bad(source, format!("{name}: {e}"));
+        let max = MAX_JSON.min(self.left);
+        let file = tokio::fs::File::open(path).await.map_err(io)?;
+        let mut data = Vec::new();
+        file.take(max + 1)
+            .read_to_end(&mut data)
+            .await
+            .map_err(io)?;
+        let size = data.len() as u64;
+        if size > MAX_JSON {
+            return Err(bad(
+                source,
+                format!("{name} is larger than {} MiB", MAX_JSON >> 20),
+            ));
+        }
+        if size > max {
+            return Err(bad(
+                source,
+                format!(
+                    "its manifests and configs are together larger than {} MiB",
+                    MAX_JSON_TOTAL >> 20
+                ),
+            ));
+        }
+        self.left -= size;
+        Ok(data)
+    }
+
+    async fn parse<T: serde::de::DeserializeOwned>(
+        &mut self,
+        source: &Path,
+        path: &Path,
+    ) -> Result<T, OciError> {
+        let data = self.read(source, path).await?;
+        serde_json::from_slice(&data).map_err(|e| {
+            bad(
+                source,
+                format!(
+                    "{}: {e}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            )
+        })
+    }
+}
+
 impl ImageArchive {
     /// Open an OCI layout directory, or a (optionally gzip) tarball holding
     /// an OCI layout or `docker save` output. `scratch` is where tarballs
@@ -139,10 +203,13 @@ impl ImageArchive {
             manifests: HashMap::new(),
             _tmp: tmp,
         };
+        let mut json = JsonFiles {
+            left: MAX_JSON_TOTAL,
+        };
         if root.join("index.json").is_file() {
-            a.read_layout(&root).await?;
+            a.read_layout(&root, &mut json).await?;
         } else if root.join("manifest.json").is_file() {
-            a.read_docker_save(&root).await?;
+            a.read_docker_save(&root, &mut json).await?;
         } else {
             return Err(bad(
                 path,
@@ -159,8 +226,8 @@ impl ImageArchive {
         &self.images
     }
 
-    async fn read_layout(&mut self, root: &Path) -> Result<(), OciError> {
-        let index: Index = read_json(&self.source, &root.join("index.json")).await?;
+    async fn read_layout(&mut self, root: &Path, json: &mut JsonFiles) -> Result<(), OciError> {
+        let index: Index = json.parse(&self.source, &root.join("index.json")).await?;
         let blobs = root.join("blobs");
         // Every blob of the layout, by its path name.
         let mut dirs = tokio::fs::read_dir(&blobs)
@@ -187,7 +254,7 @@ impl ImageArchive {
             }
         }
         for desc in index.manifests {
-            let m = self.load_manifest(&desc).await?;
+            let m = self.load_manifest(&desc, json, 0).await?;
             let name = desc
                 .annotations
                 .get(IMAGE_NAME)
@@ -199,14 +266,21 @@ impl ImageArchive {
     }
 
     /// A manifest blob, verified, remembering it (and its present children).
-    async fn load_manifest(&mut self, desc: &Descriptor) -> Result<Manifest, OciError> {
+    /// `depth` is the number of indexes above it.
+    async fn load_manifest(
+        &mut self,
+        desc: &Descriptor,
+        json: &mut JsonFiles,
+        depth: usize,
+    ) -> Result<Manifest, OciError> {
+        if let Some(m) = self.manifests.get(&desc.digest) {
+            return Ok(m.clone());
+        }
         let path = self
             .blobs
             .get(&desc.digest)
             .ok_or_else(|| bad(&self.source, format!("manifest {} is missing", desc.digest)))?;
-        let data = tokio::fs::read(path)
-            .await
-            .map_err(|e| bad(&self.source, e.to_string()))?;
+        let data = json.read(&self.source, path).await?;
         let actual = Digest::compute(desc.digest.algorithm(), &data);
         if actual != desc.digest {
             return Err(OciError::DigestMismatch {
@@ -220,11 +294,17 @@ impl ImageArchive {
             .then_some(desc.media_type.as_str());
         let m = Manifest::from_bytes(Bytes::from(data), media)?;
         if let ManifestKind::Index(idx) = m.parse()? {
+            if depth == MAX_INDEX_DEPTH {
+                return Err(bad(
+                    &self.source,
+                    format!("indexes are nested more than {MAX_INDEX_DEPTH} deep"),
+                ));
+            }
             for child in &idx.manifests {
                 if self.blobs.contains_key(&child.digest)
                     && MANIFEST_MEDIA_TYPES.contains(&child.media_type.as_str())
                 {
-                    Box::pin(self.load_manifest(child)).await?;
+                    Box::pin(self.load_manifest(child, json, depth + 1)).await?;
                 }
             }
         }
@@ -232,13 +312,18 @@ impl ImageArchive {
         Ok(m)
     }
 
-    async fn read_docker_save(&mut self, root: &Path) -> Result<(), OciError> {
-        let entries: Vec<SaveEntry> = read_json(&self.source, &root.join("manifest.json")).await?;
+    async fn read_docker_save(
+        &mut self,
+        root: &Path,
+        json: &mut JsonFiles,
+    ) -> Result<(), OciError> {
+        let entries: Vec<SaveEntry> = json
+            .parse(&self.source, &root.join("manifest.json"))
+            .await?;
+        let mut layer_files = HashedFiles::default();
         for e in entries {
             let config_path = contained(&self.source, root, &e.config)?;
-            let config = tokio::fs::read(&config_path)
-                .await
-                .map_err(|err| bad(&self.source, format!("{}: {err}", e.config)))?;
+            let config = json.read(&self.source, &config_path).await?;
             let config_digest = Digest::compute(Algorithm::Sha256, &config);
             let stem = Path::new(&e.config)
                 .file_stem()
@@ -262,7 +347,8 @@ impl ImageArchive {
             let mut layers = Vec::new();
             for (layer, diff_id) in e.layers.iter().zip(&rootfs.rootfs.diff_ids) {
                 let p = contained(&self.source, root, layer)?;
-                let (digest, size) = hash_file(&p)
+                let (digest, size) = layer_files
+                    .hash(&p)
                     .await
                     .map_err(|err| bad(&self.source, format!("{layer}: {err}")))?;
                 if digest.to_string() != *diff_id {
@@ -323,22 +409,21 @@ fn contained(source: &Path, root: &Path, rel: &str) -> Result<PathBuf, OciError>
     Ok(root.join(p))
 }
 
-async fn read_json<T: serde::de::DeserializeOwned>(
-    source: &Path,
-    path: &Path,
-) -> Result<T, OciError> {
-    let data = tokio::fs::read(path)
-        .await
-        .map_err(|e| bad(source, format!("{}: {e}", path.display())))?;
-    serde_json::from_slice(&data).map_err(|e| {
-        bad(
-            source,
-            format!(
-                "{}: {e}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ),
-        )
-    })
+/// Hashes each file once: images share layers, by name or by hard link.
+#[derive(Default)]
+struct HashedFiles(HashMap<(u64, u64), (Digest, u64)>);
+
+impl HashedFiles {
+    async fn hash(&mut self, path: &Path) -> std::io::Result<(Digest, u64)> {
+        let meta = tokio::fs::metadata(path).await?;
+        let file = (meta.dev(), meta.ino());
+        if let Some(known) = self.0.get(&file) {
+            return Ok(known.clone());
+        }
+        let new = hash_file(path).await?;
+        self.0.insert(file, new.clone());
+        Ok(new)
+    }
 }
 
 pub(crate) async fn hash_file(path: &Path) -> std::io::Result<(Digest, u64)> {
@@ -633,6 +718,146 @@ mod tests {
 
         std::fs::write(blobs.join(md.hex()), b"tampered").unwrap();
         assert!(ImageArchive::open(&root, d.path()).await.is_err());
+    }
+
+    /// An OCI layout in `root` made of `put` blobs; its index lists `top`.
+    struct Layout(PathBuf);
+
+    impl Layout {
+        fn new(root: PathBuf) -> Self {
+            std::fs::create_dir_all(root.join("blobs/sha256")).unwrap();
+            Self(root)
+        }
+
+        /// Store `doc` and return its descriptor.
+        fn put(&self, media_type: &str, doc: &serde_json::Value) -> serde_json::Value {
+            let data = serde_json::to_vec(doc).unwrap();
+            let digest = sha(&data);
+            std::fs::write(self.0.join("blobs/sha256").join(digest.hex()), &data).unwrap();
+            serde_json::json!({"mediaType": media_type, "size": data.len(), "digest": digest.to_string()})
+        }
+
+        fn image(&self, n: usize) -> serde_json::Value {
+            let config = self.put(
+                "application/vnd.oci.image.config.v1+json",
+                &serde_json::json!({"n": n}),
+            );
+            self.put(
+                crate::manifest::OCI_MANIFEST,
+                &serde_json::json!({"schemaVersion": 2, "config": config, "layers": []}),
+            )
+        }
+
+        fn index(&self, manifests: &[serde_json::Value]) -> serde_json::Value {
+            self.put(
+                crate::manifest::OCI_INDEX,
+                &serde_json::json!({"schemaVersion": 2, "manifests": manifests}),
+            )
+        }
+
+        async fn open(&self, top: &[serde_json::Value]) -> Result<ImageArchive, OciError> {
+            let index = serde_json::json!({"schemaVersion": 2, "manifests": top});
+            std::fs::write(self.0.join("index.json"), index.to_string()).unwrap();
+            let open = ImageArchive::open(&self.0, &self.0);
+            tokio::time::timeout(std::time::Duration::from_secs(20), open)
+                .await
+                .expect("reading the archive takes too long")
+        }
+    }
+
+    #[tokio::test]
+    async fn an_index_with_attestations_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let l = Layout::new(d.path().join("layout"));
+        let mut children = Vec::new();
+        for (n, arch) in ["amd64", "arm64"].into_iter().enumerate() {
+            let mut image = l.image(2 * n);
+            image["platform"] = serde_json::json!({"os": "linux", "architecture": arch});
+            let mut attestation = l.image(2 * n + 1);
+            attestation["platform"] =
+                serde_json::json!({"os": "unknown", "architecture": "unknown"});
+            attestation["annotations"] = serde_json::json!({
+                "vnd.docker.reference.type": "attestation-manifest",
+                "vnd.docker.reference.digest": image["digest"]
+            });
+            children.extend([image, attestation]);
+        }
+        // Two tags of the same image.
+        let top = l.index(&children);
+        let a = l.open(&[top.clone(), top]).await.unwrap();
+        assert_eq!(a.images().len(), 2);
+        assert!(a.images().iter().all(|i| i.manifest.is_index()));
+        assert_eq!(a.manifests.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn nested_indexes_are_visited_once_and_only_so_deep() {
+        let d = tempfile::tempdir().unwrap();
+        let l = Layout::new(d.path().join("layout"));
+        let mut top = l.image(0);
+        for _ in 0..MAX_INDEX_DEPTH {
+            top = l.index(&vec![top; 50]);
+        }
+        let a = l.open(std::slice::from_ref(&top)).await.unwrap();
+        assert_eq!(a.manifests.len(), MAX_INDEX_DEPTH + 1);
+        for _ in 0..40 {
+            top = l.index(&[top.clone(), top]);
+        }
+        let e = l.open(&[top]).await.unwrap_err();
+        assert!(e.to_string().contains("nested"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn json_files_are_read_up_to_a_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let l = Layout::new(d.path().join("layout"));
+        // Sparse, like the zeros a small gzip stream unpacks to.
+        for name in ["index.json", "manifest.json"] {
+            let f = std::fs::File::create(l.0.join(name)).unwrap();
+            f.set_len(MAX_JSON + 1).unwrap();
+            let e = ImageArchive::open(&l.0, d.path()).await.unwrap_err();
+            assert!(e.to_string().contains("larger than"), "{name}: {e}");
+            std::fs::remove_file(l.0.join(name)).unwrap();
+        }
+        let big = l.image(1);
+        let hex = big["digest"].as_str().unwrap().split_once(':').unwrap().1;
+        let blob = l.0.join("blobs/sha256").join(hex);
+        let f = std::fs::File::options().write(true).open(blob).unwrap();
+        f.set_len(MAX_JSON + 1).unwrap();
+        let e = l.open(&[big]).await.unwrap_err();
+        assert!(e.to_string().contains("larger than"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn hard_links_of_a_layer_are_hashed_once() {
+        let d = tempfile::tempdir().unwrap();
+        let layer = d.path().join("0");
+        std::fs::write(&layer, "layer").unwrap();
+        let mut files = HashedFiles::default();
+        for i in 0..300 {
+            let link = d.path().join(i.to_string());
+            if i > 0 {
+                std::fs::hard_link(&layer, &link).unwrap();
+            }
+            let expected = (sha(b"layer"), 5);
+            assert_eq!(files.hash(&link).await.unwrap(), expected);
+        }
+        assert_eq!(files.0.len(), 1);
+        std::fs::write(d.path().join("other"), "other").unwrap();
+        let other = files.hash(&d.path().join("other")).await.unwrap();
+        assert_eq!(other, (sha(b"other"), 5));
+    }
+
+    #[tokio::test]
+    async fn all_json_files_together_are_limited() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("f");
+        std::fs::write(&file, "12345").unwrap();
+        let mut json = JsonFiles { left: 12 };
+        assert_eq!(json.read(d.path(), &file).await.unwrap(), b"12345");
+        json.read(d.path(), &file).await.unwrap();
+        let e = json.read(d.path(), &file).await.unwrap_err();
+        assert!(e.to_string().contains("together"), "{e}");
     }
 
     #[test]
