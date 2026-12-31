@@ -358,6 +358,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 
 | Code | Message | Hint |
 |---|---|---|
+| `kiti::rke2::agents` | installing RKE2 failed on {}: {} | the installation went on for the other agents; fix these and run `kiti cluster build` again |
 | `kiti::rke2::arch` | RKE2 {version} has no build for {arch} |  |
 | `kiti::rke2::init_node` | `{0}` is the first control-plane node: the cluster and every join address depend on it | remove the whole cluster with `kiti cluster remove` |
 | `kiti::rke2::io` | I/O error on `{}` |  |

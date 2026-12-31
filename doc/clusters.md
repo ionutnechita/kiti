@@ -115,7 +115,11 @@ SSH-driven providers install on the machines in `spec.nodes`. Host keys are
 always verified (pin `hostKey`, or have the node in `known_hosts`;
 `--accept-new-host-keys` records unknown ones). The first node with role
 `control-plane` creates the cluster. Every file kiti writes is compared
-first, so a second `build` changes and restarts nothing.
+first, so a second `build` changes and restarts nothing. A change that needs a
+service restart leaves a `restart-pending` file on the node
+(`/var/lib/kiti/rke2`, `/etc/kiti/kubeadm`) until the services were restarted
+(kubeadm) or systemd accepted the restart (RKE2), so a `build` interrupted before
+that is completed by the next one.
 
 ```sh
 kiti cluster build  -k kit.yaml                   # create, then join every listed node

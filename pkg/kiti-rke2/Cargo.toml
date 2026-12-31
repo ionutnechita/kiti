@@ -15,6 +15,7 @@ kiti-artifact.workspace = true
 kiti-config.workspace = true
 kiti-core.workspace = true
 kiti-day0.workspace = true
+kiti-exec.workspace = true
 kiti-kube.workspace = true
 kiti-nodes.workspace = true
 kiti-registry.workspace = true
@@ -27,7 +28,9 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-kiti-exec.workspace = true
+async-trait.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

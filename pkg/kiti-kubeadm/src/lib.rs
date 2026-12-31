@@ -31,7 +31,7 @@ use kiti_exec::Cmd;
 use kiti_kube::{ApplyOptions, KubeClient, ObjectRef, WaitOptions};
 use kiti_nodes::{
     ClusterNode, ClusterOutcome, ClusterReport, JoinFile, JoinInstructions, NodeAction, NodeReport,
-    NodesError, kubeconfig,
+    NodesError, PendingRestart, kubeconfig,
 };
 use kube::Api;
 use kube::api::{DeleteParams, Patch, PatchParams};
@@ -42,8 +42,8 @@ use crate::release::Release;
 use crate::artifacts::NodeFile;
 use crate::render::{
     API_PORT, CONTAINERD_CONFIG, CRI_SOCKET, CRICTL_CONFIG, INIT_CONFIG, JOIN_CONFIG, JoinSecrets,
-    KITI_DIR, KUBELET_DROPIN, KUBELET_UNIT, MODULES, MODULES_FILE, STARTED_FILE, SYSCTL_FILE,
-    SYSCTLS, VERSION_FILE, host_port,
+    KITI_DIR, KUBELET_DROPIN, KUBELET_UNIT, MODULES, MODULES_FILE, RESTART_FILE, STARTED_FILE,
+    SYSCTL_FILE, SYSCTLS, VERSION_FILE, host_port,
 };
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
@@ -972,24 +972,30 @@ async fn prepare(
 ) -> Result<bool, KubeadmError> {
     let r = &n.remote;
     let joined = r.exists(KUBELET_CONF).await?;
-    let mut containerd_changed = false;
-    let mut kubelet_changed = false;
-    let mut units_changed = false;
+    let mut pending = PendingRestart::load(r, RESTART_FILE).await?;
+    // An interrupted run does not say which service it was about: both.
+    let mut containerd_changed = pending.needed();
+    let mut kubelet_changed = pending.needed();
+    let mut units_changed = pending.needed();
     for f in files {
-        if r.upload(&f.local, &f.digest, &f.remote, f.mode).await? {
+        let containerd = f.remote.contains("containerd") || f.remote.ends_with("/runc");
+        let kubelet = f.remote.ends_with("/kubelet");
+        let unit = f.remote.ends_with(".service");
+        let uploaded = if containerd || kubelet || unit {
+            pending
+                .upload(&f.local, &f.digest, &f.remote, f.mode)
+                .await?
+        } else {
+            r.upload(&f.local, &f.digest, &f.remote, f.mode).await?
+        };
+        if uploaded {
             tracing::debug!(node = %n.node.name, path = %f.remote, "uploaded");
-            if f.remote.contains("containerd") || f.remote.ends_with("/runc") {
-                containerd_changed = true;
-            }
-            if f.remote.ends_with("/kubelet") {
-                kubelet_changed = true;
-            }
-            if f.remote.ends_with(".service") {
-                units_changed = true;
-            }
+            containerd_changed |= containerd;
+            kubelet_changed |= kubelet;
+            units_changed |= unit;
         }
     }
-    containerd_changed |= r
+    containerd_changed |= pending
         .write(
             CONTAINERD_CONFIG,
             render::containerd_config(&release.pause_image()).as_bytes(),
@@ -1006,7 +1012,7 @@ async fn prepare(
         (KUBELET_UNIT, render::KUBELET_UNIT_TEXT),
         (KUBELET_DROPIN, render::KUBELET_DROPIN_TEXT),
     ] {
-        if r.write(path, text.as_bytes(), 0o644).await? {
+        if pending.write(path, text.as_bytes(), 0o644).await? {
             units_changed = true;
             kubelet_changed = true;
         }
@@ -1014,7 +1020,10 @@ async fn prepare(
     if units_changed {
         r.systemctl(&["daemon-reload"]).await?;
     }
-    if kiti_nodes::system::configure_proxy(r, proxy, &["containerd", "kubelet"]).await? {
+    if pending
+        .configure_proxy(proxy, &["containerd", "kubelet"])
+        .await?
+    {
         containerd_changed = true;
         kubelet_changed = true;
     }
@@ -1037,6 +1046,7 @@ async fn prepare(
         r.systemctl(&["restart", "kubelet"]).await?;
         restarted = true;
     }
+    pending.done().await?;
     Ok(restarted)
 }
 
@@ -1681,6 +1691,47 @@ mod tests {
         assert!(going.has(ETCD_DATA));
     }
 
+    fn access() -> RegistryAccess {
+        RegistryAccess {
+            host: "10.0.0.1:9000".into(),
+            ca_pem: Some(b"PEM".to_vec()),
+            credentials: kiti_registry::Credentials {
+                username: "admin".into(),
+                password: "pw".to_owned().into(),
+            },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: kiti_day0::Upstream::default(),
+            mirrors: std::collections::BTreeSet::new(),
+            mirrors_file: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_restart_is_made_up_for() {
+        let f = control_plane();
+        f.active.lock().unwrap().insert("containerd".into());
+        let n = f.node("cp-1", Role::ControlPlane);
+        let access = access();
+        let run = || prepare(&n, release(), &access, &[], None);
+        assert!(run().await.unwrap());
+        assert!(!run().await.unwrap());
+        f.log.lock().unwrap().clear();
+
+        // containerd's configuration is written, then the connection drops.
+        f.files.lock().unwrap().remove(CONTAINERD_CONFIG);
+        *f.drop_on.lock().unwrap() = Some("restart containerd".into());
+        assert!(run().await.is_err());
+        assert!(f.has(CONTAINERD_CONFIG));
+        *f.drop_on.lock().unwrap() = None;
+        f.log.lock().unwrap().clear();
+        assert!(run().await.unwrap());
+        assert!(f.ran("restart containerd"));
+        // Once is enough, and an unchanged node is not written to.
+        assert!(!run().await.unwrap());
+        let log = f.log.lock().unwrap().join("\n");
+        assert!(!log.contains("put ") && !log.contains("restart c"), "{log}");
+    }
+
     fn release() -> &'static Release {
         release::release(None).unwrap()
     }
@@ -1849,18 +1900,7 @@ mod tests {
 
     #[test]
     fn join_instructions_for_a_manual_worker() {
-        let access = RegistryAccess {
-            host: "10.0.0.1:9000".into(),
-            ca_pem: Some(b"PEM".to_vec()),
-            credentials: kiti_registry::Credentials {
-                username: "admin".into(),
-                password: "pw".to_owned().into(),
-            },
-            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
-            upstream: kiti_day0::Upstream::default(),
-            mirrors: std::collections::BTreeSet::new(),
-            mirrors_file: None,
-        };
+        let access = access();
         let j = join_instructions(
             "registry.k8s.io/pause:3.10",
             &access,

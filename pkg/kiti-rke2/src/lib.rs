@@ -11,19 +11,25 @@
 
 mod config;
 mod error;
+#[cfg(test)]
+mod fake;
 mod release;
 
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kiti_api::v1alpha1::{Cluster, Rke2Cluster};
+use kiti_artifact::Digest;
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_core::fs::{MODE_DIR_PRIVATE, ensure_dir};
 use kiti_day0::RegistryAccess;
 use kiti_kube::{DeleteOptions, KubeClient, ObjectRef, Propagation, WaitOptions};
-use kiti_nodes::{ClusterNode, ClusterOutcome, ClusterReport, NodeAction, NodeReport, NodesError};
+use kiti_nodes::{
+    Arch, ClusterNode, ClusterOutcome, ClusterReport, NodeAction, NodeReport, NodesError,
+    PendingRestart, Remote,
+};
 use secrecy::SecretString;
 
 pub use config::{RESERVED_KEYS, is_server};
@@ -31,8 +37,8 @@ pub use error::Rke2Error;
 pub use release::{RELEASES, Release, release};
 
 use crate::config::{
-    BIN, CONFIG, CONFIG_DIR, KILLALL, KUBECONFIG, PREFIX, REGISTRIES, REGISTRY_CA, STAGE_DIR,
-    UNINSTALL,
+    BIN, CONFIG, CONFIG_DIR, KILLALL, KUBECONFIG, PREFIX, REGISTRIES, REGISTRY_CA, RESTART_FILE,
+    STAGE_DIR, UNINSTALL,
 };
 
 /// How long a unit may take to become active (images are pulled on first start).
@@ -227,12 +233,14 @@ impl Rke2 {
             .iter()
             .filter(|n| !config::is_server(&n.node) && is_selected(n))
             .collect();
-        let joined = futures::future::try_join_all(
+        // One failing agent does not stop the others half way.
+        let joined = futures::future::join_all(
             agents
                 .iter()
                 .map(|n| self.install(&plan, n, Some(init_addr))),
         )
-        .await?;
+        .await;
+        let joined = all_ok(agents.iter().map(|n| n.node.name.as_str()).zip(joined))?;
         actions.extend(agents.iter().map(|n| n.node.name.clone()).zip(joined));
 
         let kube = KubeClient::from_kubeconfig_file(&self.kubeconfig(), None).await?;
@@ -281,7 +289,6 @@ impl Rke2 {
         join: Option<IpAddr>,
     ) -> Result<NodeAction, Rke2Error> {
         let r = &n.remote;
-        let name = n.node.name.as_str();
         // Clocks first: certificates and etcd depend on them.
         kiti_nodes::system::configure_ntp(r, &self.ntp).await?;
         let arch = r.arch().await?;
@@ -289,11 +296,30 @@ impl Rke2 {
             .release
             .tarball(&self.ws, arch, &plan.access.downloader_options())
             .await?;
+        let mut pending = PendingRestart::load(r, RESTART_FILE).await?;
+        self.unpack(plan, n, &tarball, &digest, arch, &mut pending)
+            .await?;
+        self.configure(plan, n, join, pending).await
+    }
+
+    /// Upload the release's tarball and extract it, when it changed or an
+    /// earlier run may not have finished doing so.
+    async fn unpack(
+        &self,
+        plan: &Plan<'_>,
+        n: &ClusterNode,
+        tarball: &Path,
+        digest: &Digest,
+        arch: Arch,
+        pending: &mut PendingRestart<'_>,
+    ) -> Result<(), Rke2Error> {
+        let r = &n.remote;
         let staged = format!("{STAGE_DIR}/{}", Release::tarball_name(arch));
-        let uploaded = r.upload(&tarball, &digest, &staged, 0o600).await?;
-        if uploaded || !r.exists(BIN).await? {
+        let uploaded = pending.upload(tarball, digest, &staged, 0o600).await?;
+        if uploaded || pending.needed() || !r.exists(BIN).await? {
+            pending.mark().await?;
             tracing::info!(
-                node = name,
+                node = n.node.name.as_str(),
                 version = plan.release.version,
                 "installing RKE2"
             );
@@ -301,18 +327,32 @@ impl Rke2 {
                 .await?;
             r.systemctl(&["daemon-reload"]).await?;
         }
+        Ok(())
+    }
 
-        let mut changed = false;
+    /// Write the node's configuration, then start its unit, or restart it
+    /// when something changed.
+    async fn configure(
+        &self,
+        plan: &Plan<'_>,
+        n: &ClusterNode,
+        join: Option<IpAddr>,
+        mut pending: PendingRestart<'_>,
+    ) -> Result<NodeAction, Rke2Error> {
+        let r = &n.remote;
+        let name = n.node.name.as_str();
         if let Some(ca) = &plan.access.ca_pem {
-            changed |= r.write(REGISTRY_CA, ca, 0o644).await?;
+            pending.write(REGISTRY_CA, ca, 0o644).await?;
         }
-        changed |= r.write(REGISTRIES, &plan.registries, 0o600).await?;
+        pending.write(REGISTRIES, &plan.registries, 0o600).await?;
         let had_config = r.exists(CONFIG).await?;
         let cfg = config::node_config(&self.spec, &n.node, join, &plan.token);
-        changed |= r.write(CONFIG, &cfg, 0o600).await?;
+        pending.write(CONFIG, &cfg, 0o600).await?;
 
         let unit = config::unit(&n.node);
-        changed |= kiti_nodes::system::configure_proxy(r, self.proxy.as_ref(), &[unit]).await?;
+        pending
+            .configure_proxy(self.proxy.as_ref(), &[unit])
+            .await?;
         r.systemctl(&["enable", "--quiet", unit]).await?;
         let active = r.is_active(unit).await?;
         let action = if !had_config {
@@ -321,14 +361,22 @@ impl Rke2 {
             } else {
                 NodeAction::Joined
             }
-        } else if changed || !active {
+        } else if pending.needed() || !active {
             NodeAction::Reconfigured
         } else {
             return Ok(NodeAction::Unchanged);
         };
-        let verb = if active { "restart" } else { "start" };
+        // A unit still starting has read the old files.
+        let verb = if active || (had_config && pending.needed()) {
+            "restart"
+        } else {
+            "start"
+        };
         tracing::info!(node = name, unit, verb, "starting RKE2");
         r.systemctl(&[verb, "--no-block", unit]).await?;
+        // systemd has the job. Waiting may take long: a build interrupted
+        // then must not restart the unit again.
+        pending.done().await?;
         wait_active(n, unit).await?;
         Ok(action)
     }
@@ -451,6 +499,25 @@ impl Rke2 {
     }
 }
 
+/// Every node's result, or what failed.
+fn all_ok<'a, T>(
+    results: impl IntoIterator<Item = (&'a str, Result<T, Rke2Error>)>,
+) -> Result<Vec<T>, Rke2Error> {
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for (node, r) in results {
+        match r {
+            Ok(v) => done.push(v),
+            Err(e) => failed.push((node.to_owned(), e)),
+        }
+    }
+    match failed.len() {
+        0 => Ok(done),
+        1 => Err(failed.remove(0).1),
+        _ => Err(Rke2Error::Agents { failed }),
+    }
+}
+
 /// The first node with role `control-plane`.
 /// `spec.host.proxy` rendered for the nodes (no-proxy list with the Day-0
 /// host and registry once `kiti init` ran).
@@ -522,7 +589,17 @@ async fn check_version(n: &ClusterNode, release: &Release) -> Result<(), Rke2Err
     if !n.remote.exists(BIN).await? {
         return Ok(());
     }
-    let out = n.remote.run([BIN, "--version"]).await?.stdout_str();
+    let out = match n.remote.run([BIN, "--version"]).await {
+        Ok(out) => out.stdout_str(),
+        // An interrupted extraction can leave half a binary: installed
+        // again from the start.
+        Err(NodesError::Exec(kiti_exec::ExecError::Failed { .. }))
+            if n.remote.present(RESTART_FILE).await? =>
+        {
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
     match release::parse_version(&out) {
         Some(v) if v != release.version => Err(Rke2Error::VersionMismatch {
             node: n.node.name.clone(),
@@ -597,11 +674,40 @@ async fn uninstall(n: &ClusterNode) -> Result<bool, Rke2Error> {
         }
         r.run([UNINSTALL]).await?;
     }
+    let unpacked = !installed && r.present(RESTART_FILE).await? && remove_unpacked(r).await?;
     let leftovers = r.exists(STAGE_DIR).await? || r.exists(CONFIG_DIR).await?;
     if leftovers {
         r.remove(&[STAGE_DIR, CONFIG_DIR]).await?;
     }
-    Ok(installed || leftovers)
+    Ok(installed || unpacked || leftovers)
+}
+
+/// Remove what an interrupted extraction of kiti's tarball left: RKE2's own
+/// uninstall script did not come out of it yet. Only files the tarball
+/// lists. Returns whether there was a tarball.
+async fn remove_unpacked(r: &Remote) -> Result<bool, Rke2Error> {
+    let staged = format!("{STAGE_DIR}/{}", Release::tarball_name(r.arch().await?));
+    if !r.exists(&staged).await? {
+        return Ok(false);
+    }
+    let list = r.run(["tar", "-tzf", &staged]).await?.stdout_str();
+    let files = unpacked_files(&list);
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    if !files.is_empty() {
+        r.remove(&files).await?;
+        r.systemctl(&["daemon-reload"]).await?;
+    }
+    Ok(true)
+}
+
+/// Where the files (not the directories) of a `tar -t` listing go.
+fn unpacked_files(list: &str) -> Vec<String> {
+    list.lines()
+        .map(|l| l.trim_start_matches("./"))
+        .filter(|l| !l.is_empty() && !l.ends_with('/') && !l.starts_with('/'))
+        .filter(|l| !l.split('/').any(|part| part == ".."))
+        .map(|l| format!("{PREFIX}/{l}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -610,9 +716,180 @@ mod tests {
     use std::sync::Arc;
 
     use kiti_api::v1alpha1::{Node, Role};
-    use kiti_nodes::Remote;
+
+    use crate::fake::Fake;
 
     use super::*;
+
+    fn cluster(ws: &Path) -> Rke2 {
+        Rke2 {
+            ws: Workspace::new(ws),
+            name: "k".into(),
+            spec: serde_json::from_value(serde_json::json!({})).unwrap(),
+            ntp: Vec::new(),
+            proxy: None,
+        }
+    }
+
+    fn access() -> RegistryAccess {
+        RegistryAccess {
+            host: "10.0.0.1:9000".into(),
+            ca_pem: Some(b"PEM".to_vec()),
+            credentials: kiti_registry::Credentials {
+                username: "admin".into(),
+                password: "pw".to_owned().into(),
+            },
+            backend: kiti_api::v1alpha1::RegistryBackend::Zot,
+            upstream: kiti_day0::Upstream::default(),
+            mirrors: BTreeSet::new(),
+            mirrors_file: None,
+        }
+    }
+
+    fn plan<'a>(access: &'a RegistryAccess, registries: &str) -> Plan<'a> {
+        Plan {
+            release: &RELEASES[0],
+            access,
+            registries: registries.as_bytes().to_vec(),
+            token: "t".to_owned().into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_restart_is_made_up_for() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let f = Arc::new(Fake::default());
+        f.active.lock().unwrap().insert("rke2-agent".into());
+        let n = f.node("w-1", Role::Worker);
+        let access = access();
+        let run = async |registries: &str| {
+            let pending = PendingRestart::load(&n.remote, RESTART_FILE).await?;
+            k.configure(
+                &plan(&access, registries),
+                &n,
+                Some(n.node.address),
+                pending,
+            )
+            .await
+        };
+        assert_eq!(run("a").await.unwrap(), NodeAction::Joined);
+        assert_eq!(run("a").await.unwrap(), NodeAction::Unchanged);
+
+        // The new registries are written, then the connection drops.
+        *f.drop_on.lock().unwrap() = Some("systemctl restart".into());
+        assert!(run("b").await.is_err());
+        *f.drop_on.lock().unwrap() = None;
+        f.log.lock().unwrap().clear();
+        assert_eq!(run("b").await.unwrap(), NodeAction::Reconfigured);
+        {
+            let log = f.log.lock().unwrap();
+            let at = |t: &str| log.iter().rposition(|l| l.contains(t)).unwrap();
+            let marker = format!("rm -rf -- {RESTART_FILE}");
+            assert!(at("systemctl restart") < at(&marker));
+            assert!(at(&marker) < at("is-active"), "cleared before the wait");
+        }
+        f.log.lock().unwrap().clear();
+        // Once is enough, and an unchanged node is not written to.
+        assert_eq!(run("b").await.unwrap(), NodeAction::Unchanged);
+        assert!(!f.ran("put "));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_unit_still_starting_is_restarted_for_new_files() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        // Not active: `systemctl start` would change nothing while systemd
+        // still starts the unit with the old files.
+        let f = Arc::new(Fake::default());
+        f.touch(CONFIG);
+        let n = f.node("w-1", Role::Worker);
+        let access = access();
+        let pending = PendingRestart::load(&n.remote, RESTART_FILE).await.unwrap();
+        *f.drop_on.lock().unwrap() = Some("--no-block".into());
+        // The dropped connection shows which verb was sent.
+        let res = k
+            .configure(&plan(&access, "a"), &n, Some(n.node.address), pending)
+            .await;
+        assert!(res.is_err() && f.ran("systemctl restart --no-block"));
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_extraction_is_repeated() {
+        let d = tempfile::tempdir().unwrap();
+        let k = cluster(d.path());
+        let tarball = d.path().join("rke2.tar.gz");
+        std::fs::write(&tarball, "tar").unwrap();
+        let digest = Digest::compute(kiti_artifact::Algorithm::Sha256, b"tar");
+        let f = Arc::new(Fake::default());
+        let n = f.node("w-1", Role::Worker);
+        let access = access();
+        let run = async || {
+            let mut pending = PendingRestart::load(&n.remote, RESTART_FILE).await?;
+            k.unpack(
+                &plan(&access, ""),
+                &n,
+                &tarball,
+                &digest,
+                Arch::Amd64,
+                &mut pending,
+            )
+            .await?;
+            Ok::<_, Rke2Error>(pending)
+        };
+        // The binary is there before the archive is done.
+        *f.drop_on.lock().unwrap() = Some("tar -xzf".into());
+        assert!(run().await.is_err());
+        f.files
+            .lock()
+            .unwrap()
+            .insert(BIN.into(), (b"half".to_vec(), 0o755));
+        *f.drop_on.lock().unwrap() = None;
+        f.log.lock().unwrap().clear();
+        let pending = run().await.unwrap();
+        assert!(f.ran("tar -xzf"));
+        pending.done().await.unwrap();
+        run().await.unwrap();
+        assert!(!f.ran("tar -xzf"));
+    }
+
+    #[tokio::test]
+    async fn half_an_extraction_is_removed() {
+        let f = Arc::new(Fake::default());
+        let n = f.node("w-1", Role::Worker);
+        let staged = format!("{STAGE_DIR}/{}", Release::tarball_name(Arch::Amd64));
+        let theirs = "/usr/local/bin/other";
+        for p in [BIN, RESTART_FILE, &staged, theirs] {
+            f.touch(p);
+        }
+        assert!(uninstall(&n).await.unwrap());
+        assert!(!f.has(BIN) && !f.has(STAGE_DIR));
+        assert!(f.has(theirs));
+        assert!(!uninstall(&n).await.unwrap());
+        // Not extracted by kiti: not kiti's to remove.
+        f.touch(BIN);
+        assert!(!uninstall(&n).await.unwrap());
+        assert!(f.has(BIN));
+        assert_eq!(
+            unpacked_files("bin/\nbin/rke2\n./share/x\n../etc/passwd\n/etc/passwd\n"),
+            ["/usr/local/bin/rke2", "/usr/local/share/x"]
+        );
+    }
+
+    #[test]
+    fn every_failed_agent_is_reported() {
+        let bad = |n: &str| Err::<(), _>(Rke2Error::NoKubeconfig(n.into()));
+        assert_eq!(all_ok([("a", Ok(1)), ("b", Ok(2))]).unwrap(), [1, 2]);
+        // One failure keeps its own code and help.
+        assert!(matches!(
+            all_ok([("a", Ok(())), ("b", bad("b"))]),
+            Err(Rke2Error::NoKubeconfig(n)) if n == "b"
+        ));
+        let e = all_ok([("a", bad("a")), ("b", Ok(())), ("c", bad("c"))]).unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("failed on a, c"), "{text}");
+        assert!(text.contains("[a] ") && text.contains("[c] "), "{text}");
+    }
 
     fn node(name: &str, roles: &[Role]) -> ClusterNode {
         ClusterNode {

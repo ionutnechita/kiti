@@ -77,6 +77,15 @@ pub enum Rke2Error {
         log: String,
     },
 
+    #[error("installing RKE2 failed on {}:\n{}", failed.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "), failed.iter().map(|(_, e)| format!("  - {e}")).collect::<Vec<_>>().join("\n"))]
+    #[diagnostic(
+        code(kiti::rke2::agents),
+        help(
+            "the installation went on for the other agents; fix these and run `kiti cluster build` again"
+        )
+    )]
+    Agents { failed: Vec<(String, Rke2Error)> },
+
     #[error("[{0}] RKE2 did not write its kubeconfig")]
     #[diagnostic(code(kiti::rke2::kubeconfig))]
     NoKubeconfig(String),

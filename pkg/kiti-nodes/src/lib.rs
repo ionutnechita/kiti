@@ -5,6 +5,8 @@
 //! - [`connect`]: every node of the kit as a connected executor target;
 //! - [`Remote`]: idempotent operations on one node (files, uploads,
 //!   systemd units), always as argv, never as concatenated shell strings;
+//! - [`PendingRestart`]: changes that need a service restart, remembered
+//!   on the node until it happened;
 //! - [`ClusterReport`]: what a provider did, per node;
 //! - [`kubeconfig`]: storing a cluster's admin kubeconfig in the workspace;
 //! - [`system`]: time synchronisation and swap on the nodes.
@@ -12,6 +14,7 @@
 mod connect;
 mod error;
 pub mod kubeconfig;
+mod pending;
 mod remote;
 mod report;
 pub mod system;
@@ -20,6 +23,7 @@ pub use connect::{
     ClusterNode, InventoryError, UnknownHosts, connect, connect_nodes, host_key_pin, ssh_config,
 };
 pub use error::NodesError;
+pub use pending::PendingRestart;
 pub use remote::{Arch, Remote};
 pub use report::{
     ClusterOutcome, ClusterReport, JoinFile, JoinInstructions, NodeAction, NodeReport,

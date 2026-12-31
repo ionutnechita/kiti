@@ -132,14 +132,23 @@ impl Remote {
         Ok(Some(self.transport.get(Path::new(path), true).await?))
     }
 
+    /// Whether `path` has exactly this content and mode.
+    pub(crate) async fn holds(
+        &self,
+        path: &str,
+        data: &[u8],
+        mode: u32,
+    ) -> Result<bool, NodesError> {
+        let want = Digest::compute(Algorithm::Sha256, data);
+        Ok(self.sha256(path).await?.as_deref() == Some(want.hex())
+            && self.mode(path).await? == Some(mode & 0o7777))
+    }
+
     /// Write `data` to `path` (root-owned, `mode`), creating parent
     /// directories. Returns `false` when the file already had that content
     /// and mode.
     pub async fn write(&self, path: &str, data: &[u8], mode: u32) -> Result<bool, NodesError> {
-        let want = Digest::compute(Algorithm::Sha256, data);
-        if self.sha256(path).await?.as_deref() == Some(want.hex())
-            && self.mode(path).await? == Some(mode & 0o7777)
-        {
+        if self.holds(path, data, mode).await? {
             return Ok(false);
         }
         self.mkdir(parent(path), 0o755).await?;

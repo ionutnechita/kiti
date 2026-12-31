@@ -47,6 +47,10 @@ All notable changes to this project are documented here. The format follows
   finished one. kiti starts it again when it cannot be a member yet, and otherwise stops and
   says what to do; it never resets a node that has parts of a cluster it does not know.
   Nodes joined by hand and clusters built by 0.1.0 are kept as they are.
+- RKE2, kubeadm: a restart that a changed file needs is no longer lost when `cluster build` is
+  interrupted before it; the next build does it. RKE2: an interrupted installation is
+  repeated, or removed completely by `cluster remove`, and one failing agent no longer stops
+  the others.
 
 ## [0.1.0] - 2026-12-25
 

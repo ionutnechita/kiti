@@ -16,6 +16,8 @@ pub(crate) const REGISTRY_CA: &str = "/etc/rancher/rke2/kiti-registry-ca.crt";
 pub(crate) const KUBECONFIG: &str = "/etc/rancher/rke2/rke2.yaml";
 /// Where kiti keeps the uploaded tarball (re-uploaded only when its digest differs).
 pub(crate) const STAGE_DIR: &str = "/var/lib/kiti/rke2";
+/// On a node from before a change that needs RKE2 restarted until it was.
+pub(crate) const RESTART_FILE: &str = "/var/lib/kiti/rke2/restart-pending";
 /// Prefix the tarball is extracted into (`bin/`, `lib/systemd/system/`, `share/`).
 pub(crate) const PREFIX: &str = "/usr/local";
 pub(crate) const BIN: &str = "/usr/local/bin/rke2";

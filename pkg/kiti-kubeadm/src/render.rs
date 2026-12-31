@@ -20,6 +20,9 @@ pub(crate) const JOIN_CONFIG: &str = "/etc/kiti/kubeadm/join.yaml";
 pub(crate) const VERSION_FILE: &str = "/etc/kiti/kubeadm/version";
 /// On a node from before `kubeadm init`/`join` until it succeeded.
 pub(crate) const STARTED_FILE: &str = "/etc/kiti/kubeadm/started";
+/// On a node from before a change that needs containerd or the kubelet
+/// restarted until they were.
+pub(crate) const RESTART_FILE: &str = "/etc/kiti/kubeadm/restart-pending";
 pub(crate) const CONTAINERD_CONFIG: &str = "/etc/containerd/config.toml";
 pub(crate) const KUBELET_UNIT: &str = "/etc/systemd/system/kubelet.service";
 pub(crate) const KUBELET_DROPIN: &str = "/etc/systemd/system/kubelet.service.d/10-kubeadm.conf";

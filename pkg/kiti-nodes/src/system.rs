@@ -192,6 +192,26 @@ pub fn proxy_dropin_path(unit: &str) -> String {
     format!("/etc/systemd/system/{unit}.service.d/http-proxy.conf")
 }
 
+/// Whether [`configure_proxy`] would change nothing.
+pub(crate) async fn proxy_configured(
+    r: &Remote,
+    dropin: Option<&secrecy::SecretString>,
+    units: &[&str],
+) -> Result<bool, NodesError> {
+    use secrecy::ExposeSecret as _;
+    for unit in units {
+        let path = proxy_dropin_path(unit);
+        let same = match dropin {
+            Some(d) => r.holds(&path, d.expose_secret().as_bytes(), 0o600).await?,
+            None => !r.exists(&path).await?,
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Give each of `units` the kit's proxy environment (`dropin`, from
 /// `kiti_day0::node_proxy_files`; it may hold the proxy login, so the
 /// file is 0600), or remove kiti's drop-in when the kit has no proxy.
