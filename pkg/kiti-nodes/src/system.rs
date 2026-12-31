@@ -5,7 +5,7 @@
 
 use kiti_exec::Cmd;
 
-use crate::{NodesError, Remote};
+use crate::{NodesError, PendingRestart, Remote};
 
 /// Marks the block kiti manages inside a file it shares with the OS.
 const BEGIN: &str = "# BEGIN kiti: spec.host.ntp";
@@ -79,6 +79,10 @@ pub fn timesyncd_conf(servers: &[String]) -> String {
     )
 }
 
+/// On a node from before the time configuration changes until the time
+/// service restarted (see [`PendingRestart`]).
+const NTP_RESTART_FILE: &str = "/var/lib/kiti/ntp-pending";
+
 /// Point the node's time daemon at `servers`: chrony when installed, else
 /// systemd-timesyncd, else chrony is installed from the node's package
 /// repositories. Idempotent; returns `None` when `servers` is empty, and
@@ -94,10 +98,12 @@ pub async fn configure_ntp(
         return Ok(Some((TimeSync::Chrony, done)));
     }
     if timesyncd_installed(r).await? {
-        let changed = r
+        let mut pending = PendingRestart::load(r, NTP_RESTART_FILE).await?;
+        let changed = pending
             .write(TIMESYNCD_DROPIN, timesyncd_conf(servers).as_bytes(), 0o644)
             .await?;
-        restart_if(r, "systemd-timesyncd", changed).await?;
+        restart_if(r, "systemd-timesyncd", pending.needed()).await?;
+        pending.done().await?;
         return Ok(Some((TimeSync::Timesyncd, changed)));
     }
     install_chrony(r).await?;
@@ -118,8 +124,10 @@ async fn chrony(r: &Remote, servers: &[String]) -> Result<Option<bool>, NodesErr
         };
         let current = String::from_utf8_lossy(&current);
         let want = chrony_conf(&current, servers);
-        let changed = want != current && r.write(path, want.as_bytes(), 0o644).await?;
-        restart_if(r, unit, changed).await?;
+        let mut pending = PendingRestart::load(r, NTP_RESTART_FILE).await?;
+        let changed = want != current && pending.write(path, want.as_bytes(), 0o644).await?;
+        restart_if(r, unit, pending.needed()).await?;
+        pending.done().await?;
         tracing::info!(node = %r.name, path, changed, "chrony configured");
         return Ok(Some(changed));
     }
@@ -135,9 +143,9 @@ async fn timesyncd_installed(r: &Remote) -> Result<bool, NodesError> {
     Ok(false)
 }
 
-async fn restart_if(r: &Remote, unit: &str, changed: bool) -> Result<(), NodesError> {
+async fn restart_if(r: &Remote, unit: &str, restart: bool) -> Result<(), NodesError> {
     r.systemctl(&["enable", "--quiet", unit]).await?;
-    if changed {
+    if restart {
         r.systemctl(&["restart", unit]).await?;
     } else if !r.is_active(unit).await? {
         r.systemctl(&["start", unit]).await?;
@@ -376,6 +384,8 @@ mod tests {
         files: Mutex<BTreeMap<String, (Vec<u8>, u32)>>,
         log: Mutex<Vec<String>>,
         installable: bool,
+        /// Commands holding this fail.
+        failing: Mutex<Option<&'static str>>,
     }
 
     fn ok(stdout: &str) -> Output {
@@ -404,6 +414,11 @@ mod tests {
             let argv: Vec<&str> = cmd.argv.iter().map(String::as_str).collect();
             self.log.lock().unwrap().push(argv.join(" "));
             let mut files = self.files.lock().unwrap();
+            if let Some(f) = *self.failing.lock().unwrap()
+                && argv.join(" ").contains(f)
+            {
+                return Ok(fail());
+            }
             Ok(match argv.as_slice() {
                 ["test", "-e", p] => {
                     if files.contains_key(*p) {
@@ -435,6 +450,13 @@ mod tests {
                         "/etc/chrony/chrony.conf".into(),
                         (b"pool x\n".to_vec(), 0o644),
                     );
+                    ok("")
+                }
+                ["sh", "-c", _, "sh", p] if p.starts_with('/') => {
+                    ok(if files.contains_key(*p) { "yes" } else { "no" })
+                }
+                ["rm", .., p] => {
+                    files.remove(*p);
                     ok("")
                 }
                 ["sh", "-c", ..] | ["systemctl", "is-active", ..] => fail(),
@@ -505,6 +527,34 @@ mod tests {
             log.contains(&"systemctl start chronyd".to_owned()),
             "{log:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn ntp_makes_up_for_an_interrupted_restart() {
+        let chrony = ("/etc/chrony.conf", "chronyd");
+        let timesyncd = ("/usr/lib/systemd/systemd-timesyncd", "systemd-timesyncd");
+        for (present, unit) in [chrony, timesyncd] {
+            let f = Arc::new(Fake::default());
+            f.files
+                .lock()
+                .unwrap()
+                .insert(present.into(), (Vec::new(), 0o644));
+            let r = remote(&f);
+            let s = servers(&["10.0.0.1"]);
+            // The configuration is written, then the restart does not happen.
+            *f.failing.lock().unwrap() = Some("systemctl restart");
+            assert!(configure_ntp(&r, &s).await.is_err());
+            *f.failing.lock().unwrap() = None;
+            take_log(&f);
+            let restart = format!("systemctl restart {unit}");
+            configure_ntp(&r, &s).await.unwrap();
+            let log = take_log(&f);
+            assert!(log.contains(&restart), "{log:?}");
+            // Once is enough.
+            configure_ntp(&r, &s).await.unwrap();
+            let log = take_log(&f);
+            assert!(!log.contains(&restart), "{log:?}");
+        }
     }
 
     #[tokio::test]
