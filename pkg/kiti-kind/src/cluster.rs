@@ -361,8 +361,9 @@ impl Kind {
 
     /// Delete the cluster and its files. Returns whether a cluster existed.
     /// Refuses a cluster of the same name that this workspace did not create.
-    pub async fn remove(&self) -> Result<bool, KindError> {
-        let bin = ensure_kind(&self.ws, &DownloaderOptions::default()).await?;
+    /// `download` fetches the `kind` binary if the workspace lacks it.
+    pub async fn remove(&self, download: &DownloaderOptions) -> Result<bool, KindError> {
+        let bin = ensure_kind(&self.ws, download).await?;
         let existed = self.exists(&bin).await?;
         if existed {
             if !self.config_path().exists() {

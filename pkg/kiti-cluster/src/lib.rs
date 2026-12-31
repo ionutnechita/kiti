@@ -443,7 +443,11 @@ pub async fn remove(
                     what: "remove single nodes",
                 });
             }
-            let existed = k.remove().await?;
+            // Not fatal: a cached `kind` needs no download.
+            let download = kiti_day0::download_options(&loaded.kit, &loaded.base_dir)
+                .inspect_err(|e| tracing::warn!(error = %e, "the kit's proxy is not used"))
+                .unwrap_or_default();
+            let existed = k.remove(&download).await?;
             Ok(ClusterReport {
                 cluster: k.name().to_owned(),
                 provider: "kind".into(),

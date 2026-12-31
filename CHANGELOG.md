@@ -96,6 +96,7 @@ All notable changes to this project are documented here. The format follows
   memory.
 - kubeadm: `cluster remove` reports `unchanged` when there was nothing to remove, instead of
   `removed` or `changed`.
+- KIND: `cluster remove` uses the kit's proxy when it has to download `kind`.
 
 ## [0.1.0] - 2026-12-25
 

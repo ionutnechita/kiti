@@ -880,7 +880,11 @@ impl Capi {
         self.ironic().down().await?;
         // An external management cluster is never deleted.
         if self.spec.management.is_none() {
-            existed |= self.mgmt()?.remove().await?;
+            // Not fatal: a cached `kind` needs no download.
+            let download = kiti_day0::download_options(&self.kit, self.ws.root())
+                .inspect_err(|e| tracing::warn!(error = %e, "the kit's proxy is not used"))
+                .unwrap_or_default();
+            existed |= self.mgmt()?.remove(&download).await?;
         }
         let all: Vec<&str> = self.nodes().iter().map(|n| n.name.as_str()).collect();
         hostkeys::unpin(self.ws.root(), &all)?;
