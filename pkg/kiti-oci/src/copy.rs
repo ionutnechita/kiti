@@ -19,7 +19,8 @@
 //! answer is final: from the registry, from its token server, from a proxy
 //! (which may refuse the login or report a bad gateway), or a TLS handshake
 //! that fails. A client remembers the registries that did not answer and
-//! does not wait for them again before accepting another mirrored tag.
+//! does not wait for them again before accepting another mirrored tag, until
+//! a request for an image that is not mirrored gets an answer.
 //!
 //! **Concurrent:** child manifests and blobs are processed concurrently; at
 //! most [`CopyOptions::concurrency`] blob transfers run at once. A blob
@@ -52,6 +53,7 @@ use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use kiti_artifact::Digest;
 use tokio::sync::{OnceCell, Semaphore};
+use url::Url;
 
 use crate::client::BlobBody;
 use crate::manifest::{Descriptor, ImageManifest, Manifest, ManifestKind, Platform};
@@ -177,7 +179,11 @@ impl Client {
                 tracing::warn!(source = %src, digest = %report.digest, "{MIRRORED_EARLIER}");
                 return Ok(report);
             }
-            match self.head_manifest(src).await {
+            let head = self.head_manifest(src).await;
+            if head.is_ok() {
+                self.unreachable().remove(src.registry());
+            }
+            match head {
                 Ok(Some(head)) => head.digest,
                 Ok(None) => {
                     return Err(OciError::NotFound {
@@ -185,7 +191,9 @@ impl Client {
                     });
                 }
                 Err(e) => {
-                    let Some(cause) = unreachable_cause(&e, src) else {
+                    let Some(cause) =
+                        unreachable_cause(&e, &self.base(src.registry(), src.api_host()))
+                    else {
                         return Err(e);
                     };
                     self.unreachable().insert(src.registry().to_owned());
@@ -578,17 +586,17 @@ impl Job<'_> {
 }
 
 /// The root cause of `e` when it means that nothing answered for the
-/// registry of `src`; `None` for everything else, so that a misconfiguration
-/// (a proxy login, a certificate) is reported and not taken for a missing
-/// network. A proxy's refusal does not say why, so 502 and 504 count as
+/// registry at `registry`; `None` for everything else, so that a
+/// misconfiguration (a proxy login, a certificate) is reported and not taken
+/// for a missing network. A proxy's refusal does not say why, so 502 and 504 count as
 /// answers like 403 and 407.
-fn unreachable_cause(e: &OciError, src: &Reference) -> Option<String> {
+fn unreachable_cause(e: &OciError, registry: &Url) -> Option<String> {
     use std::io::ErrorKind;
     let OciError::Transport { url, source } = e else {
         return None;
     };
     // Not the registry but its token server: the registry did answer.
-    if !url.contains(&format!("://{}/v2/", src.api_host())) {
+    if !url.starts_with(registry.as_str()) {
         return None;
     }
     let chain = || std::iter::successors(Some(source as &dyn std::error::Error), |e| e.source());

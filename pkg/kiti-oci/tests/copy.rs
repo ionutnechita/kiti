@@ -3,7 +3,7 @@
 //! and what counts as already mirrored.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -425,6 +425,11 @@ async fn only_silence_counts_as_unreachable() {
     for c in [client(&[&dh]), proxied(GONE, &dh)] {
         c.copy(&upstream, &tagged(&dh), &all).await.unwrap();
     }
+    // The scheme's default port may be written out.
+    proxied(GONE, &dh)
+        .copy(&tagged("registry.invalid:443"), &tagged(&dh), &all)
+        .await
+        .unwrap();
     // A proxy that answers, whatever it says.
     for answer in [
         "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n",
@@ -477,6 +482,60 @@ async fn an_unreachable_registry_is_waited_for_once() {
     // An image that is not mirrored still asks, and fails.
     copy("3").await.unwrap_err();
     assert!(connections.load(Ordering::SeqCst) > after_first);
+}
+
+#[tokio::test]
+async fn a_registry_that_answers_again_is_asked_again() {
+    let dst = mirrored().await;
+    let dh = host(&dst);
+    let up = Registry::default();
+    let new = {
+        let mut u = up.0.lock().unwrap();
+        let (new, _) = u.image("new");
+        u.tag("1", &new);
+        u.tag("3", &new);
+        new
+    };
+    let src = up.start().await;
+    // In front of the upstream: silent until `back`.
+    let back = Arc::new(AtomicBool::new(false));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = listener.local_addr().unwrap().to_string();
+    let (answers, upstream) = (back.clone(), host(&src));
+    tokio::spawn(async move {
+        let mut silent = Vec::new();
+        while let Ok((mut conn, _)) = listener.accept().await {
+            if !answers.load(Ordering::SeqCst) {
+                silent.push(conn);
+                continue;
+            }
+            let mut to = tokio::net::TcpStream::connect(&upstream).await.unwrap();
+            tokio::spawn(async move { tokio::io::copy_bidirectional(&mut conn, &mut to).await });
+        }
+    });
+    let c = Client::new(ClientOptions {
+        read_timeout: Duration::from_millis(500),
+        ..client(&[&front, &dh]).options().clone()
+    })
+    .unwrap();
+    let copy = async |tag: &str| {
+        let (src, dst) = (tagged(&front), tagged(&dh));
+        let all = CopyOptions::default();
+        c.copy(
+            &src.with_tag(tag).unwrap(),
+            &dst.with_tag(tag).unwrap(),
+            &all,
+        )
+        .await
+        .unwrap()
+        .digest
+        .to_string()
+    };
+    assert_ne!(copy("1").await, new);
+    back.store(true, Ordering::SeqCst);
+    // Not mirrored, so the upstream is asked; from then on, for every image.
+    assert_eq!(copy("3").await, new);
+    assert_eq!(copy("1").await, new);
 }
 
 #[tokio::test]

@@ -375,7 +375,7 @@ impl Client {
 
     // ---- URLs -----------------------------------------------------------
 
-    fn base(&self, registry: &str, api_host: &str) -> Url {
+    pub(crate) fn base(&self, registry: &str, api_host: &str) -> Url {
         let o = &self.inner.opts;
         let scheme = if o.plain_http.iter().any(|h| h == registry || h == api_host) {
             "http"
