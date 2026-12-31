@@ -156,6 +156,12 @@ All notable changes to this project are documented here. The format follows
 - `kiti os deprovision` keeps Ironic running while another node is being installed.
 - `kiti os provision` with nothing left to install restarts Ironic for a pending certificate,
   so `kiti pki rotate --finish` no longer needs `--force` on such a kit.
+- What an interrupted first `kiti service deploy` created is no longer forgotten: `kiti service
+  remove`, and deselecting the service, delete it. This also holds for extension sets and the
+  objects of a Cluster API cluster.
+- A first `kiti service deploy` that failed or was interrupted is repeated as an installation:
+  `post-install` hooks used to be skipped for good, and so was the pass through the service's
+  new admission webhooks. Until then `kiti service list` shows the service as `partly` installed.
 
 ## [0.1.0] - 2026-12-25
 

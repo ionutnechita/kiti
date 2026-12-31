@@ -148,7 +148,12 @@ pub enum ServiceError {
     Kube(#[from] kiti_kube::KubeError),
 
     #[error("hook {hook} failed: {reason}")]
-    #[diagnostic(code(kiti::service::hook), help("inspect the hook's pod logs"))]
+    #[diagnostic(
+        code(kiti::service::hook),
+        help(
+            "inspect the hook's pod logs. A failed Job that its delete policy leaves in place fails the next deploy too: delete it first"
+        )
+    )]
     HookFailed { hook: String, reason: String },
 
     #[error("cancelled")]

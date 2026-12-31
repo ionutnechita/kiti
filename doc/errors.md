@@ -403,7 +403,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::service::dependency` | service `{service}` depends on `{dependency}`, which is not selected | add `{dependency}` to `spec.services.selected` |
 | `kiti::service::executor` | service `{service}`, executor `{stage}`: {message} |  |
 | `kiti::service::extension` | service `{service}` is needed by `spec.extensions` but disabled | remove `enabled: false` for `{service}` or the extension that needs it |
-| `kiti::service::hook` | hook {hook} failed: {reason} | inspect the hook's pod logs |
+| `kiti::service::hook` | hook {hook} failed: {reason} | inspect the hook's pod logs. A failed Job that its delete policy leaves in place fails the next deploy too: delete it first |
 | `kiti::service::io` | cannot read {} |  |
 | `kiti::service::kubeconfig` | cannot read the cluster's kubeconfig ({what}) |  |
 | `kiti::service::no_ca` | the workspace has no CA for the `kiti-ca` issuer | run `kiti init` first |

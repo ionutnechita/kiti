@@ -19,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 use crate::access::ClusterAccess;
 use crate::deploy::{
     DeployOptions, DeployReport, KeptObject, Removal, Unchecked, delete_options, deploy_service,
-    inventory_for, is_installed, is_webhook_kind, reapply_through_webhooks, remove_service,
+    inventory_for, is_installed, is_webhook_kind, reapply_through_webhooks, recorded,
+    remove_service,
 };
 use crate::executor::{Stage, run_service_spec};
 use crate::extensions;
@@ -155,6 +156,8 @@ pub struct ServiceListing {
     pub selected: bool,
     /// `None` when the cluster was not reachable.
     pub installed: Option<bool>,
+    /// Its first deploy has not finished: the next one repeats it.
+    pub incomplete: bool,
 }
 
 /// Catalog entries (default versions), what the kit selects, and what the
@@ -176,8 +179,8 @@ pub async fn list(loaded: &LoadedKit) -> Result<Vec<ServiceListing>, ServiceErro
                 continue;
             }
             let pick = chosen.iter().find(|r| r.name() == s.name);
-            let installed = match &client {
-                Some(k) => is_installed(k, &s.name).await.ok(),
+            let record = match &client {
+                Some(k) => recorded(k, &s.name).await.ok(),
                 None => None,
             };
             out.push(ServiceListing {
@@ -186,7 +189,8 @@ pub async fn list(loaded: &LoadedKit) -> Result<Vec<ServiceListing>, ServiceErro
                 namespace: pick.map_or_else(|| s.namespace.clone(), |p| p.namespace.clone()),
                 description: s.description.clone(),
                 selected: pick.is_some(),
-                installed,
+                installed: record.as_ref().map(Option::is_some),
+                incomplete: record.flatten().is_some_and(|r| r.incomplete),
             });
         }
     }
@@ -602,7 +606,10 @@ pub async fn deploy(
         // A namespace shared by several services belongs to the first one
         // (a dependency, usually): removing a dependent keeps it.
         let own_namespace = !services[..i].iter().any(|s| s.namespace == svc.namespace);
-        let upgrade = is_installed(&client, svc.name()).await?;
+        // A first deploy that did not finish is repeated as an install.
+        let upgrade = recorded(&client, svc.name())
+            .await?
+            .is_some_and(|r| !r.incomplete);
         let RenderedService { objects, pre, post } =
             render_live(loaded, svc, &client, &caps, upgrade).await?;
         let mut objects = objects;
@@ -652,8 +659,11 @@ pub async fn deploy(
         let new_webhooks = report.new_webhooks;
         deployed.push(report);
         run_hooks(&client, svc, &post, &opts).await?;
-        if let Some(objects) = again.filter(|_| new_webhooks) {
+        if let Some(objects) = again.filter(|_| new_webhooks || !upgrade) {
             reapply_through_webhooks(&client, svc, objects, &opts).await?;
+        }
+        if !dry_run && !upgrade {
+            client.complete_set(&inventory_for(svc.name())?).await?;
         }
         if !dry_run && let Some(spec) = svc.entry.executor.as_ref().and_then(|e| e.deploy.as_ref())
         {
@@ -865,6 +875,9 @@ pub async fn remove(loaded: &LoadedKit, name: &str) -> Result<Option<Removal>, S
 
 #[cfg(test)]
 mod hook_tests;
+
+#[cfg(test)]
+mod install_tests;
 
 #[cfg(test)]
 mod preview_tests;

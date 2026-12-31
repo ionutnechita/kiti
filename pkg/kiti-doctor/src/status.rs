@@ -165,7 +165,8 @@ pub struct SetStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
     pub objects: usize,
-    /// Every `Deployment`, `StatefulSet` and `DaemonSet` rolled out.
+    /// Every `Deployment`, `StatefulSet` and `DaemonSet` rolled out, and the
+    /// first deploy went through to its end.
     pub ready: bool,
     pub pending: Vec<String>,
 }
@@ -578,11 +579,12 @@ async fn set_status(
     expected_version: Option<String>,
 ) -> Result<SetStatus, String> {
     let inv = Inventory::new(name).map_err(|e| err_line(&e))?;
-    let refs = client
-        .inventory_objects(&inv)
+    let record = client
+        .inventory_record(&inv)
         .await
-        .map_err(|e| err_line(&e))?
-        .unwrap_or_default();
+        .map_err(|e| err_line(&e))?;
+    let incomplete = record.as_ref().is_some_and(|r| r.incomplete);
+    let refs = record.map(|r| r.objects).unwrap_or_default();
     let workloads: Vec<_> = refs
         .iter()
         .filter(|r| matches!(r.kind.as_str(), "Deployment" | "StatefulSet" | "DaemonSet"))
@@ -602,6 +604,9 @@ async fn set_status(
     // version wins when any object carries it.
     let mut versions = Vec::new();
     let mut pending = Vec::new();
+    if incomplete {
+        pending.push("its first deploy has not finished: run `kiti service deploy`".to_owned());
+    }
     for (r, got) in fetched {
         let is_workload = workloads.contains(r);
         match got {

@@ -3,7 +3,8 @@
 
 use kiti_kube::{
     ApplyAction, ApplyOptions, ApplySetOptions, ApplySetReport, DeleteAction, DeleteOptions,
-    DeleteResult, DynamicObject, Expected, Inventory, KubeClient, ObjectRef, Planned, WaitOptions,
+    DeleteResult, DynamicObject, Expected, Inventory, InventoryRecord, KubeClient, ObjectRef,
+    Planned, WaitOptions,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -125,7 +126,8 @@ pub(crate) fn is_webhook_kind(kind: &str) -> bool {
 /// prune what the previous version had and this one has not, then wait
 /// until every workload is ready. With `own_namespace` the service's
 /// namespace joins the set (unless the chart has it or it is a system
-/// namespace).
+/// namespace). A first installation stays incomplete in the set's record
+/// until [`KubeClient::complete_set`]: hooks may follow.
 pub async fn deploy_service(
     client: &KubeClient,
     svc: &ResolvedService,
@@ -154,8 +156,7 @@ pub async fn deploy_service(
         &inventory_for(svc.name())?,
         &svc.namespace,
         objects,
-        Some(svc.timeout),
-        false,
+        SetOf::Service(svc.timeout),
         opts,
     )
     .await?;
@@ -166,20 +167,29 @@ pub async fn deploy_service(
     })
 }
 
+/// Whose objects a set holds.
+#[derive(Clone, Copy)]
+pub(crate) enum SetOf {
+    /// A service, with the time its objects have to become ready. Applying
+    /// them does not finish its first installation: hooks may follow.
+    Service(std::time::Duration),
+    /// An extension.
+    Extension,
+}
+
 /// Apply `objects` as the set `inventory` (default namespace `namespace`),
-/// prune, then wait up to `timeout` for every object to be ready (no wait
-/// without one). `strict`: refuse fields the objects' schemas do not know
-/// (objects kiti renders). `service` and `version` of the report are left
-/// empty.
+/// prune, then wait for a service's objects to be ready. `service` and
+/// `version` of the report are left empty.
 pub(crate) async fn apply_inventory(
     client: &KubeClient,
     inventory: &Inventory,
     namespace: &str,
     objects: Vec<DynamicObject>,
-    timeout: Option<std::time::Duration>,
-    strict: bool,
+    what: SetOf,
     opts: &DeployOptions,
 ) -> Result<DeployReport, ServiceError> {
+    // kiti renders these: a field their schemas do not know is a bug.
+    let strict = matches!(what, SetOf::Extension);
     let mut planned = opts.planned.clone();
     // Extension objects: their CRDs may not exist yet, or be older.
     planned.skip_refused = strict;
@@ -192,6 +202,7 @@ pub(crate) async fn apply_inventory(
             ..ApplyOptions::default()
         },
         prune: true,
+        more_to_come: matches!(what, SetOf::Service(_)),
         delete: DeleteOptions {
             expected: opts.expected.clone(),
             ..delete_options(opts.cancel.as_ref())
@@ -220,8 +231,9 @@ pub(crate) async fn apply_inventory(
                 && matches!(r.action, ApplyAction::Created | ApplyAction::Configured)
         }),
     };
-    let Some(timeout) = timeout.filter(|_| !opts.dry_run) else {
-        return Ok(out);
+    let timeout = match what {
+        SetOf::Service(timeout) if !opts.dry_run => timeout,
+        _ => return Ok(out),
     };
     let refs: Vec<ObjectRef> = report.applied.iter().map(|r| r.object.clone()).collect();
     let mut wait = WaitOptions::with_timeout(timeout);
@@ -278,6 +290,7 @@ pub(crate) async fn reapply_through_webhooks(
             ..ApplyOptions::default()
         },
         prune: false,
+        more_to_come: true,
         ..ApplySetOptions::default()
     };
     let changed: Vec<ObjectRef> = client
@@ -301,12 +314,19 @@ pub(crate) async fn reapply_through_webhooks(
     Ok(())
 }
 
-/// Whether `service` is installed (has an apply-set record).
+/// Whether `service` is installed (has an apply-set record), if only in
+/// part: there may be something to remove.
 pub async fn is_installed(client: &KubeClient, service: &str) -> Result<bool, ServiceError> {
-    Ok(client
-        .inventory_objects(&inventory_for(service)?)
-        .await?
-        .is_some())
+    Ok(recorded(client, service).await?.is_some())
+}
+
+/// The apply-set record of `service`. It is incomplete until a first deploy
+/// went through to the end.
+pub(crate) async fn recorded(
+    client: &KubeClient,
+    service: &str,
+) -> Result<Option<InventoryRecord>, ServiceError> {
+    Ok(client.inventory_record(&inventory_for(service)?).await?)
 }
 
 /// Delete everything the service installed; `None` when it was not

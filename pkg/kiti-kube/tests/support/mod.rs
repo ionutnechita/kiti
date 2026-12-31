@@ -31,6 +31,12 @@ const KINDS: &[(&str, &str, &str, bool)] = &[
     ("v1", "pods", "Pod", true),
     ("v1", "serviceaccounts", "ServiceAccount", true),
     ("batch/v1", "jobs", "Job", true),
+    (
+        "admissionregistration.k8s.io/v1",
+        "validatingwebhookconfigurations",
+        "ValidatingWebhookConfiguration",
+        false,
+    ),
     // Computed: can be read, not deleted.
     ("metrics.k8s.io/v1beta1", "pods", "PodMetrics", true),
     (
@@ -66,6 +72,9 @@ struct State {
     statuses: BTreeMap<String, Value>,
     /// Error codes that applying returns, by URL path.
     patch_errors: BTreeMap<String, u16>,
+    /// URL paths whose `PATCH` is carried out but not answered, and how many
+    /// are still answered before that.
+    hanging: BTreeMap<String, usize>,
     /// Every request that was not a `GET`: method, path and query.
     writes: Vec<(String, String, String)>,
     /// URL paths of `DELETE` requests that found an object, in order.
@@ -318,7 +327,16 @@ impl Respond for Handler {
                     .set_body_json(v)
                     .set_delay(state.list_delay * len)
             }
-            Some(v) => ResponseTemplate::new(200).set_body_json(v),
+            Some(v) => {
+                let hangs = req.method.as_str() == "PATCH"
+                    && state.hanging.get_mut(path).is_some_and(|left| {
+                        let hangs = *left == 0;
+                        *left = left.saturating_sub(1);
+                        hangs
+                    });
+                let delay = Duration::from_secs(if hangs { 3600 } else { 0 });
+                ResponseTemplate::new(200).set_body_json(v).set_delay(delay)
+            }
             None => failure(404, "NotFound", &format!("{path} not found")),
         }
     }
@@ -409,6 +427,43 @@ impl FakeApi {
 
     pub fn exists(&self, path: &str) -> bool {
         self.state().objects.contains_key(path)
+    }
+
+    /// Applying `path` works, but is never answered.
+    pub fn hang(&self, path: &str) {
+        self.hang_after(path, 0);
+    }
+
+    /// Like [`hang`](Self::hang), after `answered` more applies.
+    pub fn hang_after(&self, path: &str, answered: usize) {
+        self.state().hanging.insert(path.to_owned(), answered);
+    }
+
+    /// Every request is answered, and every apply accepted, again.
+    pub fn recover(&self) {
+        let mut state = self.state();
+        state.hanging.clear();
+        state.patch_errors.clear();
+    }
+
+    /// Runs `work` until the object at `path` exists, then drops it, as if
+    /// kiti were killed there (with [`hang`](Self::hang): exactly there).
+    pub async fn killed_at<T: std::fmt::Debug>(&self, path: &str, work: impl Future<Output = T>) {
+        let created = async {
+            while !self.exists(path) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            r = work => panic!("ended before {path} was applied: {r:?}"),
+            () = created => {}
+            () = tokio::time::sleep(Duration::from_secs(20)) => panic!("{path} never applied"),
+        }
+    }
+
+    /// The object at `path`.
+    pub fn object(&self, path: &str) -> Value {
+        self.state().objects[path].clone()
     }
 
     /// Applying `path` fails with `code`.

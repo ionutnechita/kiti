@@ -4,10 +4,12 @@
 //! Every object of a set carries `app.kubernetes.io/managed-by: kiti` and
 //! `kiti.dev/inventory: <name>`. The set's members are recorded in a
 //! `ConfigMap` `kiti-inventory-<name>` (key `objects`, a JSON list of
-//! [`ObjectRef`]s). A `ConfigMap` rather than a `Secret`: the record holds only
-//! object references, nothing sensitive, so it stays readable with ordinary
-//! RBAC and plain `kubectl get` while debugging, and no Secret read access is
-//! needed just to prune.
+//! [`ObjectRef`]s) before they are applied. The record of a set whose first
+//! installation has not finished is annotated `kiti.dev/incomplete`. A
+//! `ConfigMap` rather than a `Secret`: the record holds only object
+//! references, nothing sensitive, so it stays readable with ordinary RBAC and
+//! plain `kubectl get` while debugging, and no Secret read access is needed
+//! just to prune.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +42,8 @@ pub const SYSTEM_NAMESPACES: &[&str] =
     &["default", "kube-system", "kube-public", "kube-node-lease"];
 const RECORD_PREFIX: &str = "kiti-inventory-";
 const RECORD_KEY: &str = "objects";
+/// Annotation of a record whose set was never installed completely.
+const INCOMPLETE_ANNOTATION: &str = "kiti.dev/incomplete";
 /// Annotation with which a chart asks to leave an object in place.
 const RESOURCE_POLICY: &str = "helm.sh/resource-policy";
 
@@ -187,6 +191,15 @@ pub struct DeleteResult {
     pub action: DeleteAction,
 }
 
+/// What is recorded about a set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryRecord {
+    /// The members, with those planned but not (yet) applied.
+    pub objects: Vec<ObjectRef>,
+    /// The first installation has not finished. Upgrades leave this `false`.
+    pub incomplete: bool,
+}
+
 /// Options for [`KubeClient::apply_set`].
 #[derive(Debug, Clone, Default)]
 pub struct ApplySetOptions {
@@ -194,6 +207,10 @@ pub struct ApplySetOptions {
     pub apply: ApplyOptions,
     /// Delete members of the previous set that are not in this one.
     pub prune: bool,
+    /// Applying the objects does not finish the first installation of the
+    /// set: its record stays incomplete until
+    /// [`complete_set`](KubeClient::complete_set).
+    pub more_to_come: bool,
     /// How pruned objects are deleted.
     pub delete: DeleteOptions,
 }
@@ -222,10 +239,33 @@ pub(crate) fn prune_candidates(previous: &[ObjectRef], current: &[ObjectRef]) ->
         .collect()
 }
 
+/// `(group, kind)` of the refs without a namespace: cluster-scoped kinds.
+fn cluster_scoped<'a>(
+    refs: impl IntoIterator<Item = &'a ObjectRef>,
+) -> BTreeSet<(&'a str, &'a str)> {
+    refs.into_iter()
+        .filter(|r| r.namespace.is_none())
+        .map(|r| (r.group.as_str(), r.kind.as_str()))
+        .collect()
+}
+
+/// `r`, without a namespace if its kind is in `cluster`: a member recorded
+/// before its kind was served has the default one, on a guess
+/// ([`KubeClient::planned_refs`]).
+fn settled(r: &ObjectRef, cluster: &BTreeSet<(&str, &str)>) -> ObjectRef {
+    let mut r = r.clone();
+    if cluster.contains(&(r.group.as_str(), r.kind.as_str())) {
+        r.namespace = None;
+    }
+    r
+}
+
 /// Sorted, de-duplicated union (later entries win on version changes).
-fn union(a: &[ObjectRef], b: &[ObjectRef]) -> Vec<ObjectRef> {
+/// `fresh`, one of the two, tells which kinds are cluster-scoped now.
+fn union(a: &[ObjectRef], b: &[ObjectRef], fresh: &[ObjectRef]) -> Vec<ObjectRef> {
+    let cluster = cluster_scoped(fresh);
     let mut map = BTreeMap::new();
-    for r in a.iter().chain(b) {
+    for r in a.iter().chain(b).map(|r| settled(r, &cluster)) {
         map.insert(
             (
                 r.group.clone(),
@@ -233,7 +273,7 @@ fn union(a: &[ObjectRef], b: &[ObjectRef]) -> Vec<ObjectRef> {
                 r.namespace.clone(),
                 r.name.clone(),
             ),
-            r.clone(),
+            r,
         );
     }
     map.into_values().collect()
@@ -365,7 +405,7 @@ fn encode_record(refs: &[ObjectRef]) -> String {
     serde_json::to_string_pretty(refs).expect("object refs always serialize")
 }
 
-fn decode_record(inv: &Inventory, cm: &ConfigMap) -> Result<Vec<ObjectRef>, KubeError> {
+fn decode_record(inv: &Inventory, cm: &ConfigMap) -> Result<InventoryRecord, KubeError> {
     let corrupt = |reason: String| KubeError::InventoryCorrupt {
         namespace: inv.namespace.clone(),
         name: inv.record_name(),
@@ -376,7 +416,15 @@ fn decode_record(inv: &Inventory, cm: &ConfigMap) -> Result<Vec<ObjectRef>, Kube
         .as_ref()
         .and_then(|d| d.get(RECORD_KEY))
         .ok_or_else(|| corrupt(format!("missing data key `{RECORD_KEY}`")))?;
-    serde_json::from_str(text).map_err(|e| corrupt(e.to_string()))
+    Ok(InventoryRecord {
+        objects: serde_json::from_str(text).map_err(|e| corrupt(e.to_string()))?,
+        // Records of kiti 0.1.0 have no mark: they count as complete.
+        incomplete: cm
+            .metadata
+            .annotations
+            .as_ref()
+            .is_some_and(|a| a.contains_key(INCOMPLETE_ANNOTATION)),
+    })
 }
 
 impl KubeClient {
@@ -389,6 +437,14 @@ impl KubeClient {
         &self,
         inv: &Inventory,
     ) -> Result<Option<Vec<ObjectRef>>, KubeError> {
+        Ok(self.inventory_record(inv).await?.map(|r| r.objects))
+    }
+
+    /// The record of `inv`, if there is one.
+    pub async fn inventory_record(
+        &self,
+        inv: &Inventory,
+    ) -> Result<Option<InventoryRecord>, KubeError> {
         let target = format!("ConfigMap {}/{}", inv.namespace, inv.record_name());
         let cm = self
             .record_api(inv)
@@ -419,7 +475,12 @@ impl KubeClient {
             .collect())
     }
 
-    async fn write_record(&self, inv: &Inventory, refs: &[ObjectRef]) -> Result<(), KubeError> {
+    async fn write_record(
+        &self,
+        inv: &Inventory,
+        refs: &[ObjectRef],
+        incomplete: bool,
+    ) -> Result<(), KubeError> {
         let cm = ConfigMap {
             metadata: ObjectMeta {
                 name: Some(inv.record_name()),
@@ -428,6 +489,10 @@ impl KubeClient {
                     (MANAGED_BY_LABEL.to_owned(), MANAGED_BY_VALUE.to_owned()),
                     (INVENTORY_LABEL.to_owned(), inv.name.clone()),
                 ])),
+                // Left out, server-side apply removes it.
+                annotations: incomplete.then(|| {
+                    BTreeMap::from([(INCOMPLETE_ANNOTATION.to_owned(), "true".to_owned())])
+                }),
                 ..ObjectMeta::default()
             },
             data: Some(BTreeMap::from([(
@@ -450,12 +515,57 @@ impl KubeClient {
         Ok(())
     }
 
+    /// Adds `planned` to the record of `inv`, before they are applied: an
+    /// interrupted run then never forgets an object. Without a record, starts
+    /// an incomplete one. Returns the record as it is now.
+    ///
+    /// Members that are never created, or turn out to belong to somebody
+    /// else, do no harm: only objects labelled as the set's are deleted.
+    pub async fn record_planned(
+        &self,
+        inv: &Inventory,
+        planned: &[ObjectRef],
+    ) -> Result<InventoryRecord, KubeError> {
+        let previous = self.inventory_record(inv).await?;
+        self.extend_record(inv, previous, planned).await
+    }
+
+    async fn extend_record(
+        &self,
+        inv: &Inventory,
+        previous: Option<InventoryRecord>,
+        planned: &[ObjectRef],
+    ) -> Result<InventoryRecord, KubeError> {
+        let old = previous.as_ref().map_or(&[][..], |r| &r.objects);
+        let next = InventoryRecord {
+            // Until it is applied, a member is served in the version it has.
+            objects: union(planned, old, planned),
+            incomplete: previous.as_ref().is_none_or(|r| r.incomplete),
+        };
+        let known = previous.is_some() && prune_candidates(planned, old).is_empty();
+        if !known {
+            self.write_record(inv, &next.objects, next.incomplete)
+                .await?;
+        }
+        Ok(next)
+    }
+
+    /// Marks the set `inv` as completely installed, after an
+    /// [`apply_set`](Self::apply_set) with
+    /// [`more_to_come`](ApplySetOptions::more_to_come).
+    pub async fn complete_set(&self, inv: &Inventory) -> Result<(), KubeError> {
+        match self.inventory_record(inv).await? {
+            Some(r) if r.incomplete => self.write_record(inv, &r.objects, false).await,
+            _ => Ok(()),
+        }
+    }
+
     /// Applies `objects` as the set `inv` and, with `prune`, deletes members
     /// of the previous set that are no longer present.
     ///
-    /// The record is updated to the union of old and new members *before*
-    /// pruning (also when applying fails half-way), so an interrupted run never
-    /// forgets an object; after a successful prune it holds exactly the new set.
+    /// The union of old and new members is recorded *before* anything is
+    /// applied, so an interrupted run never forgets an object; after a
+    /// successful prune the record holds exactly the new set.
     /// An object is pruned only if it still carries this set's inventory
     /// label: objects taken over by another set are kept, and so are those
     /// annotated `helm.sh/resource-policy: keep` (see
@@ -467,18 +577,46 @@ impl KubeClient {
         objects: Vec<DynamicObject>,
         opts: &ApplySetOptions,
     ) -> Result<ApplySetReport, KubeError> {
-        let previous = self.inventory_objects(inv).await?.unwrap_or_default();
+        let recorded = self.inventory_record(inv).await?;
+        let previous = recorded
+            .as_ref()
+            .map(|r| r.objects.clone())
+            .unwrap_or_default();
+        let mut record = InventoryRecord {
+            objects: Vec::new(),
+            incomplete: false,
+        };
+        if !opts.apply.dry_run {
+            let planned = self.planned_refs(&objects, &opts.apply).await?;
+            record = self.extend_record(inv, recorded, &planned).await?;
+        }
         let mut report = ApplySetReport::default();
         let outcome = self
             .apply_into(objects, Some(&inv.name), &opts.apply, &mut report.applied)
             .await;
         let current: Vec<ObjectRef> = report.applied.iter().map(|a| a.object.clone()).collect();
+        let incomplete = record.incomplete && (opts.more_to_come || outcome.is_err());
         if !opts.apply.dry_run {
-            self.write_record(inv, &union(&previous, &current)).await?;
+            let written = self
+                .write_record(inv, &union(&record.objects, &current, &current), incomplete)
+                .await;
+            if let (Err(_), Err(error)) = (&outcome, &written) {
+                // The members are recorded already, some perhaps in an older version.
+                tracing::warn!(inventory = %inv.name, %error, "cannot update the record");
+            } else {
+                written?;
+            }
         }
         outcome?;
 
         if opts.prune {
+            // What a dry run skipped may lack a namespace for other reasons.
+            let checked = report
+                .applied
+                .iter()
+                .filter(|a| !matches!(a.action, ApplyAction::DryRunSkipped(_)));
+            let cluster = cluster_scoped(checked.map(|a| &a.object));
+            let previous: Vec<_> = previous.iter().map(|r| settled(r, &cluster)).collect();
             let mut stale = prune_candidates(&previous, &current);
             // A dry run does not know the scope of a kind not served yet, so
             // the namespace of such an object may be missing.
@@ -506,7 +644,7 @@ impl KubeClient {
             if !delete.dry_run {
                 // Kept objects (adopted by another set, or by their resource
                 // policy) leave this record too.
-                self.write_record(inv, &current).await?;
+                self.write_record(inv, &current, incomplete).await?;
             }
         }
         Ok(report)
@@ -872,12 +1010,18 @@ impl KubeClient {
         if r.is_namespace() && SYSTEM_NAMESPACES.contains(&r.name.as_str()) {
             return Ok(DeleteAction::Kept("system namespace".into()));
         }
-        if opts.dry_run && opts.expected.is_deleted(r) {
-            return Ok(DeleteAction::NotFound);
-        }
         let Some(kind) = self.resolve_opt(&r.gvk()).await? else {
             return Ok(DeleteAction::NotFound);
         };
+        // The recorded namespace may be a guess (see `settled`).
+        let mut r = r.clone();
+        if !kind.namespaced() {
+            r.namespace = None;
+        }
+        let r = &r;
+        if opts.dry_run && opts.expected.is_deleted(r) {
+            return Ok(DeleteAction::NotFound);
+        }
         let api = self.api_for(&kind, r.namespace.as_deref());
         let Some(existing) = Self::not_found_ok(api.get_opt(&r.name).await, "get", r)?.flatten()
         else {
@@ -888,7 +1032,7 @@ impl KubeClient {
             if label != Some(owner) {
                 let reason = match label {
                     Some(other) => format!("now belongs to inventory `{other}`"),
-                    None => format!("no longer labelled {INVENTORY_LABEL}={owner}"),
+                    None => format!("not labelled {INVENTORY_LABEL}={owner}"),
                 };
                 tracing::info!(object = %r, %reason, "not pruning");
                 return Ok(DeleteAction::Kept(reason));
@@ -1004,6 +1148,7 @@ mod tests {
                 r("example.com/v1", "Widget", Some("a"), "w"),
                 r("v1", "Namespace", None, "a"),
             ],
+            &[],
         );
         assert_eq!(u.len(), 2);
         assert!(u.iter().any(|x| x.version == "v1" && x.kind == "Widget"));
@@ -1089,7 +1234,9 @@ mod tests {
             )])),
             ..ConfigMap::default()
         };
-        assert_eq!(decode_record(&inv, &cm).unwrap(), refs);
+        let record = decode_record(&inv, &cm).unwrap();
+        assert_eq!(record.objects, refs);
+        assert!(!record.incomplete);
         let bad = ConfigMap::default();
         assert!(matches!(
             decode_record(&inv, &bad),

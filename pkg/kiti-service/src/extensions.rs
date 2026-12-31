@@ -10,7 +10,9 @@ use kiti_extensions::ObjectSet;
 use kiti_kube::{DeleteOptions, DynamicObject, Inventory, KubeClient};
 
 use crate::ServiceError;
-use crate::deploy::{DeployOptions, DeployReport, Removal, apply_inventory, remove_inventory};
+use crate::deploy::{
+    DeployOptions, DeployReport, Removal, SetOf, apply_inventory, remove_inventory,
+};
 
 /// How long to retry applying an extension's objects: right after an
 /// operator is ready its admission webhooks may still be starting.
@@ -90,7 +92,7 @@ pub(crate) async fn apply_set(
             .iter()
             .map(|o| serde_json::from_value(o.clone()).expect("rendered objects are objects"))
             .collect();
-        match apply_inventory(client, &inv, namespace, objects, None, true, opts).await {
+        match apply_inventory(client, &inv, namespace, objects, SetOf::Extension, opts).await {
             Ok(r) => {
                 return Ok(DeployReport {
                     service: inv.name().to_owned(),

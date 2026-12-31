@@ -259,6 +259,11 @@ pub(crate) async fn issue_certificates(
     if opts.dry_run {
         return Ok(objects);
     }
+    let planned = objects
+        .iter()
+        .map(ObjectRef::from_object)
+        .collect::<Result<Vec<_>, _>>()?;
+    client.record_planned(&inventory, &planned).await?;
     let apply = ApplyOptions {
         default_namespace: Some(svc.namespace.clone()),
         strict: true,

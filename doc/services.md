@@ -321,6 +321,19 @@ For each service, dependencies first:
    they went past them). kube-prometheus-stack's PrometheusRules, for example,
    get checked by the operator's webhook.
 
+The apply set is recorded before its objects are applied, so what an
+interrupted deploy created is found by the next one, by `kiti service remove`,
+and when the service is deselected. Only objects that carry the set's label are
+deleted, whatever the record says. Until a first deploy went through step 5, it
+is not finished: the next one runs the install hooks (not the upgrade hooks) and
+step 5 again, `kiti service list` shows the service as `partly` installed
+(`-o json`: `incomplete`) and `kiti status` as not ready. A hook that has
+succeeded runs again too, unless its delete policy leaves the completed Job in
+place. A failed Job that its delete policy leaves in place fails the next deploy
+too: delete it first. A chart that creates a random password in an install hook
+gets a new one when a failed first install is repeated. An upgrade that fails is
+repeated as an upgrade.
+
 An object counts as `configured` only when its content changed. If only
 `managedFields` were rewritten (another manager, such as cert-manager's CA
 injector, applied after kiti), it counts as unchanged, so a deploy with nothing

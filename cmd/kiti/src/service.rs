@@ -26,6 +26,7 @@ pub(crate) async fn run(cmd: &ServiceCommand, output: Output) -> miette::Result<
             );
             for s in &list {
                 let installed = match s.installed {
+                    Some(true) if s.incomplete => "partly",
                     Some(true) => "yes",
                     Some(false) => "no",
                     None => "?",

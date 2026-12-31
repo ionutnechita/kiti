@@ -91,7 +91,8 @@ Sections:
 - **services** (cluster reachable): every deployed apply set
   (`svc-<service>`, `ext-<extension>`) with chart version, object count and
   readiness (Deployments, StatefulSets, DaemonSets rolled out, otherwise what
-  is pending); `missing` (selected but not deployed) and `extra` (deployed but
+  is pending; a service whose first deploy has not finished is not ready either);
+  `missing` (selected but not deployed) and `extra` (deployed but
   no longer selected).
 - **workflows**: each `.kiti/run/workflows/<name>.json`: ok, which steps
   failed, or `unfinished` when the last run was interrupted or is still

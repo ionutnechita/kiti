@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Server-side apply of object batches.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use kube::api::{DynamicObject, Patch, PatchParams, ValidationDirective};
 
@@ -310,6 +313,47 @@ impl KubeClient {
             }
         }
         Ok(())
+    }
+
+    /// The refs `objects` will have once applied: the default namespace
+    /// filled in for namespaced kinds, none for cluster-scoped ones.
+    pub(crate) async fn planned_refs(
+        &self,
+        objects: &[DynamicObject],
+        opts: &ApplyOptions,
+    ) -> Result<Vec<ObjectRef>, KubeError> {
+        // Kinds the batch defines may not be served yet.
+        let mut scopes: BTreeMap<_, bool> = BTreeMap::new();
+        for obj in objects {
+            if ObjectRef::from_object(obj)?.is_crd()
+                && let Some(kind) = crd_provides(obj)
+            {
+                scopes.insert(kind, obj.data["spec"]["scope"] != "Cluster");
+            }
+        }
+        let mut refs = Vec::with_capacity(objects.len());
+        for obj in objects {
+            let mut r = ObjectRef::from_object(obj)?;
+            let key = (r.group.clone(), r.kind.clone());
+            let namespaced = if let Some(n) = scopes.get(&key) {
+                *n
+            } else {
+                // Not served yet: a guess, which the record drops once
+                // objects of the kind are applied without a namespace.
+                let kind = self.resolve_opt(&r.gvk()).await?;
+                let n = kind.is_none_or(|k| k.namespaced());
+                scopes.insert(key, n);
+                n
+            };
+            if !namespaced {
+                r.namespace = None;
+            } else if r.namespace.as_deref().is_none_or(str::is_empty) {
+                let ns = opts.default_namespace.as_deref();
+                r.namespace = Some(ns.unwrap_or_else(|| self.default_namespace()).to_owned());
+            }
+            refs.push(r);
+        }
+        Ok(refs)
     }
 
     /// Whether the server serves `group` and `kind` in any version.

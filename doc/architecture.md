@@ -104,7 +104,8 @@ relies on `kiti-gotmpl`, a compatible engine, and implements chart loading (v2, 
 library charts, `crds/`, OCI and HTTP repos), values merging and render.
 Install, upgrade and removal are not Helm's: the rendered objects are applied server-side
 as an apply set with prune, recorded in a `ConfigMap` (`kiti-inventory-svc-<name>` in
-`kube-system`), with the chart's install and upgrade hooks and typed readiness waits.
+`kube-system`) before they are applied, with the chart's install and upgrade hooks and
+typed readiness waits.
 kiti stores no Helm release (so `helm list` does not show its services), has no rollback
 and does not run delete, rollback or test hooks.
 Correctness is checked with golden tests against `helm template` on reference charts.
