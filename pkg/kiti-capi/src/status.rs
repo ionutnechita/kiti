@@ -18,7 +18,7 @@ pub enum Progress {
     Failed { object: String, reason: String },
 }
 
-fn name(o: &Value) -> &str {
+pub(crate) fn name(o: &Value) -> &str {
     o.pointer("/metadata/name")
         .and_then(Value::as_str)
         .unwrap_or("?")

@@ -52,6 +52,58 @@ pub enum CapiError {
     )]
     EvenControlPlanes(usize),
 
+    #[error("the cluster has hosts the kit no longer lists: {}", hosts.join(", "))]
+    #[diagnostic(
+        code(kiti::capi::unlisted_hosts),
+        help(
+            "a node is removed while the kit still lists it: put the entries back into `spec.nodes`, run `kiti cluster remove --node {}`, then delete them from the kit. Scaling down without that could deprovision another host",
+            hosts.join(" --node ")
+        )
+    )]
+    UnlistedHosts { hosts: Vec<String> },
+
+    #[error(
+        "the kit has {target} {role} nodes for a cluster of {live}: building would remove machines"
+    )]
+    #[diagnostic(
+        code(kiti::capi::fewer_nodes),
+        help(
+            "`kiti cluster build` never removes a node, and a node keeps the role it was installed with: put the kit back, run `kiti cluster remove --node` for each node to remove or to give another role, then change the kit and build. If a host was deleted by hand, see \"A machine that never gets a host\" in doc/clusters.md"
+        )
+    )]
+    FewerNodes {
+        role: &'static str,
+        live: usize,
+        target: usize,
+    },
+
+    #[error(
+        "the cluster asks for {live} {role} machines and the nodes that stay are {target}, but {marked} would be marked for deletion: Cluster API would pick others"
+    )]
+    #[diagnostic(
+        code(kiti::capi::scale_down),
+        help(
+            "finish an interrupted `kiti cluster remove --node` or `kiti cluster build` first, or wait until a rollout has finished; every node must still have its BareMetalHost and the role it was installed with. If one has no host, see \"A machine that never gets a host\" in doc/clusters.md"
+        )
+    )]
+    ScaleDown {
+        role: &'static str,
+        live: usize,
+        target: usize,
+        marked: usize,
+    },
+
+    #[error(
+        "Machine `{machine}` (node {node}) is already marked for deletion: scaling down would remove it too, or instead"
+    )]
+    #[diagnostic(
+        code(kiti::capi::marked_machine),
+        help(
+            "finish its removal with `kiti cluster remove --node`, or take the mark back in the management cluster: `kubectl annotate machine {machine} cluster.x-k8s.io/delete-machine-`"
+        )
+    )]
+    MarkedMachine { machine: String, node: String },
+
     #[error("{provider}: manifest needs variables without a value: {names}")]
     #[diagnostic(code(kiti::capi::variables))]
     Variables {

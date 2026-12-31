@@ -23,6 +23,8 @@
 mod error;
 mod fetch;
 pub mod hostkeys;
+#[cfg(test)]
+mod mock;
 pub mod providers;
 pub mod render;
 pub mod status;
@@ -63,7 +65,11 @@ const PROVIDERS_TIMEOUT: Duration = Duration::from_mins(10);
 const PROVISION_TIMEOUT: Duration = Duration::from_hours(1);
 const NODES_TIMEOUT: Duration = Duration::from_mins(15);
 /// Deprovisioning (cleaning) of hosts.
-const DELETE_TIMEOUT: Duration = Duration::from_mins(45);
+const DELETE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(10)
+} else {
+    Duration::from_mins(45)
+};
 const POLL: Duration = Duration::from_secs(10);
 
 /// Annotation that makes a scale-down pick this Machine.
@@ -304,6 +310,9 @@ impl Capi {
             (kube, mgmt.outcome == BuildOutcome::Created)
         };
 
+        // Before anything (Ironic's DHCP list included) follows the kit.
+        self.check_only_grows(&kube, only).await?;
+
         // Ironic and what it serves.
         let ironic = self.ironic();
         let endpoint = ironic.up(access).await?;
@@ -339,11 +348,7 @@ impl Capi {
         if created && !only.is_empty() {
             return Err(CapiError::NoCluster(self.name.clone()));
         }
-        let present: Vec<&Node> = self
-            .nodes()
-            .iter()
-            .filter(|n| only.is_empty() || only.contains(&n.name) || existing.contains(&n.name))
-            .collect();
+        let present = self.built(only, &existing);
         let mut objects = vec![render::namespace(self.namespace())];
         for n in &present {
             let bmc = n.bmc.as_ref().expect("checked above");
@@ -554,6 +559,103 @@ impl Capi {
             .collect())
     }
 
+    /// The existing hosts, all of them listed by the kit. Replicas are
+    /// counted from the kit, so with an unlisted host Cluster API would
+    /// have to pick a Machine to delete, and could pick a wanted one.
+    async fn kit_hosts(&self, kube: &KubeClient) -> Result<BTreeSet<String>, CapiError> {
+        let existing = self.existing_hosts(kube).await?;
+        let hosts = unlisted(&existing, self.nodes());
+        if hosts.is_empty() {
+            Ok(existing)
+        } else {
+            Err(CapiError::UnlistedHosts { hosts })
+        }
+    }
+
+    /// The nodes a build with `only` covers: those it names (all, when
+    /// empty) and those that exist.
+    fn built(&self, only: &[String], existing: &BTreeSet<String>) -> Vec<&Node> {
+        self.nodes()
+            .iter()
+            .filter(|n| only.is_empty() || only.contains(&n.name) || existing.contains(&n.name))
+            .collect()
+    }
+
+    /// Refuse a build that would lower the replicas of any role: no Machine
+    /// is marked, so Cluster API would pick the ones to delete.
+    async fn check_only_grows(&self, kube: &KubeClient, only: &[String]) -> Result<(), CapiError> {
+        let existing = self.kit_hosts(kube).await?;
+        for s in self.scales(kube, self.built(only, &existing)).await? {
+            if s.target < s.live {
+                return Err(CapiError::FewerNodes {
+                    role: render::role_value(s.role),
+                    live: s.live,
+                    target: s.target,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// What the cluster asks for and what `nodes` need, per role.
+    async fn scales<'a>(
+        &self,
+        kube: &KubeClient,
+        nodes: impl IntoIterator<Item = &'a Node>,
+    ) -> Result<Vec<Scale>, CapiError> {
+        let (cps, workers) = render::replicas(nodes);
+        let mut scales = Vec::new();
+        for (role, api_version, kind, name, target) in [
+            (
+                Role::ControlPlane,
+                "controlplane.cluster.x-k8s.io/v1beta2",
+                "RKE2ControlPlane",
+                render::control_plane_name(&self.name),
+                cps,
+            ),
+            (
+                Role::Worker,
+                "cluster.x-k8s.io/v1beta2",
+                "MachineDeployment",
+                render::workers_name(&self.name),
+                workers,
+            ),
+        ] {
+            let object = self.object(api_version, kind, &name);
+            let live = match kube.get(&object).await? {
+                None => 0,
+                Some(o) => serde_json::to_value(o)
+                    .unwrap_or_default()
+                    .pointer("/spec/replicas")
+                    .and_then(Value::as_u64)
+                    .and_then(|r| usize::try_from(r).ok())
+                    .ok_or_else(|| CapiError::Failed {
+                        object: object.to_string(),
+                        reason: "no `spec.replicas`".into(),
+                    })?,
+            };
+            scales.push(Scale {
+                role,
+                object,
+                live,
+                target,
+            });
+        }
+        Ok(scales)
+    }
+
+    /// Every Machine of the cluster.
+    async fn machines(&self, kube: &KubeClient) -> Result<Vec<Value>, CapiError> {
+        list(
+            kube,
+            "cluster.x-k8s.io/v1beta2",
+            "Machine",
+            self.namespace(),
+            &format!("cluster.x-k8s.io/cluster-name={}", self.name),
+        )
+        .await
+    }
+
     async fn wait_machines(
         &self,
         kube: &KubeClient,
@@ -626,7 +728,7 @@ impl Capi {
             .existing_mgmt()
             .await?
             .ok_or_else(|| CapiError::NoCluster(self.name.clone()))?;
-        let existing = self.existing_hosts(&kube).await?;
+        let existing = self.kit_hosts(&kube).await?;
         let present: Vec<&Node> = self
             .nodes()
             .iter()
@@ -650,64 +752,61 @@ impl Capi {
             return Err(CapiError::EvenControlPlanes(servers - removing_servers));
         }
 
-        let mut machines = Vec::new();
+        let staying = present.iter().copied().filter(|n| !names.contains(&n.name));
+        let scales = self.scales(&kube, staying).await?;
+        let all = self.machines(&kube).await?;
+        let mut going = Vec::new();
         for n in &removing {
             let host = kube
                 .get(&self.object("metal3.io/v1alpha1", "BareMetalHost", &n.name))
                 .await?
                 .map(|h| serde_json::to_value(h).unwrap_or_default())
                 .unwrap_or_default();
-            let machine = match status::metal3_machine_of(&host) {
-                Some(m3m) => kube
-                    .get(&self.object(
-                        "infrastructure.cluster.x-k8s.io/v1beta2",
-                        "Metal3Machine",
-                        m3m,
-                    ))
-                    .await?
-                    .and_then(|o| {
-                        status::machine_owner(&serde_json::to_value(o).unwrap_or_default())
-                            .map(str::to_owned)
-                    }),
-                None => None,
-            };
-            let machine = machine.ok_or_else(|| CapiError::Failed {
+            let failed = |reason: String| CapiError::Failed {
                 object: format!("BareMetalHost {}", n.name),
-                reason: "not used by a Machine yet; wait for `kiti cluster build` to finish".into(),
-            })?;
-            let r = self.object("cluster.x-k8s.io/v1beta2", "Machine", &machine);
-            merge_patch(
-                &kube,
-                &r,
-                json!({"metadata": {"annotations": {DELETE_MACHINE: "kiti"}}}),
-            )
-            .await?;
-            machines.push(r);
+                reason,
+            };
+            let Some(m3m) = status::metal3_machine_of(&host) else {
+                return Err(failed(
+                    "not used by a Machine yet; wait for `kiti cluster build` to finish; if it never gets one, see \"A machine that never gets a host\" in doc/clusters.md".into(),
+                ));
+            };
+            let machine = kube
+                .get(&self.object(
+                    "infrastructure.cluster.x-k8s.io/v1beta2",
+                    "Metal3Machine",
+                    m3m,
+                ))
+                .await?
+                .and_then(|o| {
+                    status::machine_owner(&serde_json::to_value(o).unwrap_or_default())
+                        .and_then(|name| all.iter().find(|m| status::name(m) == name))
+                })
+                .ok_or_else(|| {
+                    failed(format!(
+                        "still used by Metal3Machine {m3m}, which has no Machine; try again once the host is released"
+                    ))
+                })?;
+            going.push((render::role(n), machine));
         }
         // Nothing listed is in the cluster: leave replicas alone.
         if !removing.is_empty() {
-            let (cps, workers) =
-                render::replicas(present.iter().copied().filter(|n| !names.contains(&n.name)));
-            merge_patch(
-                &kube,
-                &self.object(
-                    "controlplane.cluster.x-k8s.io/v1beta2",
-                    "RKE2ControlPlane",
-                    &render::control_plane_name(&self.name),
-                ),
-                json!({"spec": {"replicas": cps}}),
-            )
-            .await?;
-            merge_patch(
-                &kube,
-                &self.object(
-                    "cluster.x-k8s.io/v1beta2",
-                    "MachineDeployment",
-                    &render::workers_name(&self.name),
-                ),
-                json!({"spec": {"replicas": workers}}),
-            )
-            .await?;
+            check_scale_down(&scales, &going, &all)?;
+            let machines: Vec<ObjectRef> = going
+                .iter()
+                .map(|(_, m)| self.object("cluster.x-k8s.io/v1beta2", "Machine", status::name(m)))
+                .collect();
+            for r in &machines {
+                merge_patch(
+                    &kube,
+                    r,
+                    json!({"metadata": {"annotations": {DELETE_MACHINE: "kiti"}}}),
+                )
+                .await?;
+            }
+            for s in scales.iter().filter(|s| s.live > s.target) {
+                merge_patch(&kube, &s.object, json!({"spec": {"replicas": s.target}})).await?;
+            }
             tracing::info!(nodes = ?names, "waiting for the machines to go");
             kube.wait_deleted(&machines, &WaitOptions::with_timeout(DELETE_TIMEOUT))
                 .await?;
@@ -863,6 +962,75 @@ fn reader_image(release: &Release) -> String {
         .map(|(_, d)| *d)
         .expect("every RKE2 release has a reader digest");
     format!("{image}@{digest}")
+}
+
+/// The replicas of one role.
+#[derive(Debug)]
+struct Scale {
+    role: Role,
+    /// The `RKE2ControlPlane` or `MachineDeployment`.
+    object: ObjectRef,
+    /// What it asks for; 0 when it does not exist.
+    live: usize,
+    /// What the kit's nodes need.
+    target: usize,
+}
+
+fn is_marked(machine: &Value) -> bool {
+    !machine["metadata"]["annotations"][DELETE_MACHINE].is_null()
+}
+
+fn is_deleting(machine: &Value) -> bool {
+    !machine["metadata"]["deletionTimestamp"].is_null()
+}
+
+/// Whether scaling to the targets deletes exactly the Machines `going`:
+/// every role goes down by as many as are marked now (or not at all, when
+/// an earlier run did that), and no other Machine of `all` is marked.
+fn check_scale_down(
+    scales: &[Scale],
+    going: &[(Role, &Value)],
+    all: &[Value],
+) -> Result<(), CapiError> {
+    if let Some(m) = all.iter().find(|m| {
+        is_marked(m)
+            && !going
+                .iter()
+                .any(|(_, g)| status::name(g) == status::name(m))
+    }) {
+        return Err(CapiError::MarkedMachine {
+            machine: status::name(m).to_owned(),
+            node: status::machine_view(m).node.unwrap_or_else(|| "?".into()),
+        });
+    }
+    for s in scales {
+        // Those being deleted no longer count as replicas.
+        let left: Vec<&Value> = going
+            .iter()
+            .filter(|(r, m)| *r == s.role && !is_deleting(m))
+            .map(|(_, m)| *m)
+            .collect();
+        let down = s.live.saturating_sub(s.target);
+        let resumed = down == 0 && left.iter().all(|m| is_marked(m));
+        if down != left.len() && !resumed {
+            return Err(CapiError::ScaleDown {
+                role: render::role_value(s.role),
+                live: s.live,
+                target: s.target,
+                marked: left.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Hosts in `existing` that are not among `nodes`.
+fn unlisted(existing: &BTreeSet<String>, nodes: &[Node]) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|h| !nodes.iter().any(|n| n.name == **h))
+        .cloned()
+        .collect()
 }
 
 /// Removing control-plane nodes: never the last one; several at once must
@@ -1089,7 +1257,132 @@ fn public_key(private: &SecretString) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::mock::Mgmt;
+
     use super::*;
+
+    #[tokio::test]
+    async fn removing_a_node_deletes_its_machine_and_host() {
+        let m = Mgmt::start(&["w-1", "w-2", "w-3"]).await;
+        let kit = m.capi(&["w-1", "w-2", "w-3"]);
+        let r = kit.remove_nodes(&["w-2".into()]).await.unwrap();
+        assert_eq!(r.outcome, ClusterOutcome::Changed);
+        assert_eq!(m.workers(), 2);
+        assert!(!m.has("machines/w-2") && !m.has("baremetalhosts/w-2"));
+        assert!(m.has("machines/w-1") && m.has("machines/w-3"));
+    }
+
+    #[tokio::test]
+    async fn build_never_lowers_a_role() {
+        let m = Mgmt::start(&["w-1", "w-2", "w-3"]).await;
+        let mut kit = m.capi(&["w-1", "w-2", "w-3", "w-4"]);
+        let kube = kit.existing_mgmt().await.unwrap().unwrap();
+        // One more worker, also when only that one is asked for.
+        kit.check_only_grows(&kube, &[]).await.unwrap();
+        kit.check_only_grows(&kube, &["w-4".into()]).await.unwrap();
+        // The same names, but two workers became control planes.
+        for n in &mut kit.kit.spec.nodes {
+            if n.name == "w-2" || n.name == "w-3" {
+                n.roles = [Role::ControlPlane].into();
+            }
+        }
+        let e = kit.check_only_grows(&kube, &[]).await.unwrap_err();
+        assert!(
+            matches!(
+                e,
+                CapiError::FewerNodes {
+                    role: "worker",
+                    live: 3,
+                    target: 2
+                }
+            ),
+            "{e}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scale_down_takes_only_marked_machines() {
+        let m = Mgmt::start(&["w-1", "w-2", "w-3"]).await;
+        let kit = m.capi(&["w-1", "w-2", "w-3"]);
+        // w-2's host was deleted by hand: its Machine is still there.
+        let host = m
+            .objects
+            .lock()
+            .unwrap()
+            .remove("baremetalhosts/w-2")
+            .unwrap();
+        let e = kit.remove_nodes(&["w-3".into()]).await.unwrap_err();
+        assert!(matches!(e, CapiError::ScaleDown { .. }), "{e}");
+        assert_eq!(m.workers(), 3);
+        m.put("baremetalhosts", "w-2", host);
+
+        // `remove --node w-2` stopped between the mark and the scale.
+        m.put(
+            "machines",
+            "w-2",
+            json!({"metadata": {"annotations": {DELETE_MACHINE: "kiti"}}}),
+        );
+        let e = kit.remove_nodes(&["w-3".into()]).await.unwrap_err();
+        assert!(matches!(e, CapiError::MarkedMachine { .. }), "{e}");
+        assert_eq!(m.workers(), 3);
+        // Finished first, the other can go.
+        kit.remove_nodes(&["w-2".into()]).await.unwrap();
+        kit.remove_nodes(&["w-3".into()]).await.unwrap();
+        assert!(m.has("machines/w-1"));
+        assert_eq!(m.workers(), 1);
+    }
+
+    #[test]
+    fn a_resumed_scale_down_changes_no_replicas() {
+        let scale = |live, target| {
+            [Scale {
+                role: Role::Worker,
+                object: ObjectRef::new("cluster.x-k8s.io/v1beta2", "MachineDeployment", None, "x"),
+                live,
+                target,
+            }]
+        };
+        let fresh = json!({"metadata": {"name": "a"}});
+        let marked = json!({"metadata": {"name": "a", "annotations": {DELETE_MACHINE: "kiti"}}});
+        let deleting =
+            json!({"metadata": {"name": "a", "deletionTimestamp": "2026-01-01T00:00:00Z"}});
+        let check = |live, target, m: &Value| {
+            check_scale_down(&scale(live, target), &[(Role::Worker, m)], &[]).is_ok()
+        };
+        assert!(check(3, 2, &fresh) && check(3, 2, &marked));
+        assert!(check(2, 2, &marked) && check(2, 2, &deleting));
+        // Its replica is not given up, or was given up for another.
+        assert!(!check(2, 2, &fresh));
+        // Cluster API wants to replace the one being deleted.
+        assert!(!check(3, 2, &deleting));
+        assert!(!check(4, 2, &fresh));
+    }
+
+    #[tokio::test]
+    async fn a_host_the_kit_no_longer_lists_stops_a_scale_down() {
+        let m = Mgmt::start(&["w-1", "w-2", "w-3"]).await;
+        // w-2 was deleted from the kit file instead of being removed.
+        let kit = m.capi(&["w-1", "w-3"]);
+        let r = kit.remove_nodes(&["w-1".into()]).await;
+        assert!(m.has("machines/w-2") && m.has("machines/w-3"));
+        assert_eq!(m.workers(), 3);
+        let e = r.unwrap_err();
+        assert!(e.to_string().contains("w-2"), "{e}");
+        let help = miette::Diagnostic::help(&e).unwrap().to_string();
+        assert!(help.contains("`kiti cluster remove --node w-2`"), "{help}");
+        // `build` stops at the same check.
+        let kube = kit.existing_mgmt().await.unwrap().unwrap();
+        assert!(matches!(
+            kit.check_only_grows(&kube, &[]).await,
+            Err(CapiError::UnlistedHosts { .. })
+        ));
+
+        // The advice works: listed again, removed, then deleted for good.
+        let listed = m.capi(&["w-1", "w-2", "w-3"]);
+        listed.remove_nodes(&["w-2".into()]).await.unwrap();
+        assert!(m.has("machines/w-1") && m.has("machines/w-3"));
+        kit.check_only_grows(&kube, &[]).await.unwrap();
+    }
 
     #[test]
     fn every_release_has_the_host_key_reader_image() {

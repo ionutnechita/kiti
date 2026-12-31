@@ -48,7 +48,7 @@ pub fn role(node: &Node) -> Role {
     }
 }
 
-fn role_value(r: Role) -> &'static str {
+pub(crate) fn role_value(r: Role) -> &'static str {
     match r {
         Role::ControlPlane | Role::Etcd => "control-plane",
         Role::Worker => "worker",

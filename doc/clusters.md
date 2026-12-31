@@ -362,6 +362,14 @@ A second build changes nothing (`Unchanged`). `kiti cluster join` adds hosts
 and scales the control plane or workers. `kiti cluster remove --node NAME`
 deprovisions one host; it refuses to remove the last control-plane node, to
 break etcd quorum or to leave an even number of control-plane nodes.
+Remove a node before deleting it from the kit: while the cluster has a host
+the kit does not list, `build`, `join` and `remove --node` stop and name it
+(`kiti::capi::unlisted_hosts`), because scaling down could deprovision another
+host. Put its entry back, run `remove --node`, then delete the entry.
+A node keeps the role it was installed with: to change it, remove the node, then
+change its roles and build. `build` and `join` never lower the number of machines
+of a role, and `remove --node` lowers it only by the machines it marks for
+deletion; anything else is refused.
 `kiti cluster remove` deletes the cluster, waits until every host is
 deprovisioned, then stops Ironic and deletes the management cluster.
 
@@ -374,6 +382,33 @@ The management cluster must reach the provisioning network (Ironic and the
 VIP). With the bare-metal lab (`cargo xtask bmc`, see [os.md](os.md)) the
 KIND node container is attached to the lab network by hand:
 `docker network connect <prefix>-net <kit>-mgmt-control-plane`.
+
+### A machine that never gets a host
+
+`remove --node` finds a node's Machine through its BareMetalHost. It cannot when
+the host was never provisioned (wrong BMC address, too small a disk) or was
+deleted by hand; `build` then waits or stops. Give up the Machine by hand, in the
+management cluster: its kubeconfig is under `.kiti/run/capi` (or your own, see
+below), the namespace is the kit's name.
+
+1. Find the Machine: the one whose Metal3Machine is no host's consumer.
+
+   ```sh
+   kubectl -n <kit> get baremetalhosts,machines -o wide
+   kubectl -n <kit> get metal3machines \
+     -o custom-columns='NAME:.metadata.name,MACHINE:.metadata.ownerReferences[?(@.kind=="Machine")].name'
+   ```
+
+2. Mark it, so that Cluster API deletes this one and no other:
+   `kubectl -n <kit> annotate machine <name> cluster.x-k8s.io/delete-machine=kiti`
+3. Read the current replicas and lower them by one:
+   `kubectl -n <kit> get machinedeployment <kit>-workers -o jsonpath='{.spec.replicas}'`,
+   then `kubectl -n <kit> patch machinedeployment <kit>-workers --type merge -p '{"spec":{"replicas":<N-1>}}'`.
+   For a control plane the object is `rke2controlplane <kit>`; their number must
+   stay odd, so mark two Machines and lower it by two.
+4. Wait until the Machine is gone: `kubectl -n <kit> get machines`.
+5. If the BareMetalHost still exists, run `kiti cluster remove --node <node>` (two control planes in one command).
+6. Delete the node's entry from the kit.
 
 ### Your own management cluster
 

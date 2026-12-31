@@ -40,6 +40,9 @@ All notable changes to this project are documented here. The format follows
   removes a control plane, instead of counting the ones the kit lists: removing them one by
   one could delete the last member. The member is removed, and confirmed gone, before its
   data is wiped.
+- Cluster API: a node deleted from the kit without `cluster remove --node`, or given another
+  role, no longer scales the cluster down with machines picked by Cluster API. `build` and
+  `join` never lower the number of machines, and `remove --node` only by those it marks.
 
 ## [0.1.0] - 2026-12-25
 

@@ -35,17 +35,21 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::capi::api` | Kubernetes API request `{op}` on `{target}` failed |  |
 | `kiti::capi::even_control_planes` | {0} control-plane nodes: the RKE2 control-plane provider needs an odd number | add or remove control-plane nodes two at a time |
 | `kiti::capi::failed` | {object}: {reason} |  |
+| `kiti::capi::fewer_nodes` | the kit has {target} {role} nodes for a cluster of {live}: building would remove machines | `kiti cluster build` never removes a node, and a node keeps the role it was installed with: put the kit back, run `kiti cluster remove --node` for each node to remove or to give another role, then change the kit and build. If a host was deleted by hand, see "A machine that never gets a host" in doc/clusters.md |
 | `kiti::capi::host_key` | node `{node}`: cannot read its SSH host key over the cluster API: {reason} | the node's `/etc/ssh/ssh_host_ed25519_key.pub` is read by a pod in `kube-system`; run `kiti cluster build` again |
 | `kiti::capi::io` | cannot access `{}` |  |
 | `kiti::capi::last_control_plane` | removing {removing} of {servers} control-plane nodes would leave none | remove the whole cluster with `kiti cluster remove` |
 | `kiti::capi::login_key` | node `{node}`: `ssh.key`: {reason} | the node's login user is created with this key's public half |
 | `kiti::capi::manifest` | {provider}: unexpected manifest: {reason} |  |
+| `kiti::capi::marked_machine` | Machine `{machine}` (node {node}) is already marked for deletion: scaling down would remove it too, or instead | finish its removal with `kiti cluster remove --node`, or take the mark back in the management cluster: `kubectl annotate machine {machine} cluster.x-k8s.io/delete-machine-` |
 | `kiti::capi::no_cluster` | the cluster `{0}` does not exist yet | run `kiti cluster build` first |
 | `kiti::capi::no_control_plane` | no node has role `control-plane` |  |
 | `kiti::capi::node` | node `{node}` has no `{field}`, which Metal3 needs |  |
 | `kiti::capi::provider` | the kit's cluster provider is `{0}`, not `capi` |  |
 | `kiti::capi::quorum` | removing {removing} of {servers} control-plane nodes at once would break etcd quorum | remove them one at a time |
+| `kiti::capi::scale_down` | the cluster asks for {live} {role} machines and the nodes that stay are {target}, but {marked} would be marked for deletion: Cluster API would pick others | finish an interrupted `kiti cluster remove --node` or `kiti cluster build` first, or wait until a rollout has finished; every node must still have its BareMetalHost and the role it was installed with. If one has no host, see "A machine that never gets a host" in doc/clusters.md |
 | `kiti::capi::timeout` | timed out after {after:?} waiting for {what}: {pending} | the management cluster's kubeconfig is in `.kiti/run/capi/`; inspect the objects listed |
+| `kiti::capi::unlisted_hosts` | the cluster has hosts the kit no longer lists: {} | a node is removed while the kit still lists it: put the entries back into `spec.nodes`, run `kiti cluster remove --node {}`, then delete them from the kit. Scaling down without that could deprovision another host |
 | `kiti::capi::unpinned_image` | {provider}: image `{image}` is not pinned by digest | add it to the image table in kiti-capi's providers.rs |
 | `kiti::capi::variables` | {provider}: manifest needs variables without a value: {names} |  |
 | `kiti::capi::version` | RKE2 {requested} is not supported | supported: {supported} |
