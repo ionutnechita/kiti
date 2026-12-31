@@ -354,10 +354,11 @@ fn ctrl_c_stops_a_script_that_calls_kiti() {
 fn a_reader_that_stopped_does_not_hold_up_the_exit() {
     let ws = tempfile::tempdir().unwrap();
     exec_workspace(ws.path(), SLOW);
+    // More than the largest pipe (1 MiB): some `head`s enlarge it.
     let mut full = Command::new("sh");
     full.args([
         "-c",
-        "(until [ -e ready ]; do sleep 0.05; done; head -c 200000 /dev/zero >&2; touch drained) & \
+        "(until [ -e ready ]; do sleep 0.05; done; head -c 8000000 /dev/zero >&2; touch drained) & \
          exec \"$0\" \"$@\"",
     ]);
     full.arg(env!("CARGO_BIN_EXE_kiti")).stderr(Stdio::piped());
