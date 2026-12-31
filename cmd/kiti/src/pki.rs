@@ -55,7 +55,11 @@ pub(crate) async fn run(cmd: &PkiCommand, output: Output) -> miette::Result<Exit
                     if let Some(s) = &report.ca_spki_sha256 {
                         println!("CA           {s}");
                     }
-                    if report.rotating {
+                    if report.rotating && !report.previous_ca_trusted {
+                        println!(
+                            "rotation     in progress (the previous CA is not trusted any more)"
+                        );
+                    } else if report.rotating {
                         println!("rotation     in progress (previous generation kept and trusted)");
                     }
                     if !report.reissued.is_empty() {

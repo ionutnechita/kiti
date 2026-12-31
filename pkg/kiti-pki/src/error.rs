@@ -8,7 +8,8 @@ use thiserror::Error;
 use time::OffsetDateTime;
 
 const ROTATE_HELP: &str = "kiti never replaces a CA implicitly; restore the original files or \
-                           rotate the CA explicitly (this invalidates every issued certificate)";
+                           replace it with `kiti pki rotate --ca` (every certificate is then \
+                           reissued)";
 
 /// Errors from PKI operations.
 #[derive(Debug, Error, Diagnostic)]
@@ -64,6 +65,13 @@ pub enum PkiError {
         )
     )]
     CaDiffers { path: PathBuf },
+
+    #[error("cannot use the new CA: {reason}")]
+    #[diagnostic(
+        code(kiti::pki::new_ca),
+        help("put a valid CA and its key in the kit's `spec.host.pki.ca`; nothing was changed")
+    )]
+    NewCa { reason: String },
 
     #[error("cannot use the certificate for `{name}`: {reason}")]
     #[diagnostic(code(kiti::pki::leaf_import))]

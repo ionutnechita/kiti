@@ -116,6 +116,10 @@ All notable changes to this project are documented here. The format follows
   replacing the link with a regular file.
 - `kiti image import` accepts uncompressed tarballs larger than 16 GiB; for a compressed one
   over that limit it says to decompress it.
+- `kiti pki rotate --ca` replaces a CA that expired or is damaged; it stopped at that very
+  error. The old CA stays trusted when only its key is damaged; otherwise the command says
+  who no longer trusts the workspace and what to run. Interrupted while it writes the new CA,
+  it can be run again; before, the old key was lost and the pair did not match.
 
 ## [0.1.0] - 2026-12-25
 

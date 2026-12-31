@@ -321,6 +321,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::pki::io` | cannot access `{}` |  |
 | `kiti::pki::issuer` | cannot use the issuer certificate for `{name}`: {reason} | `spec.host.pki.issuer` must be an intermediate CA that chains to the workspace CA (after `kiti pki rotate --ca`: one issued for the new CA) |
 | `kiti::pki::leaf_import` | cannot use the certificate for `{name}`: {reason} |  |
+| `kiti::pki::new_ca` | cannot use the new CA: {reason} | put a valid CA and its key in the kit's `spec.host.pki.ca`; nothing was changed |
 | `kiti::pki::not_ca` | certificate `{}` is not a CA (needs CA:true and keyCertSign) | {} |
 | `kiti::pki::parse` | cannot parse {what}: {reason} |  |
 | `kiti::pki::random` | the system random number generator failed |  |

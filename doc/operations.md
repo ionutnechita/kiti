@@ -199,6 +199,15 @@ layers and other media types are refused.
      service certificate it signed is reissued.
   4. On bare metal, `kiti os provision` / `kiti cluster build` restart Ironic
      with its new certificate.
+
+  An expired or damaged CA is replaced the same way, also during a rotation.
+  When only its key is damaged or missing, its certificate stays trusted. When
+  the certificate expired or is damaged it cannot be: nodes and clients that
+  trust only that CA reject the new certificates. The command then says so, and
+  the order changes: first `kiti init`, then `kiti cluster build`; give the new
+  `.kiti/pki/ca/ca.crt` to nodes joined by hand and to other clients. A
+  `--ca` that was interrupted is completed by running it again; the old key is
+  replaced only once the new key and certificate are both on disk.
 - `kiti pki rotate --finish` ends the rotation and stops trusting the previous
   CA. It is refused while a certificate is still signed by the previous CA, and
   names those certificates; `--force` finishes anyway. Run `kiti cluster build`

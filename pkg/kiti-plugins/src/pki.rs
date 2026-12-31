@@ -43,6 +43,9 @@ pub struct RotateReport {
     /// Whether a rotation is in progress (the previous generation is kept
     /// and its CA trusted).
     pub rotating: bool,
+    /// Whether the CA from before the rotation is still trusted; false when
+    /// it expired or its certificate is damaged.
+    pub previous_ca_trusted: bool,
     /// Bundles reissued by this command.
     pub reissued: Vec<String>,
     /// Bundles reissued when what uses them is next deployed.
@@ -83,6 +86,27 @@ fn redeploy_hint(name: &str) -> String {
     format!("`{name}` is reissued by {how}")
 }
 
+/// Who is affected when the previous CA could not be kept.
+fn untrusted_note(loaded: &LoadedKit) -> String {
+    let nodes: Vec<&str> = loaded
+        .kit
+        .spec
+        .nodes
+        .iter()
+        .map(|n| n.name.as_str())
+        .collect();
+    let nodes = if nodes.is_empty() {
+        "the cluster's nodes".to_owned()
+    } else {
+        format!("the nodes ({})", nodes.join(", "))
+    };
+    format!(
+        "the previous CA expired or its certificate is damaged, so it is no longer trusted: \
+         {nodes}, nodes joined by hand and every other client that trusts only that CA reject \
+         the new certificates until they get the new CA"
+    )
+}
+
 /// Every certificate of the kit's workspace store.
 pub fn list(loaded: &LoadedKit) -> Result<Vec<CertRow>, OpsError> {
     let pki = Pki::for_workspace(&Workspace::new(&loaded.base_dir));
@@ -107,15 +131,22 @@ pub fn list(loaded: &LoadedKit) -> Result<Vec<CertRow>, OpsError> {
 
 /// Take one rotation step. Nothing is deleted before
 /// [`RotateAction::Finish`]; `force` lets it finish while certificates still
-/// need the previous CA.
+/// need the previous CA. [`RotateAction::Ca`] also replaces a CA that does
+/// not load.
 pub async fn rotate(
     loaded: &LoadedKit,
     action: RotateAction,
     force: bool,
 ) -> Result<RotateReport, OpsError> {
     let pki = Pki::for_workspace(&Workspace::new(&loaded.base_dir));
-    if pki.load_ca()?.is_none() {
-        return Err(OpsError::NoCa);
+    if action == RotateAction::Finish {
+        pki.complete_replacement()?;
+    }
+    match pki.load_ca() {
+        Ok(None) => return Err(OpsError::NoCa),
+        // `rotate_ca_to` decides what is kept of it.
+        Err(_) if action == RotateAction::Ca => {}
+        loaded => drop(loaded?),
     }
     if action == RotateAction::Finish {
         let had = pki.finish_rotation(force)?;
@@ -123,6 +154,7 @@ pub async fn rotate(
             action: "finish",
             ca_spki_sha256: pki.load_ca()?.map(|c| c.spki_sha256()).transpose()?,
             rotating: false,
+            previous_ca_trusted: false,
             reissued: Vec::new(),
             pending: Vec::new(),
             registry_restarted: false,
@@ -144,11 +176,19 @@ pub async fn rotate(
             .as_ref()
             .map(|(c, k)| (c.as_str(), k.expose_secret()));
         pki.rotate_ca_to(&kiti_day0::ca_options(loaded), import)?;
-        next.push(
-            "first run `kiti cluster build` so every node trusts the new CA \
-             (the previous one stays trusted meanwhile)"
-                .into(),
-        );
+        if pki.previous_ca()?.is_some() {
+            next.push(
+                "first run `kiti cluster build` so every node trusts the new CA \
+                 (the previous one stays trusted meanwhile)"
+                    .into(),
+            );
+        } else {
+            next.push(untrusted_note(loaded));
+            next.push(
+                "first run `kiti init`: the registry needs a certificate from the new CA".into(),
+            );
+            next.push("then run `kiti cluster build` so every node trusts the new CA".into());
+        }
         pki.pending()?
     } else {
         pki.rotate_leaves()?
@@ -166,6 +206,7 @@ pub async fn rotate(
         action: if ca { "ca" } else { "leaves" },
         ca_spki_sha256: pki.load_ca()?.map(|c| c.spki_sha256()).transpose()?,
         rotating: pki.rotating(),
+        previous_ca_trusted: pki.previous_ca()?.is_some(),
         reissued: bundles
             .into_iter()
             .filter(|b| !pending.contains(b))

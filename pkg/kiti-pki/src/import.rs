@@ -16,12 +16,19 @@
 //! bundle that predates the rotation (atomically, file by file) when its
 //! consumer is next deployed. [`Pki::finish_rotation`] then drops
 //! `previous/`, and with it the trust in the previous CA.
+//!
+//! A new CA is first written beside the old one (`ca/ca.key.new`, then
+//! `ca/ca.crt.new`). It replaces the old one, key first, once both files are
+//! complete and `previous/` exists. Interrupted before that, nothing changed;
+//! interrupted later, the next [`Pki::rotate_ca_to`] or
+//! [`Pki::finish_rotation`] completes the replacement.
 
 use std::path::PathBuf;
 
 use super::{
-    BundlePaths, CA_CERT, CA_DIR, Ca, IssueReason, Leaf, LeafStatus, MODE_PUBLIC, MODE_SECRET, Pki,
-    TLS_CERT, make_private_dir, read_bundle, read_optional, write,
+    BundlePaths, CA_CERT, CA_DIR, CA_KEY, Ca, IssueReason, Leaf, LeafStatus, MODE_PUBLIC,
+    MODE_SECRET, Pki, TLS_CERT, check_ca_cert, make_private_dir, read_bundle, read_optional,
+    sync_dir, write,
 };
 use crate::cert::{self, CertInfo};
 use crate::error::{PkiError, Result, io_err};
@@ -31,6 +38,9 @@ use time::OffsetDateTime;
 
 /// Directory below the PKI root holding the generation before a rotation.
 pub const PREVIOUS_DIR: &str = "previous";
+/// A new CA waiting to replace the current one (see the module docs).
+const CA_CERT_NEW: &str = "ca.crt.new";
+const CA_KEY_NEW: &str = "ca.key.new";
 
 /// Which generation of the store a certificate belongs to, or was signed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,14 +94,27 @@ impl Pki {
     /// left in place: each is reissued from the new CA by its next
     /// [`Pki::ensure_leaf`] / [`Pki::ensure_intermediate`]. Refused with
     /// [`PkiError::RotationInProgress`] while a rotation is in progress.
-    /// A CA that no longer loads (damaged files) is replaced without
-    /// being kept.
+    /// A CA that no longer loads (damaged or expired) is replaced too, even
+    /// during a rotation. Its certificate is kept, and so trusted, when only
+    /// the key is damaged; otherwise [`Pki::previous_ca`] lacks it.
+    ///
+    /// Completes a replacement that was interrupted, and returns that CA
+    /// (unless `import` is another one).
     pub fn rotate_ca_to(&self, opts: &CaOptions, import: Option<(&str, &str)>) -> Result<Ca> {
-        self.refuse_if_rotating()?;
+        if let Some(ca) = self.complete_replacement()?
+            && import.is_none_or(|(cert, _)| same_cert(ca.cert_pem(), cert))
+        {
+            return Ok(ca);
+        }
         let old = match self.load_ca() {
-            Ok(old) => old,
+            Ok(old) => {
+                self.refuse_if_rotating()?;
+                old
+            }
+            // It may be fine: do not replace what cannot be read.
+            Err(e @ PkiError::Io { .. }) => return Err(e),
             Err(e) => {
-                tracing::warn!(error = %e, "the current CA does not load; replacing it without overlap");
+                tracing::warn!(error = %e, "replacing a CA that does not load");
                 None
             }
         };
@@ -102,27 +125,120 @@ impl Pki {
                 "the CA to rotate to is the current one".into(),
             ));
         }
+        let now = OffsetDateTime::now_utc();
         if let Some((cert, key)) = import {
-            // Validate before touching the current files.
+            // Validate before touching anything.
             Ca::from_parts(
                 cert.to_owned(),
                 key.to_owned(),
-                self.ca_dir().join(CA_CERT),
-                self.ca_dir().join(super::CA_KEY),
-                OffsetDateTime::now_utc(),
-            )?;
+                CA_CERT.into(),
+                CA_KEY.into(),
+                now,
+            )
+            .map_err(|e| PkiError::NewCa {
+                reason: e.to_string(),
+            })?;
         }
-        self.snapshot(old.as_ref().map(Ca::cert_pem))?;
         tracing::warn!(dir = %self.ca_dir().display(), "rotating the workspace CA");
-        let new = match import {
-            Some((cert, key)) => self.write_ca_files(cert, key),
-            None => self.write_ca(opts),
+        let staged = if let Some((cert, key)) = import {
+            self.stage_ca(cert, key)
+        } else {
+            opts.validate()?;
+            let new = cert::new_ca(opts, now)?;
+            self.stage_ca(&new.cert_pem, &new.key_pem)
         };
-        if new.is_err() {
-            // Nothing changed: leave no rotation behind.
-            let _ = std::fs::remove_dir_all(self.previous_dir());
+        let begun = staged.and_then(|()| {
+            if !self.rotating() {
+                self.snapshot(old.as_ref().map(Ca::cert_pem))?;
+            }
+            Ok(())
+        });
+        if let Err(e) = begun {
+            // Nothing changed: leave no new CA behind.
+            let _ = self.discard_staged_ca();
+            return Err(e);
         }
-        new
+        self.complete_replacement()?
+            .ok_or_else(|| PkiError::CaIncomplete {
+                dir: self.ca_dir(),
+                missing: CA_CERT_NEW,
+            })
+    }
+
+    /// Write a new CA beside the current one, the certificate last: with it
+    /// the pair is complete.
+    fn stage_ca(&self, cert_pem: &str, key_pem: &str) -> Result<()> {
+        let dir = self.ca_dir();
+        make_private_dir(self.root())?;
+        make_private_dir(&dir)?;
+        self.discard_staged_ca()?;
+        write(&dir.join(CA_KEY_NEW), key_pem, MODE_SECRET)?;
+        write(&dir.join(CA_CERT_NEW), cert_pem, MODE_PUBLIC)?;
+        sync_dir(&dir)
+    }
+
+    /// Delete a new CA that did not replace the current one.
+    fn discard_staged_ca(&self) -> Result<()> {
+        for name in [CA_CERT_NEW, CA_KEY_NEW] {
+            let path = self.ca_dir().join(name);
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(io_err(path)(e));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Finish an interrupted replacement of the CA: put the new CA beside the
+    /// current one in its place, when a rotation has begun; `None` without a
+    /// usable one. The current certificate is
+    /// kept under [`PREVIOUS_DIR`] first, unless it cannot be trusted any
+    /// more. Can be repeated after an interruption at any point.
+    pub fn complete_replacement(&self) -> Result<Option<Ca>> {
+        let dir = self.ca_dir();
+        let (cert_path, key_path) = (dir.join(CA_CERT), dir.join(CA_KEY));
+        let (cert_new, key_new) = (dir.join(CA_CERT_NEW), dir.join(CA_KEY_NEW));
+        let Some(cert) = read_optional(&cert_new)?.filter(|_| self.rotating()) else {
+            return Ok(None);
+        };
+        // Without a new key file, the key is already in place.
+        let staged_key = read_optional(&key_new)?;
+        let rename_key = staged_key.is_some();
+        let Some(key) = staged_key.map_or_else(|| read_optional(&key_path), |k| Ok(Some(k)))?
+        else {
+            return Ok(None);
+        };
+        let now = OffsetDateTime::now_utc();
+        let ca = match Ca::from_parts(cert, key, cert_path.clone(), key_path.clone(), now) {
+            Ok(ca) => ca,
+            Err(e) => {
+                tracing::warn!(error = %e, "ignoring an unusable new CA");
+                return Ok(None);
+            }
+        };
+        if let Some(old) = read_optional(&cert_path)?
+            && check_ca_cert(&old, &cert_path, now).is_ok()
+        {
+            let mut kept = self.previous_ca()?.unwrap_or_default();
+            if !kept.contains(old.trim()) {
+                if !kept.is_empty() && !kept.ends_with('\n') {
+                    kept.push('\n');
+                }
+                kept.push_str(&old);
+                let previous = self.previous_dir().join(CA_DIR);
+                make_private_dir(&previous)?;
+                write(&previous.join(CA_CERT), &kept, MODE_PUBLIC)?;
+                sync_dir(&previous)?;
+            }
+        }
+        if rename_key {
+            std::fs::rename(&key_new, &key_path).map_err(io_err(&key_path))?;
+        }
+        std::fs::rename(&cert_new, &cert_path).map_err(io_err(&cert_path))?;
+        sync_dir(&dir)?;
+        Ok(Some(ca))
     }
 
     /// Begin a rotation of the bundles only: the same CA reissues each of
@@ -132,6 +248,8 @@ impl Pki {
     pub fn rotate_leaves(&self) -> Result<Vec<String>> {
         self.refuse_if_rotating()?;
         let ca = self.load_ca()?;
+        // Left by an interrupted replacement that did not begin.
+        self.discard_staged_ca()?;
         self.snapshot(ca.as_ref().map(Ca::cert_pem))
     }
 
@@ -140,13 +258,19 @@ impl Pki {
         self.previous_dir().is_dir()
     }
 
-    /// Bundles not reissued since the rotation in progress began (empty
-    /// without one).
+    /// Bundles not reissued since the rotation in progress began, or since
+    /// by another CA than the current one (empty without a rotation).
     pub fn pending(&self) -> Result<Vec<String>> {
         let mut out = Vec::new();
+        if !self.rotating() {
+            return Ok(out);
+        }
+        let ca = read_optional(&self.ca_dir().join(CA_CERT))?.unwrap_or_default();
         for name in self.bundle_names()? {
             let current = read_optional(&self.root().join(&name).join(TLS_CERT))?;
-            if current.is_some_and(|c| self.not_rotating(&name, &c).is_err()) {
+            if current.is_some_and(|c| {
+                self.not_rotating(&name, &c).is_err() || !cert::signed_by_any(&c, &ca)
+            }) {
                 out.push(name);
             }
         }
@@ -162,6 +286,7 @@ impl Pki {
         if !self.rotating() {
             return Ok(false);
         }
+        self.complete_replacement()?;
         if !force && let Some(ca) = self.load_ca()? {
             let mut stale = Vec::new();
             for name in self.bundle_names()? {
@@ -187,16 +312,17 @@ impl Pki {
         read_optional(&self.previous_dir().join(CA_DIR).join(CA_CERT))
     }
 
-    /// PEM bundle clients should trust: the current CA, then the previous
-    /// one during a rotation that replaced it. `None` before a CA exists.
+    /// PEM bundle clients should trust: the current CA, then every other one
+    /// kept by the rotation in progress. `None` before a CA exists.
     pub fn trust_bundle(&self) -> Result<Option<String>> {
         let Some(ca) = self.load_ca()? else {
             return Ok(None);
         };
         let mut out = ca.cert_pem().to_owned();
-        if let Some(prev) = self.previous_ca()?
-            && !same_cert(&prev, ca.cert_pem())
-        {
+        for prev in cert::pem_blocks(&self.previous_ca()?.unwrap_or_default()) {
+            if cert::pem_blocks(&out).iter().any(|c| same_cert(c, &prev)) {
+                continue;
+            }
             if !out.ends_with('\n') {
                 out.push('\n');
             }
@@ -351,6 +477,7 @@ impl Pki {
         }
         let dir = self.previous_dir();
         std::fs::rename(&tmp, &dir).map_err(io_err(&dir))?;
+        sync_dir(self.root())?;
         Ok(names)
     }
 
@@ -819,5 +946,177 @@ mod tests {
             pki.import_leaf(&ca, "r2", &foreign_cert, &foreign_key)
                 .is_err()
         );
+    }
+
+    /// A workspace with a CA, a registry certificate from it, and the CA.
+    fn workspace_with_leaf() -> (tempfile::TempDir, Pki, Ca) {
+        let d = tempfile::tempdir().unwrap();
+        let pki = Pki::open(d.path());
+        let ca = pki.ensure_ca(&CaOptions::default()).unwrap();
+        pki.ensure_leaf(&ca, "registry", &registry_opts()).unwrap();
+        (d, pki, ca)
+    }
+
+    fn expired_ca() -> (String, String) {
+        let key = KeyPair::generate().unwrap();
+        let mut p = rcgen::CertificateParams::default();
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        p.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        p.not_before = OffsetDateTime::now_utc() - time::Duration::days(9);
+        p.not_after = OffsetDateTime::now_utc() - time::Duration::days(1);
+        (p.self_signed(&key).unwrap().pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn a_ca_that_lost_its_key_stays_trusted_during_the_rotation() {
+        for damage in ["garbage", "another key", "missing"] {
+            let (_d, pki, old) = workspace_with_leaf();
+            match damage {
+                "garbage" => std::fs::write(old.key_path(), "x").unwrap(),
+                "another key" => std::fs::write(old.key_path(), other_ca().1).unwrap(),
+                _ => std::fs::remove_file(old.key_path()).unwrap(),
+            }
+            assert!(pki.load_ca().is_err());
+            let new = pki.rotate_ca(&CaOptions::default()).unwrap();
+            assert_eq!(
+                pki.trust_bundle().unwrap().unwrap(),
+                format!("{}{}", new.cert_pem(), old.cert_pem()),
+                "{damage}"
+            );
+            assert!(pki.finish_rotation(false).is_err());
+        }
+    }
+
+    #[test]
+    fn an_unusable_ca_certificate_is_not_kept() {
+        let (expired, expired_key) = expired_ca();
+        for (cert, key) in [(expired.as_str(), expired_key.as_str()), ("x", "x")] {
+            let (_d, pki, old) = workspace_with_leaf();
+            std::fs::write(old.cert_path(), cert).unwrap();
+            std::fs::write(old.key_path(), key).unwrap();
+            let new = pki.rotate_ca(&CaOptions::default()).unwrap();
+            assert!(pki.rotating());
+            assert_eq!(pki.previous_ca().unwrap(), None);
+            assert_eq!(pki.trust_bundle().unwrap().unwrap(), new.cert_pem());
+            assert_eq!(pki.pending().unwrap(), ["registry"]);
+        }
+    }
+
+    #[test]
+    fn a_ca_damaged_during_a_rotation_is_replaced_and_both_stay_trusted() {
+        let (_d, pki, first) = workspace_with_leaf();
+        let second = pki.rotate_ca(&CaOptions::default()).unwrap();
+        std::fs::remove_file(second.key_path()).unwrap();
+        let third = pki.rotate_ca(&CaOptions::default()).unwrap();
+        assert_eq!(
+            pki.trust_bundle().unwrap().unwrap(),
+            [third.cert_pem(), first.cert_pem(), second.cert_pem()].concat()
+        );
+    }
+
+    #[test]
+    fn a_new_ca_that_cannot_be_used_changes_nothing() {
+        let (_d, pki, old) = workspace_with_leaf();
+        let (cert, key) = expired_ca();
+        let e = pki
+            .rotate_ca_to(&CaOptions::default(), Some((&cert, &key)))
+            .unwrap_err();
+        assert!(matches!(e, PkiError::NewCa { .. }), "{e:?}");
+        assert!(!pki.rotating());
+        assert_eq!(pki.load_ca().unwrap().unwrap().key_pem(), old.key_pem());
+    }
+
+    /// Every state an interrupted replacement can leave, in order.
+    #[test]
+    fn an_interrupted_replacement_is_finished_or_undone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (cert, key) = other_ca();
+        for step in 0..=3 {
+            let (_d, pki, old) = workspace_with_leaf();
+            pki.stage_ca(&cert, &key).unwrap();
+            let staged_key = pki.ca_dir().join(CA_KEY_NEW);
+            let mode = std::fs::metadata(&staged_key).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            match step {
+                // Only the key of the new pair was written.
+                0 => std::fs::remove_file(pki.ca_dir().join(CA_CERT_NEW)).unwrap(),
+                // The pair is complete, the rotation did not begin.
+                1 => {}
+                // It began.
+                2 => drop(pki.snapshot(Some(old.cert_pem())).unwrap()),
+                // The new key is in place, the new certificate is not.
+                _ => {
+                    pki.snapshot(Some(old.cert_pem())).unwrap();
+                    std::fs::rename(&staged_key, old.key_path()).unwrap();
+                    assert!(matches!(pki.load_ca(), Err(PkiError::CaKeyMismatch { .. })));
+                }
+            }
+            if step < 3 {
+                assert_eq!(pki.load_ca().unwrap().unwrap().key_pem(), old.key_pem());
+            }
+            if step == 2 {
+                // Finishing must not drop the old CA: the new one comes first.
+                assert!(matches!(
+                    pki.finish_rotation(false),
+                    Err(PkiError::RotationUnfinished { .. })
+                ));
+            } else {
+                let new = pki.rotate_ca(&CaOptions::default()).unwrap();
+                assert_eq!(new.cert_pem() == cert, step == 3, "step {step}");
+            }
+            let new = pki.load_ca().unwrap().unwrap();
+            assert_ne!(new.cert_pem(), old.cert_pem());
+            assert_eq!(
+                pki.trust_bundle().unwrap().unwrap(),
+                format!("{}{}", new.cert_pem(), old.cert_pem()),
+                "step {step}"
+            );
+            let mode = std::fs::metadata(new.key_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+            assert_eq!(std::fs::read_dir(pki.ca_dir()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn a_leftover_new_ca_is_not_taken_up_by_a_later_rotation_of_leaves() {
+        let (_d, pki, ca) = workspace_with_leaf();
+        let (cert, key) = other_ca();
+        pki.stage_ca(&cert, &key).unwrap();
+        pki.rotate_leaves().unwrap();
+        pki.ensure_leaf(&ca, "registry", &registry_opts()).unwrap();
+        assert!(pki.finish_rotation(false).unwrap());
+        assert_eq!(pki.trust_bundle().unwrap().unwrap(), ca.cert_pem());
+    }
+
+    #[test]
+    fn every_kept_ca_is_trusted_also_after_going_back_to_the_first() {
+        let (_d, pki, a) = workspace_with_leaf();
+        let (a_cert, a_key) = (a.cert_pem().to_owned(), a.key_pem().to_owned());
+        let b = pki.rotate_ca(&CaOptions::default()).unwrap();
+        std::fs::remove_file(b.key_path()).unwrap();
+        pki.rotate_ca_to(&CaOptions::default(), Some((&a_cert, &a_key)))
+            .unwrap();
+        assert_eq!(
+            pki.trust_bundle().unwrap().unwrap(),
+            format!("{a_cert}{}", b.cert_pem())
+        );
+    }
+
+    #[test]
+    fn a_bundle_reissued_by_the_old_ca_during_a_rotation_is_pending() {
+        let (_d, pki, old) = workspace_with_leaf();
+        let (cert, key) = other_ca();
+        // Interrupted when the rotation had begun, then `kiti init`.
+        pki.stage_ca(&cert, &key).unwrap();
+        pki.snapshot(Some(old.cert_pem())).unwrap();
+        pki.ensure_leaf(&old, "registry", &registry_opts()).unwrap();
+        assert!(pki.pending().unwrap().is_empty());
+        let new = pki.rotate_ca(&CaOptions::default()).unwrap();
+        assert_eq!(pki.pending().unwrap(), ["registry"]);
+        pki.ensure_leaf(&new, "registry", &registry_opts()).unwrap();
+        assert!(pki.pending().unwrap().is_empty());
     }
 }

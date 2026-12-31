@@ -367,3 +367,50 @@ async fn pki_plugins_against_a_workspace() {
         .unwrap_err();
     assert!(err.chain().contains("force"), "{}", err.chain());
 }
+
+#[tokio::test]
+async fn a_damaged_ca_is_replaced_and_what_must_follow_is_named() {
+    use kiti_plugins::pki::{RotateAction, rotate};
+    let certs = kiti_pki::CaOptions::default();
+    // Without its key, the old CA can still be trusted.
+    let ws = tempfile::tempdir().unwrap();
+    let k = kit(ws.path());
+    let pki = kiti_pki::Pki::for_workspace(&Workspace::new(ws.path()));
+    let old = pki.ensure_ca(&certs).unwrap();
+    std::fs::write(old.key_path(), "damaged").unwrap();
+    assert!(rotate(&k, RotateAction::Leaves, false).await.is_err());
+    let r = rotate(&k, RotateAction::Ca, false).await.unwrap();
+    assert!(r.rotating && r.previous_ca_trusted);
+    assert!(r.next_steps[0].contains("first run `kiti cluster build`"));
+
+    // Without its certificate it cannot: the registry comes first.
+    let ws = tempfile::tempdir().unwrap();
+    let k = kit(ws.path());
+    let pki = kiti_pki::Pki::for_workspace(&Workspace::new(ws.path()));
+    let old = pki.ensure_ca(&certs).unwrap();
+    std::fs::write(old.cert_path(), "damaged").unwrap();
+    let r = rotate(&k, RotateAction::Ca, false).await.unwrap();
+    assert!(r.rotating && !r.previous_ca_trusted);
+    assert!(r.next_steps[0].contains("no longer trusted"), "{r:?}");
+    assert!(r.next_steps[1].contains("first run `kiti init`"), "{r:?}");
+    assert!(r.next_steps[2].contains("`kiti cluster build`"), "{r:?}");
+}
+
+#[tokio::test]
+async fn finish_completes_an_interrupted_replacement() {
+    use kiti_plugins::pki::{RotateAction, rotate};
+    let certs = kiti_pki::CaOptions::default();
+    let ws = tempfile::tempdir().unwrap();
+    let k = kit(ws.path());
+    let pki = kiti_pki::Pki::for_workspace(&Workspace::new(ws.path()));
+    pki.ensure_ca(&certs).unwrap();
+    let old = pki.ca_dir().join("old.crt");
+    std::fs::copy(pki.ca_dir().join("ca.crt"), &old).unwrap();
+    // The new key is in place, the new certificate is not.
+    let new = pki.rotate_ca(&certs).unwrap();
+    std::fs::rename(new.cert_path(), pki.ca_dir().join("ca.crt.new")).unwrap();
+    std::fs::rename(&old, new.cert_path()).unwrap();
+    assert!(pki.load_ca().is_err());
+    rotate(&k, RotateAction::Finish, false).await.unwrap();
+    assert_eq!(pki.load_ca().unwrap().unwrap().cert_pem(), new.cert_pem());
+}

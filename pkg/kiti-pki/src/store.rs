@@ -239,6 +239,41 @@ pub struct Ca {
     issuer: Issuer<'static, KeyPair>,
 }
 
+/// Check that `cert_pem` (the CA file at `path`) can be trusted as a CA:
+/// allowed to sign certificates and not expired.
+fn check_ca_cert(
+    cert_pem: &str,
+    path: &Path,
+    now: OffsetDateTime,
+) -> Result<CertificateDer<'static>> {
+    let corrupt = |reason| PkiError::CaCorrupt {
+        path: path.to_owned(),
+        reason,
+    };
+    let cert_der = cert::pem_to_der(cert_pem).map_err(corrupt)?;
+    let x509 = cert::parse_der(&cert_der).map_err(corrupt)?;
+    let can_sign = matches!(x509.key_usage(), Ok(Some(ku)) if ku.value.key_cert_sign());
+    if !x509.is_ca() || !can_sign {
+        return Err(PkiError::NotCa {
+            path: path.to_owned(),
+        });
+    }
+    // An imported CA may be an intermediate of the organisation's root.
+    if x509.issuer().as_raw() == x509.subject().as_raw() {
+        x509.verify_signature(None)
+            .map_err(|e| corrupt(format!("self-signature does not verify: {e}")))?;
+    }
+    let not_after = cert::to_datetime(x509.validity().not_after);
+    if not_after <= now {
+        return Err(PkiError::CaExpired {
+            path: path.to_owned(),
+            not_after,
+        });
+    }
+    drop(x509);
+    Ok(cert_der)
+}
+
 impl Ca {
     fn from_parts(
         cert_pem: String,
@@ -251,12 +286,8 @@ impl Ca {
             let path = path.to_owned();
             move |reason| PkiError::CaCorrupt { path, reason }
         };
-        let cert_der = cert::pem_to_der(&cert_pem).map_err(corrupt(&cert_path))?;
+        let cert_der = check_ca_cert(&cert_pem, &cert_path, now)?;
         let x509 = cert::parse_der(&cert_der).map_err(corrupt(&cert_path))?;
-        let can_sign = matches!(x509.key_usage(), Ok(Some(ku)) if ku.value.key_cert_sign());
-        if !x509.is_ca() || !can_sign {
-            return Err(PkiError::NotCa { path: cert_path });
-        }
         let key = KeyPair::from_pem(&key_pem)
             .map_err(|e| e.to_string())
             .map_err(corrupt(&key_path))?;
@@ -266,19 +297,7 @@ impl Ca {
                 key: key_path,
             });
         }
-        // An imported CA may be an intermediate of the organisation's root.
-        if x509.issuer().as_raw() == x509.subject().as_raw() {
-            x509.verify_signature(None)
-                .map_err(|e| format!("self-signature does not verify: {e}"))
-                .map_err(corrupt(&cert_path))?;
-        }
         let not_after = cert::to_datetime(x509.validity().not_after);
-        if not_after <= now {
-            return Err(PkiError::CaExpired {
-                path: cert_path,
-                not_after,
-            });
-        }
         let path_len = cert::path_len(&x509);
         let lifetime = not_after - cert::to_datetime(x509.validity().not_before);
         if not_after - now < lifetime / 10 {
@@ -705,6 +724,13 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
 
 fn write(path: &Path, content: &str, mode: u32) -> Result<()> {
     write_atomic(path, content.as_bytes(), mode).map_err(io_err(path))
+}
+
+/// Make the renames done in directory `path` durable.
+fn sync_dir(path: &Path) -> Result<()> {
+    std::fs::File::open(path)
+        .and_then(|d| d.sync_all())
+        .map_err(io_err(path))
 }
 
 fn make_private_dir(path: &Path) -> Result<()> {
