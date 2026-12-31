@@ -1537,11 +1537,18 @@ impl Validator {
                 );
             }
         }
-        if cidrs_overlap(&n.pod_cidr, &n.service_cidr) {
+        if n.pod_cidr == n.service_cidr {
             self.error(
                 "cidr.overlap",
                 format!("{path}.serviceCidr"),
-                "must not overlap podCidr",
+                "must differ from podCidr",
+            );
+        } else if cidrs_overlap(&n.pod_cidr, &n.service_cidr) {
+            self.warn(
+                "cidr.overlap",
+                format!("{path}.serviceCidr"),
+                "overlaps podCidr: a pod and a service can get the same address. Choose other \
+                 networks for a new cluster; those of a running one cannot be changed",
             );
         }
     }
@@ -1721,6 +1728,10 @@ mod tests {
         let mut v = Validator::default();
         v.network("spec.cluster.network", &n);
         assert_eq!(v.out.iter().any(|f| f.code == "cidr.overlap"), overlap);
+        // A running cluster cannot change its networks: only equal ones are
+        // refused, or no command would accept its kit any more.
+        let refused = v.out.iter().any(|f| f.severity == Severity::Error);
+        assert_eq!(refused, pods == services);
     }
 
     #[rstest]

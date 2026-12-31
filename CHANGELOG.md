@@ -40,7 +40,8 @@ All notable changes to this project are documented here. The format follows
   Helm's default.
 - `kiti kit validate` reports a `spec.cluster.version` kiti has no pinned release for
   (`cluster.version-unsupported`); before, only `cluster build` did.
-- Overlapping pod and service networks are reported (`cidr.overlap`), not only equal ones.
+- Pod and service networks that share addresses get a warning (`cidr.overlap`); before, only
+  equal ones were noticed. Equal ones are still refused.
 - A CRD that is a chart hook is never deleted by a hook delete policy: its custom resources
   used to be lost on every deploy.
 - `spec.host.ntp` entries that are neither an IP address nor a host name are refused by
