@@ -19,6 +19,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use futures::{StreamExt, stream};
 use kiti_api::v1alpha1::{Cluster, Rke2Cluster};
 use kiti_artifact::Digest;
 use kiti_config::LoadedKit;
@@ -234,7 +235,7 @@ impl Rke2 {
             .filter(|n| !config::is_server(&n.node) && is_selected(n))
             .collect();
         // One failing agent does not stop the others half way.
-        let joined = futures::future::join_all(
+        let joined = install_all(
             agents
                 .iter()
                 .map(|n| self.install(&plan, n, Some(init_addr))),
@@ -662,6 +663,18 @@ async fn cordon(kube: &KubeClient, name: &str) -> Result<(), kiti_kube::KubeErro
     Ok(())
 }
 
+/// Each installation holds a copy of the tarball in memory.
+const AGENTS_AT_ONCE: usize = 4;
+
+/// Run the agent installations; results are in the order given.
+async fn install_all<F: Future>(installs: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let installs: Vec<F> = installs.into_iter().collect();
+    stream::iter(installs)
+        .buffered(AGENTS_AT_ONCE)
+        .collect()
+        .await
+}
+
 /// Stop everything RKE2 runs, uninstall it and remove kiti's files.
 /// Returns whether anything was there.
 async fn uninstall(n: &ClusterNode) -> Result<bool, Rke2Error> {
@@ -874,6 +887,27 @@ mod tests {
             unpacked_files("bin/\nbin/rke2\n./share/x\n../etc/passwd\n/etc/passwd\n"),
             ["/usr/local/bin/rke2", "/usr/local/share/x"]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn few_agents_are_installed_at_once() {
+        let running = std::cell::Cell::new(0);
+        let peak = std::cell::Cell::new(0);
+        let (running, peak) = (&running, &peak);
+        let results = install_all((0..10u64).map(|i| async move {
+            running.set(running.get() + 1);
+            peak.set(peak.get().max(running.get()));
+            // Later ones finish first; one of them fails.
+            tokio::time::sleep(std::time::Duration::from_secs(10 - i)).await;
+            running.set(running.get() - 1);
+            if i == 1 { Err(i) } else { Ok(i) }
+        }))
+        .await;
+        assert_eq!(peak.get(), AGENTS_AT_ONCE);
+        let expected: Vec<_> = (0..10)
+            .map(|i| if i == 1 { Err(i) } else { Ok(i) })
+            .collect();
+        assert_eq!(results, expected);
     }
 
     #[test]

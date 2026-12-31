@@ -197,7 +197,7 @@ spec:
 - Nodes with `control-plane` and `etcd` run `rke2-server`; RKE2 always runs
   both together, so a node with only one of them is rejected. Other nodes run
   `rke2-agent`. The first control-plane node creates the cluster; the other
-  servers join it one at a time on port 9345, then the agents in parallel.
+  servers join it one at a time on port 9345, then the agents, four at a time.
   Servers stay schedulable; add `node-taint` in `config` to keep workloads off.
 - `config` keys are merged over kiti's: lists are appended, other values
   replace kiti's. `token`, `server`, `node-name`, `node-ip`, `cni`,

@@ -92,6 +92,8 @@ All notable changes to this project are documented here. The format follows
   `.kiti/run/mirrored-registries.json`.
 - A namespace whose deletion times out is reported with what Kubernetes says holds it back,
   not only as "terminating".
+- RKE2: at most four agents are installed at once; each holds a copy of the tarball in
+  memory.
 
 ## [0.1.0] - 2026-12-25
 
