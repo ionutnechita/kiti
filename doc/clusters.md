@@ -8,6 +8,7 @@ kiti cluster kubeconfig -k kit.yaml --export admin.yaml   # this cluster's conte
 kiti cluster kubeconfig -k kit.yaml --merge               # into $KUBECONFIG / ~/.kube/config
 kiti cluster build -k kit.yaml --download-only            # cache artifacts and mirror images, touch no node
 kiti cluster snapshot -k kit.yaml     # save etcd to .kiti/snapshots (kubeadm, RKE2)
+kiti cluster restore FILE -k kit.yaml --force   # replace the state with a snapshot (kubeadm)
 ```
 
 `--export PATH` writes the cluster's context alone (mode 0600, replaced
@@ -371,6 +372,186 @@ A snapshot alone is not enough to get a cluster back. Keep these too:
   snapshot; without it the snapshot is useless.
 - kubeadm: `/etc/kubernetes/pki` of a control plane. The cluster's CA and the key
   that signs service account tokens are not in etcd.
+
+### Restoring a snapshot
+
+```sh
+kiti cluster restore .kiti/snapshots/edge-1767170000.db -k kit.yaml --force
+```
+
+This is for kubeadm clusters; for RKE2 see [Restoring on RKE2](#restoring-on-rke2).
+
+**A restore takes the whole cluster back to the time of the snapshot.** Objects
+created since then are gone, deleted ones come back, and changes are undone.
+Pods of objects that are gone are stopped; data in volumes and on disks is not
+touched. The API is down for a few minutes; pods on workers keep running
+meanwhile. Without `--force` nothing happens (`kiti::cluster::restore_force`).
+
+It is for a cluster that has **one control plane**, whose etcd need not run
+any more. Before kiti stops anything it checks:
+
+- the snapshot is intact (the hash inside it, and the SHA-256 in its `.json`);
+- it is from this cluster (the CA is the same), and from the same provider and
+  Kubernetes minor version;
+- every control plane of the kit answers, and only one of them holds etcd data;
+  if etcd answers, it knows of no other member. If it does not, kiti warns: a
+  control plane that is not in the kit must not run any more;
+- no `kubeadm` runs, the PKI and the manifests are there, containerd and the
+  kubelet are active;
+- the node's disk has room for the snapshot twice.
+
+The Day-0 host needs free memory of the snapshot's size while it uploads it.
+
+Then `etcdutl snapshot restore` builds and verifies the new data directory next
+to the live one. Only when that is complete kiti stops the control plane (it
+moves the four static pod manifests to `/etc/kubernetes/kiti-restore`), swaps the
+directories and starts it again. Once the API answers, kiti restarts the kubelet
+on every node of the kit: a pod deleted after the snapshot is back, and a kubelet
+that had already ended it would leave it Terminating for ever. Where that fails,
+or a node cannot be reached, kiti only warns. Run `systemctl restart kubelet`
+there, and on nodes that are not in the kit. Pods that ended after the snapshot may stay
+listed as `Completed`: their replacements run, and they can be deleted.
+
+etcd's revision is raised to the current time in milliseconds, so kubelets and
+controllers notice that their caches are old, also when you restore several
+snapshots in turn. The time is the Day-0 host's: its clock must not have been
+turned back since the last restore. If it was, kiti goes beyond the revision that
+a running etcd reports. When etcd is broken, or stopped by an interrupted restore,
+nothing reports it and the revision can go back: set the clock first.
+
+The etcd data from before stays on the node, readable by root only, in
+`/var/lib/etcd/before-restore-<unix time>/member`. It takes as much space as
+etcd: delete it once all is well.
+
+When a step fails, kiti puts that data back and starts the control plane again
+(`kiti::snapshot::rolled_back`). If it cannot, or if the API does not come up
+afterwards, it says so (`kiti::snapshot::unfinished`).
+
+**Do not interrupt a restore.** Ctrl-C, `kill` or a lost connection ends kiti at
+once, without putting anything back; a command that already runs on the node goes
+on to its end. What it leaves depends on the moment:
+
+- Until kiti logs "stopping the control plane" the cluster is as it was. A copy
+  of the snapshot may stay on the node: `/var/lib/etcd/kiti-restore.*` (root
+  only; the next restore deletes it), and one still being uploaded in
+  `/tmp/.kiti-upload.*` (mode 0600, of the SSH user). Delete them: they hold the
+  cluster's Secrets.
+- After that the control plane is stopped and stays so, also after a reboot. Run
+  the same `restore` again to finish it, or undo it. Until then `cluster build` and
+  `cluster remove --node` of that control plane refuse to run
+  (`kiti::kubeadm::restore_interrupted`). `cluster remove` of the whole cluster
+  does run, and deletes the data from before as well.
+
+kiti restarts the kubelets once the API answers. If it gave up waiting for the API
+or was interrupted then, run `systemctl restart kubelet` on every node yourself
+after the API is back, or pods may stay `Terminating`.
+
+A restore that is run again after an interruption cannot tell which data was the
+original. Its messages name `before-restore-*`: the oldest one since the first
+attempt is it, or `/var/lib/etcd/member` when there is none.
+
+#### Undoing a restore
+
+As root on the control plane, with the `before-restore-*` directory that belongs
+to the restore (after several, the times tell):
+
+```sh
+mkdir -p /etc/kubernetes/kiti-restore
+mv /etc/kubernetes/manifests/{etcd,kube-apiserver,kube-controller-manager,kube-scheduler}.yaml /etc/kubernetes/kiti-restore/
+crictl pods --state Ready --label component=etcd     # repeat until it lists nothing
+{ [ ! -e /var/lib/etcd/member ] || mv -T /var/lib/etcd/member /var/lib/etcd/restored-member; } &&
+  mv -T /var/lib/etcd/before-restore-<unix time>/member /var/lib/etcd/member &&
+  mv /etc/kubernetes/kiti-restore/*.yaml /etc/kubernetes/manifests/
+rmdir /etc/kubernetes/kiti-restore
+systemctl restart kubelet     # on every node
+```
+
+If pods ran on the restored state, restart those that watch the API as well
+(`kubectl -n kube-system rollout restart daemonset,deployment`): the revision goes
+back this way.
+
+After an interrupted restore, some of these files may be in the second place
+already: skip those moves. Never move the manifests back while
+`/var/lib/etcd/member` is missing: etcd would start an empty cluster.
+
+#### Several control planes
+
+kiti refuses to restore while etcd runs on more than one
+(`kiti::snapshot::several_control_planes`): each would have to be stopped and
+emptied at the right moment. Make it a cluster of one first, then let the others
+join the restored one:
+
+1. `kiti cluster remove --node cp-3`, then `cp-2`, one at a time. Leave them in
+   the kit. If etcd has lost its quorum, they cannot be removed like this: run
+   `kubeadm reset -f` on them, and restore on the one that is left.
+2. `kiti cluster restore FILE --force`.
+3. The snapshot brings their Node objects back:
+   `kubectl delete node cp-2 cp-3`.
+4. `kiti cluster build` joins them again.
+
+#### Restoring into another cluster
+
+A cluster that was removed and built again, even from the same kit, is another
+cluster: it has a new CA (`kiti::snapshot::other_cluster`). `--other-cluster`
+skips that check, and the one for a missing `.json`; provider and version are
+still compared when they are known. kiti does nothing else for this case:
+
+- Put the old `/etc/kubernetes/pki` back on the node before `kubeadm init` runs.
+  With another PKI the objects return, but service account tokens and the CA
+  stored in the cluster do not match: pods cannot reach the API until they are
+  restarted, and nodes cannot join.
+- Run `kiti cluster build` afterwards, which stores the kubeconfig again, and
+  delete the Node objects of machines that are gone.
+
+#### Restoring on RKE2
+
+kiti does not restore RKE2 clusters (`kiti::cluster::unsupported`). RKE2 has its
+own procedure, described in [its documentation](https://docs.rke2.io/datastore/backup_restore).
+It is RKE2's, not kiti's: kiti neither runs nor checks any of it. What it does to
+the objects of the cluster is the same as above.
+
+You need a snapshot from the same RKE2 minor version, and the **server token the
+cluster had when it was taken**, in `/etc/rancher/rke2/config.yaml` (`token:`): it
+decrypts the cluster's keys in the snapshot. For a cluster with one server, as
+root:
+
+```sh
+# On the server. Copy the .db file there first and compare its SHA-256 with the .json.
+systemctl disable --now rke2-server     # a reboot must not start it half-way
+rke2 server --cluster-reset --cluster-reset-restore-path=/root/edge-1767170000.db --etcd-s3=false
+# Go on only if both are true, see below: it ended with "Managed etcd cluster membership
+# has been reset, restart without --cluster-reset flag now", and this directory exists:
+ls -d /var/lib/rancher/rke2/server/db/etcd/member/wal && systemctl enable --now rke2-server
+
+# On every agent
+systemctl restart rke2-agent
+```
+
+RKE2 does not raise etcd's revision: also restart the pods that watch the API,
+for example with `kubectl -n kube-system rollout restart daemonset,deployment`.
+Delete the copy of the snapshot. With several servers, follow RKE2's
+documentation: the others have to be emptied and join again.
+
+With a `data-dir` in RKE2's configuration, the paths here start with that
+directory instead of `/var/lib/rancher/rke2`. `--etcd-s3=false` matters when the
+configuration has S3 snapshots: RKE2 would look for the file in the bucket.
+
+**Never start `rke2-server` or run `kiti cluster build` when the message above did
+not appear, or `/var/lib/rancher/rke2/server/db/etcd/member/wal` is missing.** RKE2
+first renames `db/etcd` to `db/etcd-old-<unix time>` and then writes the new data.
+If the reset fails or is interrupted in between, `rke2-server` would start an empty
+or half-written cluster. The original data is in `etcd-old-*`. To go back to it,
+make sure that no `rke2 server` process runs any more, then:
+
+```sh
+rke2-killall.sh
+# With the time of this reset. It stops before the start when a step fails.
+cd /var/lib/rancher/rke2/server/db &&
+  { [ ! -e etcd ] || mv -T etcd etcd-incomplete; } &&
+  mv -T etcd-old-<unix time> etcd &&
+  ls -d etcd/member/wal &&
+  systemctl enable --now rke2-server
+```
 
 ## Cluster API + Metal3 (`provider: capi`)
 

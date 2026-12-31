@@ -17,8 +17,8 @@ use kiti_core::Workspace;
 use kiti_kind::{BuildOutcome, Kind};
 use kiti_kubeadm::Kubeadm;
 use kiti_nodes::{
-    ClusterNode, ClusterOutcome, ClusterReport, SnapshotReport, UnknownHosts, connect_nodes,
-    try_connect_nodes,
+    ClusterNode, ClusterOutcome, ClusterReport, RestoreReport, SnapshotFile, SnapshotReport,
+    UnknownHosts, connect_nodes, try_connect_nodes,
 };
 use kiti_rke2::Rke2;
 use kiti_service::{ClusterAccess, ExistingRecord};
@@ -39,6 +39,15 @@ pub enum ClusterError {
         help("a node is removed while it is still listed; delete it from the kit afterwards")
     )]
     UnknownNode(String),
+
+    #[error("restoring replaces the whole state of the cluster `{0}`")]
+    #[diagnostic(
+        code(kiti::cluster::restore_force),
+        help(
+            "objects created after the snapshot are lost, deleted ones come back, and the API is down meanwhile. Take a snapshot of the current state if you can, then pass `--force`"
+        )
+    )]
+    RestoreForce(String),
 
     #[error("the cluster runs {actual}, the kit expects {expected}")]
     #[diagnostic(
@@ -78,6 +87,10 @@ pub enum ClusterError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Nodes(#[from] kiti_nodes::NodesError),
+
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Snapshot(#[from] kiti_nodes::SnapshotError),
 
     #[error(transparent)]
     #[diagnostic(transparent)]
@@ -534,6 +547,64 @@ pub async fn snapshot(
             what: "take etcd snapshots (only `kubeadm` and `rke2` can)",
         }),
     }
+}
+
+/// What [`restore`] may do.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RestoreOptions {
+    /// Replace the cluster's state; without it nothing happens.
+    pub force: bool,
+    /// Accept a snapshot of another cluster, or of unknown origin.
+    pub other_cluster: bool,
+}
+
+/// Replace the state of the kit's cluster, which must have one control plane,
+/// with the snapshot at `path`. The etcd data from before stays on the node.
+pub async fn restore(
+    loaded: &LoadedKit,
+    path: &Path,
+    restore: RestoreOptions,
+    opts: Options,
+) -> Result<RestoreReport, ClusterError> {
+    let p = match provider(loaded)? {
+        Provider::Kubeadm(p) => p,
+        other => {
+            return Err(ClusterError::Unsupported {
+                provider: loaded.kit.spec.cluster.provider_name(),
+                what: match other {
+                    Provider::Rke2(_) => {
+                        "restore etcd snapshots: do it with RKE2's own commands, see \"Restoring on RKE2\" in doc/clusters.md"
+                    }
+                    _ => "restore etcd snapshots (only `kubeadm` can)",
+                },
+            });
+        }
+    };
+    if !restore.force {
+        return Err(ClusterError::RestoreForce(loaded.kit.metadata.name.clone()));
+    }
+    let file = SnapshotFile::open(path).await?;
+    // Every control plane must answer: one left out could still hold the old
+    // state.
+    let is_cp = |n: &Node| n.has_role(Role::ControlPlane);
+    let nodes = try_connect_nodes(loaded, opts.unknown_hosts, is_cp).await;
+    let nodes = nodes.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let report = p.restore(&nodes, &file, restore.other_cluster).await?;
+
+    // The restore is done: whatever fails from here on is only a warning.
+    tracing::info!("restarting the kubelets");
+    let all = try_connect_nodes(loaded, opts.unknown_hosts, |_| true).await;
+    let mut nodes = Vec::new();
+    for (node, n) in loaded.kit.spec.nodes.iter().zip(all) {
+        match n {
+            Ok(n) => nodes.push(n),
+            Err(e) => {
+                tracing::warn!(node = %node.name, error = %e, "the node cannot be reached: run `systemctl restart kubelet` on it, or pods may stay Terminating");
+            }
+        }
+    }
+    kiti_kubeadm::restart_kubelets(&nodes).await;
+    Ok(report)
 }
 
 /// Those of the nodes `pick` selects that can be reached; an error when none

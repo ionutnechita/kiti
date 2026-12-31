@@ -153,7 +153,8 @@ impl Command {
                 ClusterCommand::Build { args, .. }
                 | ClusterCommand::Join { args, .. }
                 | ClusterCommand::Remove { args, .. }
-                | ClusterCommand::Snapshot { args, .. },
+                | ClusterCommand::Snapshot { args, .. }
+                | ClusterCommand::Restore { args, .. },
             ) => Kit(&args.kit.file),
             Self::Cluster(ClusterCommand::Kubeconfig(a)) => Kit(&a.kit.file),
             Self::Cluster(ClusterCommand::JoinCommand(a)) => Kit(&a.kit.file),
@@ -367,6 +368,26 @@ pub(crate) enum ClusterCommand {
         /// `.kiti/snapshots`.
         #[arg(long, value_name = "PATH")]
         to: Option<PathBuf>,
+    },
+
+    /// Replace the cluster's state with a snapshot (kubeadm with one control
+    /// plane).
+    ///
+    /// Objects created after the snapshot are lost and deleted ones come
+    /// back; the API is down meanwhile. The etcd data from before stays on
+    /// the control plane.
+    Restore {
+        #[command(flatten)]
+        args: ClusterArgs,
+        /// File written by `cluster snapshot`, with its `.json` next to it.
+        #[arg(value_name = "FILE")]
+        snapshot: PathBuf,
+        /// Really replace the state of the cluster.
+        #[arg(long)]
+        force: bool,
+        /// Accept a snapshot of another cluster, or one without its `.json`.
+        #[arg(long)]
+        other_cluster: bool,
     },
 
     /// Print the path of the cluster's admin kubeconfig, or export it.

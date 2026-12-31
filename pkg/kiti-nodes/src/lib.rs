@@ -31,4 +31,4 @@ pub use remote::{Arch, Remote};
 pub use report::{
     ClusterOutcome, ClusterReport, JoinFile, JoinInstructions, NodeAction, NodeReport,
 };
-pub use snapshot::{SnapshotError, SnapshotInfo, SnapshotReport};
+pub use snapshot::{RestoreReport, SnapshotError, SnapshotFile, SnapshotInfo, SnapshotReport};

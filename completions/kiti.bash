@@ -118,6 +118,9 @@ _kiti() {
             kiti__subcmd__cluster,remove)
                 cmd="kiti__subcmd__cluster__subcmd__remove"
                 ;;
+            kiti__subcmd__cluster,restore)
+                cmd="kiti__subcmd__cluster__subcmd__restore"
+                ;;
             kiti__subcmd__cluster,snapshot)
                 cmd="kiti__subcmd__cluster__subcmd__snapshot"
                 ;;
@@ -138,6 +141,9 @@ _kiti() {
                 ;;
             kiti__subcmd__cluster__subcmd__help,remove)
                 cmd="kiti__subcmd__cluster__subcmd__help__subcmd__remove"
+                ;;
+            kiti__subcmd__cluster__subcmd__help,restore)
+                cmd="kiti__subcmd__cluster__subcmd__help__subcmd__restore"
                 ;;
             kiti__subcmd__cluster__subcmd__help,snapshot)
                 cmd="kiti__subcmd__cluster__subcmd__help__subcmd__snapshot"
@@ -231,6 +237,9 @@ _kiti() {
                 ;;
             kiti__subcmd__help__subcmd__cluster,remove)
                 cmd="kiti__subcmd__help__subcmd__cluster__subcmd__remove"
+                ;;
+            kiti__subcmd__help__subcmd__cluster,restore)
+                cmd="kiti__subcmd__help__subcmd__cluster__subcmd__restore"
                 ;;
             kiti__subcmd__help__subcmd__cluster,snapshot)
                 cmd="kiti__subcmd__help__subcmd__cluster__subcmd__snapshot"
@@ -705,7 +714,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster)
-            opts="-v -q -o -h -V --verbose --quiet --output --log-file --no-log-file --help --version build join remove snapshot kubeconfig join-command help"
+            opts="-v -q -o -h -V --verbose --quiet --output --log-file --no-log-file --help --version build join remove snapshot restore kubeconfig join-command help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -765,7 +774,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster__subcmd__help)
-            opts="build join remove snapshot kubeconfig join-command help"
+            opts="build join remove snapshot restore kubeconfig join-command help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -849,6 +858,20 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__cluster__subcmd__help__subcmd__remove)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__cluster__subcmd__help__subcmd__restore)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -1010,6 +1033,40 @@ _kiti() {
                     return 0
                     ;;
                 --node)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                -o)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --log-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__cluster__subcmd__restore)
+            opts="-k -v -q -o -h -V --kit --accept-new-host-keys --force --other-cluster --verbose --quiet --output --log-file --no-log-file --help --version"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --kit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -k)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1355,7 +1412,7 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help__subcmd__cluster)
-            opts="build join remove snapshot kubeconfig join-command"
+            opts="build join remove snapshot restore kubeconfig join-command"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1425,6 +1482,20 @@ _kiti() {
             return 0
             ;;
         kiti__subcmd__help__subcmd__cluster__subcmd__remove)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        kiti__subcmd__help__subcmd__cluster__subcmd__restore)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

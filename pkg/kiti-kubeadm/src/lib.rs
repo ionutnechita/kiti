@@ -19,6 +19,7 @@ mod secrets;
 mod snapshot;
 
 pub use release::kubernetes_version;
+pub use snapshot::restart_kubelets;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -104,6 +105,17 @@ pub enum KubeadmError {
         help("an interrupted build left it running: wait until it ends, then try again")
     )]
     StillRunning { node: String },
+
+    #[error(
+        "[{node}] a restore was interrupted here: the control plane's manifests are in `/etc/kubernetes/kiti-restore`"
+    )]
+    #[diagnostic(
+        code(kiti::kubeadm::restore_interrupted),
+        help(
+            "the control plane is stopped: run the same `kiti cluster restore` again to finish it, or follow \"Undoing a restore\" in doc/clusters.md. That directory holds the manifests it needs to start again: delete it only if all four are in `/etc/kubernetes/manifests` too and the control plane runs"
+        )
+    )]
+    RestoreInterrupted { node: String },
 
     #[error(
         "[{node}] cannot tell whether `kubeadm` is running: `pgrep` ended with status {status}"
@@ -432,6 +444,12 @@ impl Kubeadm {
             fresh,
             leftovers,
         } = survey(&cps, &targets).await?;
+        for n in &cps {
+            if snapshot::parked(&n.remote).await? {
+                let node = n.node.name.clone();
+                return Err(KubeadmError::RestoreInterrupted { node });
+            }
+        }
         if primary.is_none() && !targets.iter().any(|t| t.node.name == first.node.name) {
             return Err(KubeadmError::NotCreated(first.node.name.clone()));
         }
@@ -720,6 +738,13 @@ impl Kubeadm {
                 return Err(KubeadmError::StillRunning {
                     node: n.node.name.clone(),
                 });
+            }
+        }
+        // The cluster's data may only be in `before-restore-*` now.
+        for n in &doomed {
+            if snapshot::parked(&n.remote).await? {
+                let node = n.node.name.clone();
+                return Err(KubeadmError::RestoreInterrupted { node });
             }
         }
         // The kit may list nodes removed earlier, and not list members that
@@ -1733,7 +1758,7 @@ pub(crate) mod tests {
         assert!(going.has(ETCD_DATA));
     }
 
-    fn access() -> RegistryAccess {
+    pub(crate) fn access() -> RegistryAccess {
         RegistryAccess {
             host: "10.0.0.1:9000".into(),
             ca_pem: Some(b"PEM".to_vec()),

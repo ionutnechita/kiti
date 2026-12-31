@@ -93,6 +93,37 @@ pub(crate) async fn run(cmd: &ClusterCommand, output: Output) -> miette::Result<
                 }
             }
         }
+        ClusterCommand::Restore {
+            args,
+            snapshot,
+            force,
+            other_cluster,
+        } => {
+            let loaded = crate::day0::load_valid(&args.kit)?;
+            let restore = kiti_cluster::RestoreOptions {
+                force: *force,
+                other_cluster: *other_cluster,
+            };
+            let r = kiti_cluster::restore(&loaded, snapshot, restore, options(args)).await?;
+            match output {
+                Output::Json => println!("{}", crate::redacted_json(&r)?),
+                Output::Text => {
+                    println!(
+                        "cluster `{}` restored from {} on {}",
+                        r.cluster,
+                        r.snapshot.display(),
+                        r.node
+                    );
+                    if let Some(p) = &r.previous {
+                        println!(
+                            "  the etcd data from before is in {p} on {}: delete it once all is well",
+                            r.node
+                        );
+                    }
+                    println!("  nodes and pods settle within a few minutes: see `kiti status`");
+                }
+            }
+        }
         ClusterCommand::Kubeconfig(args) => kubeconfig(args, output)?,
         ClusterCommand::JoinCommand(args) => {
             let loaded = crate::day0::load_valid(&args.kit)?;

@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
   `changes`, `removals`, `notes`).
 - `kiti cluster snapshot [--to PATH]` (kubeadm, RKE2): a verified, private copy of the cluster's
   etcd on the Day-0 host, taken on a healthy control plane.
+- `kiti cluster restore FILE --force` (kubeadm with one control plane) takes the cluster back to a
+  snapshot, also when its etcd no longer runs. The snapshot must be from the same cluster, and the
+  etcd data from before stays on the node. The kubelet of every node is restarted afterwards.
 
 ### Security
 - A registry's login is only sent to that registry's own scheme, host and port: not to another

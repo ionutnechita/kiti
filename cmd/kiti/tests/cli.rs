@@ -213,10 +213,60 @@ fn only_clusters_on_the_kits_nodes_have_snapshots() {
             format!("apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {{name: x}}\nspec:\n  registry: {{password: {{value: hunter2}}}}\n  cluster: {cluster}\n"),
         )
         .unwrap();
-        let o = kiti(&["cluster", "snapshot", "-k", k.to_str().unwrap()]);
+        for args in [&["snapshot"][..], &["restore", "x.db", "--force"]] {
+            let k = ["-k", k.to_str().unwrap()];
+            let o = kiti(&[&["cluster"], args, &k].concat());
+            let err = String::from_utf8_lossy(&o.stderr).into_owned();
+            assert_eq!(o.status.code(), Some(1), "{err}");
+            assert!(err.contains("kiti::cluster::unsupported"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn a_restore_of_rke2_points_to_the_documentation() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = dir.path().join("k.yaml");
+    std::fs::write(
+        &k,
+        "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: x}\nspec:\n  registry: {password: {value: hunter2}}\n  nodes: [{name: cp-1, address: 192.0.2.1, roles: [control-plane, etcd], ssh: {user: u, password: {value: p}, hostKey: ssh-ed25519 AAAA}}]\n  cluster: {provider: rke2}\n",
+    )
+    .unwrap();
+    let k = k.to_str().unwrap();
+    let o = kiti(&["cluster", "restore", "x.db", "--force", "-k", k]);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("kiti::cluster::unsupported"), "{err}");
+    assert!(err.contains("doc/clusters.md"), "{err}");
+}
+
+#[test]
+fn a_restore_wants_force_and_a_real_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = dir.path().join("k.yaml");
+    std::fs::write(
+        &k,
+        "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: x}\nspec:\n  registry: {password: {value: hunter2}}\n  nodes: [{name: cp-1, address: 192.0.2.1, roles: [control-plane, etcd], ssh: {user: u, password: {value: p}, hostKey: ssh-ed25519 AAAA}}]\n  cluster: {provider: kubeadm}\n",
+    )
+    .unwrap();
+    let file = dir.path().join("s.db");
+    std::fs::write(&file, "not a snapshot").unwrap();
+    let args = [
+        "cluster",
+        "restore",
+        file.to_str().unwrap(),
+        "-k",
+        k.to_str().unwrap(),
+        "--force",
+    ];
+    for (args, code) in [
+        (&args[..5], "kiti::cluster::restore_force"),
+        (&args[..], "kiti::snapshot::corrupt"),
+    ] {
+        let o = kiti(args);
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
         assert_eq!(o.status.code(), Some(1), "{err}");
-        assert!(err.contains("kiti::cluster::unsupported"), "{err}");
+        assert!(err.contains(code), "{err}");
     }
 }
 

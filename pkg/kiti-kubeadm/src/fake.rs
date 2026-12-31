@@ -47,6 +47,14 @@ pub(crate) struct Fake {
     pub(crate) etcd: Option<(Etcd, u64)>,
     /// Files arrive cut to this length.
     pub(crate) cut: Mutex<Option<usize>>,
+    /// The revision of the etcd that runs; snapshots are at 42.
+    pub(crate) revision: Mutex<Option<i64>>,
+    /// The revision of the snapshot being restored.
+    pub(crate) snapshot: Mutex<Option<i64>>,
+    /// Bytes free on its disk.
+    pub(crate) free: Option<u64>,
+    /// Of the control plane's manifests, only etcd's gets back.
+    pub(crate) half_unpark: bool,
     /// `sudo` refuses: every command exits 1.
     pub(crate) no_sudo: bool,
 }
@@ -94,11 +102,32 @@ impl Fake {
             .any(|k| k == path || k.starts_with(&dir))
     }
 
+    /// Move a file, or a directory with what is in it.
+    pub(crate) fn rename(&self, from: &str, to: &str) {
+        assert!(!self.has(to), "{to} exists");
+        let mut files = self.files.lock().unwrap();
+        let dir = format!("{from}/");
+        let moved: Vec<String> = files
+            .keys()
+            .filter(|k| *k == from || k.starts_with(&dir))
+            .cloned()
+            .collect();
+        assert!(!moved.is_empty(), "{from} is missing");
+        for k in moved {
+            let v = files.remove(&k).unwrap();
+            files.insert(format!("{to}{}", &k[from.len()..]), v);
+        }
+    }
+
     /// Whether a command containing `text` ran since the last call.
     pub(crate) fn ran(&self, text: &str) -> bool {
         std::mem::take(&mut *self.log.lock().unwrap())
             .iter()
             .any(|l| l.contains(text))
+    }
+
+    fn revision(&self) -> i64 {
+        self.revision.lock().unwrap().unwrap_or(42)
     }
 
     /// `etcdctl` in the container of member `id`.
@@ -202,6 +231,85 @@ impl Transport for Fake {
             ["sh", "-c", script] if script.starts_with("pgrep") => {
                 exit(0, self.pgrep.lock().unwrap().unwrap_or("1"))
             }
+            // A pod's sandbox is there as long as its manifest.
+            [
+                "env",
+                _,
+                "crictl",
+                ..,
+                "pods",
+                "--label",
+                label,
+                "--state",
+                "Ready",
+                "-q",
+            ] => {
+                let name = label.strip_prefix("component=").unwrap();
+                let up = self.has(&format!("/etc/kubernetes/manifests/{name}.yaml"));
+                exit(0, if up { "p1\n" } else { "" })
+            }
+            ["df", ..] => exit(
+                0,
+                &self.free.map_or(String::new(), |f| format!("Avail\n{f}\n")),
+            ),
+            [
+                "find",
+                "-H",
+                dir,
+                ..,
+                "-name",
+                "kiti-restore.*",
+                "-exec",
+                "rm",
+                "-rf",
+                "--",
+                "{}",
+                "+",
+            ] => {
+                let stage = format!("{dir}/kiti-restore.");
+                let mut files = self.files.lock().unwrap();
+                files.retain(|k, _| !k.starts_with(&stage));
+                test(true)
+            }
+            ["mktemp", "-d", "--", t] => {
+                let dir = t.replace("XXXXXXXXXX", "a1");
+                assert!(!self.has(&dir));
+                exit(0, &format!("{dir}\n"))
+            }
+            ["env", _, "ctr", .., "status", p] => {
+                assert!(self.has(p));
+                exit(
+                    0,
+                    &format!(
+                        r#"{{"hash":1,"revision":{}}}"#,
+                        self.snapshot.lock().unwrap().unwrap_or(42)
+                    ),
+                )
+            }
+            ["env", _, "ctr", .., "--mark-compacted"] => {
+                let mut files = self.files.lock().unwrap();
+                let dir = argv.iter().find_map(|a| a.strip_prefix("--data-dir="));
+                assert!(files.keys().any(|k| k.ends_with("/snapshot.db")));
+                files.insert(format!("{}/member/new", dir.unwrap()), (Vec::new(), 0o600));
+                test(true)
+            }
+            ["mv", "-T", "--", from, to] => {
+                self.rename(from, to);
+                test(true)
+            }
+            ["mv", "-t", dir, "--", etcd, ..]
+                if self.half_unpark && dir.ends_with("/manifests") =>
+            {
+                self.rename(etcd, &format!("{dir}/etcd.yaml"));
+                test(false)
+            }
+            ["mv", "-t", dir, "--", from @ ..] => {
+                for f in from {
+                    let name = f.rsplit('/').next().unwrap();
+                    self.rename(f, &format!("{dir}/{name}"));
+                }
+                test(true)
+            }
             ["env", _, "crictl", .., "-q"] => {
                 let runs = self.etcd.as_ref().is_some_and(|(e, id)| {
                     e.lock().unwrap().iter().any(|m| m.id == *id && m.healthy)
@@ -241,9 +349,13 @@ impl Transport for Fake {
                 p,
             ] => {
                 assert!(self.has(p));
+                exit(0, &format!(r#"{{"hash":1,"revision":{}}}"#, 42))
+            }
+            ["env", _, "crictl", .., "endpoint", "status"] => {
+                let r = self.revision();
                 exit(
                     0,
-                    r#"{"hash":1,"revision":42,"totalKey":9,"totalSize":4096,"version":"3.6.0"}"#,
+                    &serde_json::json!([{"Status": {"header": {"revision": r}}}]).to_string(),
                 )
             }
             ["env", _, "crictl", .., "-w", "json", _, _]

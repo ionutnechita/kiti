@@ -517,6 +517,28 @@ _arguments "${_arguments_options[@]}" : \
 '--version[Print version]' \
 && ret=0
 ;;
+(restore)
+_arguments "${_arguments_options[@]}" : \
+'-k+[Path to the kit file]:FILE:_files' \
+'--kit=[Path to the kit file]:FILE:_files' \
+'-o+[Output format for command results]:OUTPUT:(text json)' \
+'--output=[Output format for command results]:OUTPUT:(text json)' \
+'--log-file=[Append the log to this file (mode 0600, no colours, with timestamps, secrets redacted) at the stderr level but at least info. Default\: \`.kiti/logs/kiti.log\` of the kit'\''s workspace when it exists; \`off\` disables it]:PATH:_files' \
+'--accept-new-host-keys[Trust and record SSH host keys of nodes not yet in \`known_hosts\` (a changed key is still rejected)]' \
+'--force[Really replace the state of the cluster]' \
+'--other-cluster[Accept a snapshot of another cluster, or one without its \`.json\`]' \
+'*-v[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'*--verbose[Increase log verbosity (-v info, -vv debug, -vvv trace)]' \
+'(-v --verbose)-q[Only log errors]' \
+'(-v --verbose)--quiet[Only log errors]' \
+'--no-log-file[Write no log file, not even the workspace'\''s (wins over \`--log-file\`)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'-V[Print version]' \
+'--version[Print version]' \
+':snapshot -- File written by `cluster snapshot`, with its `.json` next to it:_files' \
+&& ret=0
+;;
 (kubeconfig)
 _arguments "${_arguments_options[@]}" : \
 '-k+[Path to the kit file]:FILE:_files' \
@@ -584,6 +606,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (snapshot)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(restore)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1416,6 +1442,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(restore)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (kubeconfig)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1714,6 +1744,7 @@ _kiti__subcmd__cluster_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'snapshot:Save a snapshot of the cluster'\''s etcd (kubeadm, RKE2)' \
+'restore:Replace the cluster'\''s state with a snapshot (kubeadm with one control plane)' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
 'join-command:Print what a node kiti does not install needs to join the cluster' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -1732,6 +1763,7 @@ _kiti__subcmd__cluster__subcmd__help_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'snapshot:Save a snapshot of the cluster'\''s etcd (kubeadm, RKE2)' \
+'restore:Replace the cluster'\''s state with a snapshot (kubeadm with one control plane)' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
 'join-command:Print what a node kiti does not install needs to join the cluster' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -1768,6 +1800,11 @@ _kiti__subcmd__cluster__subcmd__help__subcmd__remove_commands() {
     local commands; commands=()
     _describe -t commands 'kiti cluster help remove commands' commands "$@"
 }
+(( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__restore_commands] )) ||
+_kiti__subcmd__cluster__subcmd__help__subcmd__restore_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster help restore commands' commands "$@"
+}
 (( $+functions[_kiti__subcmd__cluster__subcmd__help__subcmd__snapshot_commands] )) ||
 _kiti__subcmd__cluster__subcmd__help__subcmd__snapshot_commands() {
     local commands; commands=()
@@ -1792,6 +1829,11 @@ _kiti__subcmd__cluster__subcmd__kubeconfig_commands() {
 _kiti__subcmd__cluster__subcmd__remove_commands() {
     local commands; commands=()
     _describe -t commands 'kiti cluster remove commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__cluster__subcmd__restore_commands] )) ||
+_kiti__subcmd__cluster__subcmd__restore_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti cluster restore commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__cluster__subcmd__snapshot_commands] )) ||
 _kiti__subcmd__cluster__subcmd__snapshot_commands() {
@@ -1905,6 +1947,7 @@ _kiti__subcmd__help__subcmd__cluster_commands() {
 'join:Install and join the named nodes of the kit' \
 'remove:Delete the cluster, or with \`--node\` drain, delete and clean up single nodes' \
 'snapshot:Save a snapshot of the cluster'\''s etcd (kubeadm, RKE2)' \
+'restore:Replace the cluster'\''s state with a snapshot (kubeadm with one control plane)' \
 'kubeconfig:Print the path of the cluster'\''s admin kubeconfig, or export it' \
 'join-command:Print what a node kiti does not install needs to join the cluster' \
     )
@@ -1934,6 +1977,11 @@ _kiti__subcmd__help__subcmd__cluster__subcmd__kubeconfig_commands() {
 _kiti__subcmd__help__subcmd__cluster__subcmd__remove_commands() {
     local commands; commands=()
     _describe -t commands 'kiti help cluster remove commands' commands "$@"
+}
+(( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__restore_commands] )) ||
+_kiti__subcmd__help__subcmd__cluster__subcmd__restore_commands() {
+    local commands; commands=()
+    _describe -t commands 'kiti help cluster restore commands' commands "$@"
 }
 (( $+functions[_kiti__subcmd__help__subcmd__cluster__subcmd__snapshot_commands] )) ||
 _kiti__subcmd__help__subcmd__cluster__subcmd__snapshot_commands() {

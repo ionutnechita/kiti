@@ -64,6 +64,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::cluster::plugin` | cluster plugin `{name}` failed |  |
 | `kiti::cluster::plugin_answer` | cluster plugin `{name}` answered something else than {expected} |  |
 | `kiti::cluster::plugin_method` | the cluster plugin has no `{0}` | a cluster plugin provides `<namespace>.build` and `<namespace>.remove`; check `spec.cluster.namespace` |
+| `kiti::cluster::restore_force` | restoring replaces the whole state of the cluster `{0}` | objects created after the snapshot are lost, deleted ones come back, and the API is down meanwhile. Take a snapshot of the current state if you can, then pass `--force` |
 | `kiti::cluster::unknown_node` | node `{0}` is not in the kit's `spec.nodes` | a node is removed while it is still listed; delete it from the kit afterwards |
 | `kiti::cluster::unsupported` | provider `{provider}` cannot {what} |  |
 
@@ -240,6 +241,7 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::kubeadm::provider` | the kit's cluster provider is `{0}`, not `kubeadm` |  |
 | `kiti::kubeadm::quorum` | removing {removing} of {total} control-plane nodes at once breaks etcd quorum | remove control-plane nodes one at a time |
 | `kiti::kubeadm::render` | rendering: {0} |  |
+| `kiti::kubeadm::restore_interrupted` | [{node}] a restore was interrupted here: the control plane's manifests are in `/etc/kubernetes/kiti-restore` | the control plane is stopped: run the same `kiti cluster restore` again to finish it, or follow "Undoing a restore" in doc/clusters.md. That directory holds the manifests it needs to start again: delete it only if all four are in `/etc/kubernetes/manifests` too and the control plane runs |
 | `kiti::kubeadm::running` | [{node}] `kubeadm` is still running | an interrupted build left it running: wait until it ends, then try again |
 | `kiti::kubeadm::secret` | bootstrap token |  |
 | `kiti::kubeadm::token` | `spec.cluster.token` is not a bootstrap token | expected `[a-z0-9]{{6}}.[a-z0-9]{{16}}` |
@@ -421,12 +423,20 @@ common problems, see [Troubleshooting](troubleshooting.md).
 
 | Code | Message | Hint |
 |---|---|---|
+| `kiti::snapshot::corrupt` | `{}` is not a usable snapshot: {reason} | the file is cut, damaged, compressed, or not from `kiti cluster snapshot`: use another one |
 | `kiti::snapshot::exists` | `{}` exists already | snapshots are never overwritten: choose another name, or delete it first |
 | `kiti::snapshot::io` | I/O error on `{}` |  |
 | `kiti::snapshot::missing` | [{node}] `{path}` is missing |  |
 | `kiti::snapshot::no_healthy` | no control plane can give a snapshot: {} | a snapshot needs a running etcd member that has a quorum |
+| `kiti::snapshot::not_ready` | [{node}] {what} | etcd's data on the node is as it was |
+| `kiti::snapshot::other_cluster` | the snapshot is from another cluster (kit `{cluster}`, node `{node}`) | its CA is not this cluster's, also when the cluster was built again from the same kit. Read "Restoring into another cluster" in doc/clusters.md before you pass `--other-cluster` |
+| `kiti::snapshot::rolled_back` | [{node}] the restore failed, and the state from before it is back in place |  |
+| `kiti::snapshot::several_control_planes` | etcd runs on several control planes: {} | a restore needs a cluster with one: remove the others first and let them join again afterwards, see "Several control planes" in doc/clusters.md |
 | `kiti::snapshot::space` | [{node}] only {free_mib} MiB are free in `{path}`, {need_mib} MiB are needed | kiti stops here because etcd fails when its disk is full: free some space first |
 | `kiti::snapshot::transfer` | [{node}] the snapshot did not arrive intact: {reason} | nothing was kept; run `kiti cluster snapshot` again |
+| `kiti::snapshot::unfinished` | [{node}] the restore did not finish, and the control plane may be stopped | the etcd data from before is kept on the node in {old}. Run the same `kiti cluster restore` again to finish, or follow "Undoing a restore" in doc/clusters.md |
+| `kiti::snapshot::unknown_origin` | cannot tell which cluster `{}` is from: `{}.json` is missing | `kiti cluster snapshot` writes that file next to the snapshot: put it back, or pass `--other-cluster` if you are sure about the snapshot |
+| `kiti::snapshot::version` | the snapshot is from {snapshot}, the cluster runs {cluster} | a snapshot is only restored into the same provider and Kubernetes minor version |
 
 ## ssh
 

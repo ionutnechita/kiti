@@ -285,10 +285,6 @@ pub(crate) async fn remove(r: &Remote, id: u64) -> Result<(), KubeadmError> {
 /// Save a snapshot of the member on `r` at `path`, which its container must
 /// see, check it and return its revision.
 pub(crate) async fn save(r: &Remote, path: &str) -> Result<i64, KubeadmError> {
-    #[derive(Deserialize)]
-    struct Status {
-        revision: i64,
-    }
     let failed = |what: &str, out: &Output| {
         KubeadmError::Nodes(NodesError::Exec(kiti_exec::ExecError::Failed {
             target: r.name.clone(),
@@ -304,10 +300,25 @@ pub(crate) async fn save(r: &Remote, path: &str) -> Result<i64, KubeadmError> {
     // Reads the whole database, checking its structure.
     let status = ["etcdutl", "-w", "json", "snapshot", "status", path];
     let out = in_container(r, &status, SNAPSHOT_TIMEOUT).await?;
-    match serde_json::from_slice::<Status>(&out.stdout) {
-        Ok(s) if out.success() => Ok(s.revision),
+    match snapshot_revision(&out.stdout) {
+        Some(revision) if out.success() => Ok(revision),
         _ => Err(failed("etcdutl snapshot status", &out)),
     }
+}
+
+/// The revision in the answer of `etcdutl -w json snapshot status`.
+pub(crate) fn snapshot_revision(status: &[u8]) -> Option<i64> {
+    let v: serde_json::Value = serde_json::from_slice(status).ok()?;
+    v["revision"].as_i64()
+}
+
+/// The revision of the member on `r`, if it answers; it needs no quorum.
+pub(crate) async fn revision(r: &Remote) -> Option<i64> {
+    let out = etcdctl(r, LOCAL, &["endpoint", "status"], TIMEOUT)
+        .await
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v[0]["Status"]["header"]["revision"].as_i64()
 }
 
 /// The value of `flag` in etcd's static pod manifest.
