@@ -295,7 +295,7 @@ pub(super) fn register(t: &mut Templates) {
         Ok(Value::from(url_parse(&sarg(a, 0))))
     });
     reg(t, "urlJoin", |_, a| match a.first().map(Value::resolved) {
-        Some(Value::Map(m)) => Ok(Value::from(url_join(&m.borrow()))),
+        Some(Value::Map(ref m)) => Ok(Value::from(url_join(&m.borrow()))),
         _ => Err(FuncError::msg(
             "wrong type for value; expected map[string]interface {}",
         )),

@@ -180,6 +180,9 @@ fn bad_verb(out: &mut String, verb: char, arg: &Value) {
 }
 
 fn print_value(out: &mut String, v: &Value, verb: char, f: &Flags, depth: usize) {
+    let Some(_level) = crate::nesting::enter() else {
+        return;
+    };
     match v {
         Value::Nil => match verb {
             'v' => pad(out, "<nil>", f),

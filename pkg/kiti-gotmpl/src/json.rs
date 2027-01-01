@@ -62,6 +62,9 @@ fn write_value(
     opts: EncodeOptions<'_>,
     depth: usize,
 ) -> Result<(), EncodeError> {
+    let Some(_level) = crate::nesting::enter() else {
+        return Err(EncodeError(crate::nesting::MESSAGE.into()));
+    };
     match v {
         Value::Nil => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),

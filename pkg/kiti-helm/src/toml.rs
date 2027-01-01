@@ -11,7 +11,7 @@ fn is_table(v: &Value) -> bool {
 
 fn is_table_array(v: &Value) -> bool {
     match v.resolved() {
-        Value::List(l) => !l.is_empty() && l.iter().all(is_table),
+        Value::List(ref l) => !l.is_empty() && l.iter().all(is_table),
         _ => false,
     }
 }
@@ -49,6 +49,9 @@ fn quote(s: &str) -> String {
 }
 
 fn scalar(v: &Value) -> Result<String, String> {
+    let Some(_level) = kiti_gotmpl::nesting::enter() else {
+        return Err("toml: exceeded max depth".into());
+    };
     Ok(match v.resolved() {
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
@@ -62,8 +65,8 @@ fn scalar(v: &Value) -> Result<String, String> {
                 if s.contains('.') { s } else { format!("{s}.0") }
             }
         }
-        Value::String(s) => quote(&s),
-        Value::List(l) => {
+        Value::String(ref s) => quote(s),
+        Value::List(ref l) => {
             let items: Vec<String> = l
                 .iter()
                 .filter(|v| !v.is_nil())
@@ -99,7 +102,10 @@ impl Enc {
     }
 
     fn map(&mut self, key: &[String], v: &Value) -> Result<(), String> {
-        let Value::Map(m) = v.resolved() else {
+        let Some(_level) = kiti_gotmpl::nesting::enter() else {
+            return Err("toml: exceeded max depth".into());
+        };
+        let Value::Map(ref m) = v.resolved() else {
             return Ok(());
         };
         let entries: Vec<(String, Value)> = m
@@ -133,7 +139,7 @@ impl Enc {
                 self.newline();
                 self.map(&sub, v)?;
             } else if is_table_array(v) {
-                let Value::List(l) = v.resolved() else {
+                let Value::List(ref l) = v.resolved() else {
                     continue;
                 };
                 for item in l.iter() {

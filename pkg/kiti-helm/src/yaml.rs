@@ -205,9 +205,11 @@ struct Decoder<'a> {
     events: Vec<(Event<'a>, usize)>,
     i: usize,
     /// Anchored values with the number of nodes they expand to.
-    anchors: HashMap<usize, (Value, usize)>,
+    anchors: HashMap<usize, (Value, usize, usize)>,
     nodes: usize,
     depth: usize,
+    /// Deepest level of the node being decoded, aliased values included.
+    deepest: usize,
 }
 
 fn err(message: impl Into<String>, line: usize) -> YamlError {
@@ -310,14 +312,18 @@ impl<'a> Decoder<'a> {
         if self.depth > MAX_DEPTH {
             return Err(err("exceeded max depth", 0));
         }
+        let outer = std::mem::replace(&mut self.deepest, self.depth);
         let r = self.node_inner(start);
+        self.deepest = self.deepest.max(outer);
         self.depth -= 1;
         r
     }
 
     fn anchor(&mut self, anchor: usize, v: &Value, start: usize) {
         if anchor != 0 {
-            self.anchors.insert(anchor, (v.clone(), self.nodes - start));
+            let height = self.deepest - self.depth;
+            self.anchors
+                .insert(anchor, (v.clone(), self.nodes - start, height));
         }
     }
 
@@ -333,7 +339,7 @@ impl<'a> Decoder<'a> {
                 Ok(v)
             }
             Event::Alias(id) => {
-                let (v, size) = self
+                let (v, size, height) = self
                     .anchors
                     .get(&id)
                     .cloned()
@@ -341,6 +347,11 @@ impl<'a> Decoder<'a> {
                 self.nodes += size;
                 if self.nodes > MAX_NODES {
                     return Err(err("document contains excessive aliasing", line));
+                }
+                // Aliases of aliases add up, past what the events nest.
+                self.deepest = self.deepest.max(self.depth + height);
+                if self.deepest > MAX_DEPTH {
+                    return Err(err("exceeded max depth", line));
                 }
                 Ok(v.deep_copy())
             }
@@ -440,6 +451,7 @@ pub fn from_yaml_documents(src: &str) -> Result<Vec<Value>, YamlError> {
         anchors: HashMap::new(),
         nodes: 0,
         depth: 0,
+        deepest: 0,
     };
     let mut docs = Vec::new();
     while let Some((ev, _)) = d.next() {
@@ -577,6 +589,9 @@ fn number_text(json_text: &str) -> String {
 }
 
 fn to_node(v: &Value) -> Result<Node, String> {
+    let Some(_level) = kiti_gotmpl::nesting::enter() else {
+        return Err("exceeded max depth".into());
+    };
     Ok(match v {
         Value::Nil => Node::Scalar("null".into(), false),
         Value::Bool(b) => Node::Scalar(b.to_string(), false),

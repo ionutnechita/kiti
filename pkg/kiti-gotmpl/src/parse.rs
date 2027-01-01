@@ -500,7 +500,15 @@ impl Parser<'_> {
     fn action(&mut self) -> PResult<Parsed> {
         let tok = self.next_non_space();
         match tok.kind {
-            Kind::Block => return self.block_control(),
+            Kind::Block => {
+                self.depth += 1;
+                if self.depth > MAX_DEPTH {
+                    return self.err("max expression depth exceeded");
+                }
+                let r = self.block_control();
+                self.depth -= 1;
+                return r;
+            }
             Kind::Break | Kind::Continue => {
                 let t = self.next_non_space();
                 let word = if tok.kind == Kind::Break {

@@ -14,6 +14,7 @@
 //! [`Object`] covers Go structs with methods (`.Files`, `.Capabilities`, a
 //! parsed semver, ...): fields, methods and a formatting hook.
 
+use crate::nesting;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -92,6 +93,33 @@ pub trait Object: fmt::Debug {
             Some(Value::Map(_)) => "map",
             Some(Value::List(_)) => "slice",
             _ => "struct",
+        }
+    }
+}
+
+/// Frees nested lists and maps one by one: the derived code would call
+/// itself once per level, and a loop in a template makes any number of them.
+impl Drop for Value {
+    fn drop(&mut self) {
+        fn take(v: &mut Value, out: &mut Vec<Value>) {
+            match v {
+                Value::List(l) => {
+                    if let Some(l) = Rc::get_mut(l) {
+                        out.append(l);
+                    }
+                }
+                Value::Map(m) => {
+                    if let Some(m) = Rc::get_mut(m) {
+                        out.extend(std::mem::take(m.get_mut()).into_values());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rest = Vec::new();
+        take(self, &mut rest);
+        while let Some(mut v) = rest.pop() {
+            take(&mut v, &mut rest);
         }
     }
 }
@@ -252,27 +280,30 @@ impl Value {
     /// Length of strings (bytes), lists and maps.
     pub fn len(&self) -> Option<usize> {
         match self.resolved() {
-            Self::String(s) => Some(s.len()),
-            Self::List(l) => Some(l.len()),
-            Self::Map(m) => Some(m.borrow().len()),
+            Self::String(ref s) => Some(s.len()),
+            Self::List(ref l) => Some(l.len()),
+            Self::Map(ref m) => Some(m.borrow().len()),
             _ => None,
         }
     }
 
     /// Go `reflect.DeepEqual` on the template value model.
     pub fn deep_equal(&self, other: &Value) -> bool {
+        let Some(_level) = nesting::enter() else {
+            return false;
+        };
         match (self.resolved(), other.resolved()) {
             (Self::Nil, Self::Nil) => true,
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Int(a), Self::Int(b)) => a == b,
             #[allow(clippy::float_cmp)]
             (Self::Float(a), Self::Float(b)) => a == b,
-            (Self::String(a), Self::String(b)) => a == b,
-            (Self::List(a), Self::List(b)) => {
+            (Self::String(ref a), Self::String(ref b)) => a == b,
+            (Self::List(ref a), Self::List(ref b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.deep_equal(y))
             }
-            (Self::Map(a), Self::Map(b)) => {
-                if Rc::ptr_eq(&a, &b) {
+            (Self::Map(ref a), Self::Map(ref b)) => {
+                if Rc::ptr_eq(a, b) {
                     return true;
                 }
                 let (a, b) = (a.borrow(), b.borrow());
@@ -281,7 +312,7 @@ impl Value {
                         .zip(b.iter())
                         .all(|((ka, va), (kb, vb))| ka == kb && va.deep_equal(vb))
             }
-            (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(&a, &b),
+            (Self::Object(ref a), Self::Object(ref b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -289,6 +320,9 @@ impl Value {
     /// A deep copy: maps and lists are duplicated recursively.
     #[must_use]
     pub fn deep_copy(&self) -> Value {
+        let Some(_level) = nesting::enter() else {
+            return Self::Nil;
+        };
         match self {
             Self::List(l) => Self::from(l.iter().map(Value::deep_copy).collect::<Vec<_>>()),
             Self::Map(m) => Self::from(
@@ -325,6 +359,9 @@ impl Value {
     /// Convert to JSON. Objects serialize their data, else `null`;
     /// non-finite floats become `null`.
     pub fn to_json(&self) -> serde_json::Value {
+        let Some(_level) = nesting::enter() else {
+            return serde_json::Value::Null;
+        };
         match self {
             Self::Nil => serde_json::Value::Null,
             Self::Bool(b) => serde_json::Value::Bool(*b),
@@ -346,7 +383,7 @@ impl Value {
     /// Look up `key` in a map value.
     pub fn get(&self, key: &str) -> Option<Value> {
         match self.resolved() {
-            Self::Map(m) => m.borrow().get(key).cloned(),
+            Self::Map(ref m) => m.borrow().get(key).cloned(),
             _ => None,
         }
     }
@@ -354,7 +391,7 @@ impl Value {
     /// The map's contents, if this is a map.
     pub fn as_map(&self) -> Option<Rc<RefCell<Map>>> {
         match self.resolved() {
-            Self::Map(m) => Some(m),
+            Self::Map(ref m) => Some(m.clone()),
             _ => None,
         }
     }
@@ -362,7 +399,7 @@ impl Value {
     /// The list's items, if this is a list.
     pub fn as_list(&self) -> Option<Rc<Vec<Value>>> {
         match self.resolved() {
-            Self::List(l) => Some(l),
+            Self::List(ref l) => Some(l.clone()),
             _ => None,
         }
     }

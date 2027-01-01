@@ -366,7 +366,7 @@ fn sanitize(s: &str) -> String {
 fn str_field(m: &Value, key: &str, file: &str) -> Result<String> {
     match m.get(key) {
         None | Some(Value::Nil) => Ok(String::new()),
-        Some(Value::String(s)) => Ok(s.to_string()),
+        Some(Value::String(ref s)) => Ok(s.to_string()),
         Some(other) => Err(Error::metadata(format!(
             "cannot load {file}: error unmarshaling JSON: json: cannot unmarshal {} into Go struct field .{key} of type string",
             json_kind(&other)
@@ -387,7 +387,7 @@ fn json_kind(v: &Value) -> &'static str {
 fn str_list(m: &Value, key: &str, file: &str) -> Result<Vec<String>> {
     match m.get(key) {
         None | Some(Value::Nil) => Ok(Vec::new()),
-        Some(Value::List(l)) => l
+        Some(Value::List(ref l)) => l
             .iter()
             .map(|v| match v {
                 Value::String(s) => Ok(s.to_string()),
@@ -407,7 +407,7 @@ fn str_list(m: &Value, key: &str, file: &str) -> Result<Vec<String>> {
 fn list_of_maps(m: &Value, key: &str, file: &str) -> Result<Vec<Value>> {
     match m.get(key) {
         None | Some(Value::Nil) => Ok(Vec::new()),
-        Some(Value::List(l)) => Ok(l.iter().cloned().collect()),
+        Some(Value::List(ref l)) => Ok(l.iter().cloned().collect()),
         Some(other) => Err(Error::metadata(format!(
             "cannot load {file}: json: cannot unmarshal {} into Go struct field .{key} of type array",
             json_kind(&other)
@@ -481,7 +481,7 @@ fn parse_metadata(data: &[u8], file: &str) -> Result<Metadata> {
         })
         .collect::<Result<_>>()?;
     let annotations = match v.get("annotations") {
-        Some(Value::Map(m)) => m
+        Some(Value::Map(ref m)) => m
             .borrow()
             .iter()
             .map(|(k, a)| match a {

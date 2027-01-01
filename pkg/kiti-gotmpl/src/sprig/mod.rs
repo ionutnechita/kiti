@@ -110,7 +110,7 @@ pub(crate) fn to_int64(v: &Value) -> i64 {
         #[allow(clippy::cast_possible_truncation)]
         Value::Float(f) => f as i64,
         Value::Bool(b) => i64::from(b),
-        Value::String(s) => crate::parse::parse_go_int(trim_zero_decimal(&s)).unwrap_or(0),
+        Value::String(ref s) => crate::parse::parse_go_int(trim_zero_decimal(s)).unwrap_or(0),
         _ => 0,
     }
 }
@@ -122,7 +122,7 @@ pub(crate) fn to_float64(v: &Value) -> f64 {
         Value::Int(i) => i as f64,
         Value::Float(f) => f,
         Value::Bool(b) => f64::from(u8::from(b)),
-        Value::String(s) => s.trim().parse::<f64>().unwrap_or(0.0),
+        Value::String(ref s) => s.trim().parse::<f64>().unwrap_or(0.0),
         _ => 0.0,
     }
 }
@@ -134,7 +134,7 @@ fn str_list(items: Vec<String>) -> Value {
 /// sprig `strslice`.
 fn strslice(v: &Value) -> Vec<String> {
     match v.resolved() {
-        Value::List(l) => l.iter().filter(|x| !x.is_nil()).map(strval).collect(),
+        Value::List(ref l) => l.iter().filter(|x| !x.is_nil()).map(strval).collect(),
         Value::Nil => Vec::new(),
         other => vec![strval(&other)],
     }
@@ -142,7 +142,7 @@ fn strslice(v: &Value) -> Vec<String> {
 
 fn list_arg(v: &Value, what: &str) -> Result<Rc<Vec<Value>>, FuncError> {
     match v.resolved() {
-        Value::List(l) => Ok(l),
+        Value::List(ref l) => Ok(l.clone()),
         other => Err(FuncError::msg(format!(
             "Cannot {what} on type {}",
             other.type_name()
@@ -152,7 +152,7 @@ fn list_arg(v: &Value, what: &str) -> Result<Rc<Vec<Value>>, FuncError> {
 
 fn dict_arg(a: &[Value], i: usize) -> Result<Rc<std::cell::RefCell<Map>>, FuncError> {
     match a.get(i).map(Value::resolved) {
-        Some(Value::Map(m)) => Ok(m),
+        Some(Value::Map(ref m)) => Ok(m.clone()),
         Some(v) => Err(FuncError::msg(format!(
             "wrong type for value; expected map[string]interface {{}}; got {}",
             v.type_name()
@@ -420,6 +420,9 @@ fn path_ext(p: &str) -> String {
 
 /// mergo `Merge`/`MergeWithOverwrite` on `map[string]interface{}`.
 pub(crate) fn mergo(dst: &Rc<std::cell::RefCell<Map>>, src: &Map, overwrite: bool) {
+    let Some(_level) = crate::nesting::enter() else {
+        return;
+    };
     for (k, sv) in src {
         let dv = dst.borrow().get(k).cloned();
         match sv {
@@ -1580,7 +1583,7 @@ pub(crate) fn register(t: &mut Templates) {
                 return Ok(step);
             }
             cur = match step.resolved() {
-                Value::Map(m) => m,
+                Value::Map(ref m) => m.clone(),
                 other => {
                     return Err(FuncError::msg(format!(
                         "interface conversion: interface {{}} is {}, not map[string]interface {{}}",

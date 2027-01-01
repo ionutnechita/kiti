@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Error messages match `helm template` (Helm 3.19.0).
 
+use std::fmt::Write as _;
+
 use kiti_helm::{Chart, Error, File, ReleaseOptions, render};
 
 fn chart(template: &str) -> Chart {
@@ -74,6 +76,66 @@ fn execution_errors() {
         err(r#"x: {{ index .Values.a "b" "c" }}"#),
         r#"template: errs/templates/t.yaml:1:6: executing "errs/templates/t.yaml" at <index .Values.a "b" "c">: error calling index: can't index item of type float64"#
     );
+}
+
+/// Each of these used to end the process with a stack overflow.
+#[test]
+fn hostile_nesting_is_an_error() {
+    let (open, close) = ("{{if true}}".repeat(190), "{{end}}".repeat(190));
+    let cyclic = r#"{{$x := dict}}{{$_ := set $x "a" $x}}{{$_ := set $x "b" $x}}"#;
+    let recursive =
+        |body: &str| format!(r#"{{{{define "r"}}}}{body}{{{{end}}}}{{{{template "r" .}}}}"#);
+    let parens = format!(
+        "{{{{{}include \"r\" .{}}}}}",
+        "print (".repeat(190),
+        ")".repeat(190)
+    );
+    for t in [
+        recursive(&format!(r#"{open}{{{{template "r" .}}}}{close}"#)),
+        recursive(&parens),
+        format!("{cyclic}{{{{$x}}}}"),
+        format!("{cyclic}{{{{toJson $x}}}}"),
+        format!("{cyclic}{{{{toYaml $x}}}}"),
+        format!("{cyclic}{{{{toToml $x}}}}"),
+        format!("{cyclic}{{{{deepCopy $x}}}}"),
+        format!("{cyclic}{{{{quote $x}}}}"),
+        format!(r#"{cyclic}{{{{$y := dict}}}}{{{{$_ := set $y "a" $y}}}}{{{{merge $x $y}}}}"#),
+        r#"{{$x := dict}}{{range until 100000}}{{$x = dict "a" $x}}{{end}}{{toJson $x}}"#.into(),
+    ] {
+        let e = err(&t);
+        assert!(
+            e.contains("nested too deeply"),
+            "{}",
+            &e[..e.len().min(300)]
+        );
+    }
+    let blocks = (0..5000).map(|i| format!(r#"{{{{block "b{i}" .}}}}"#));
+    let t = blocks.collect::<String>() + &"{{end}}".repeat(5000);
+    assert!(err(&t).contains("max expression depth exceeded"));
+}
+
+#[test]
+fn harmless_nesting_renders() {
+    // A value that contains itself is fine until something descends into it,
+    // and a deep one is freed without recursion.
+    let t = r#"{{$x := dict "n" 7}}{{$_ := set $x "self" $x -}}
+        {{$y := dict}}{{range until 100000}}{{$y = dict "a" $y}}{{end -}}
+        a: {{$x.self.self.n}}"#;
+    let r = render(&chart(t), &ReleaseOptions::new("r", "default")).unwrap();
+    assert!(r.manifests[0].content.contains("a: 7"), "{r:?}");
+}
+
+#[test]
+fn yaml_aliases_cannot_nest_without_end() {
+    let (open, close) = ("[".repeat(150), "]".repeat(150));
+    let mut doc = format!("a0: &a0 {open}1{close}\n");
+    for i in 1..40 {
+        writeln!(doc, "a{i}: &a{i} {open}*a{}{close}", i - 1).unwrap();
+    }
+    let e = kiti_helm::yaml::from_yaml(&doc).unwrap_err();
+    assert!(e.to_string().contains("max depth"), "{e}");
+    // The failure does not stay behind.
+    kiti_helm::yaml::from_yaml("a: &a [1]\nb: *a\n").unwrap();
 }
 
 #[test]

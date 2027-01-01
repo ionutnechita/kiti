@@ -8,6 +8,7 @@ use miette::NamedSource;
 
 use crate::error::{Error, ExecError, FuncError, line_col};
 use crate::gofmt::sprint_value;
+use crate::nesting;
 use crate::parse::{Arg, Command, Control, Node, Pipe, Tree};
 use crate::value::Value;
 use crate::{Ctx, MissingKey, Templates};
@@ -121,6 +122,14 @@ impl<'a> State<'a, '_> {
         }))
     }
 
+    /// Fail if something called from here was nested too deeply.
+    fn check_nesting(&self, pos: usize, context: impl FnOnce() -> String) -> R<()> {
+        if nesting::exceeded() {
+            return Err(self.error(pos, context(), nesting::MESSAGE.into()));
+        }
+        Ok(())
+    }
+
     fn walk_list(&mut self, dot: &Val, list: &'a [Node]) -> R<Flow> {
         for n in list {
             match self.walk(dot, n)? {
@@ -132,6 +141,21 @@ impl<'a> State<'a, '_> {
     }
 
     fn walk(&mut self, dot: &Val, node: &'a Node) -> R<Flow> {
+        let _level = match node {
+            Node::If(Control { pipe, .. })
+            | Node::With(Control { pipe, .. })
+            | Node::Range(Control { pipe, .. }) => {
+                let level = nesting::enter();
+                self.check_nesting(pipe.pos, || pipe.to_string())?;
+                level
+            }
+            Node::Template { pos, name, .. } => {
+                let level = nesting::enter();
+                self.check_nesting(*pos, || format!("template {name:?}"))?;
+                level
+            }
+            _ => None,
+        };
         match node {
             Node::Text(t) => {
                 self.out.push_str(t);
@@ -142,8 +166,11 @@ impl<'a> State<'a, '_> {
                 if pipe.decl.is_empty() {
                     match v {
                         None => self.out.push_str("<no value>"),
-                        Some(Value::String(s)) => self.out.push_str(&s),
-                        Some(v) => self.out.push_str(&sprint_value(&v)),
+                        Some(Value::String(ref s)) => self.out.push_str(s),
+                        Some(v) => {
+                            self.out.push_str(&sprint_value(&v));
+                            self.check_nesting(pipe.pos, || pipe.to_string())?;
+                        }
                     }
                 }
                 Ok(Flow::Normal)
@@ -183,12 +210,12 @@ impl<'a> State<'a, '_> {
         let val = self.eval_pipeline(dot, &c.pipe)?;
         let items: Vec<(Value, Value)> = match val.as_ref().map(Value::resolved) {
             None | Some(Value::Nil) => Vec::new(),
-            Some(Value::List(l)) => l
+            Some(Value::List(ref l)) => l
                 .iter()
                 .enumerate()
                 .map(|(i, v)| (Value::from(i), v.clone()))
                 .collect(),
-            Some(Value::Map(m)) => m
+            Some(Value::Map(ref m)) => m
                 .borrow()
                 .iter()
                 .map(|(k, v)| (Value::from(k.as_str()), v.clone()))
@@ -318,6 +345,10 @@ impl<'a> State<'a, '_> {
     }
 
     fn eval_pipeline(&mut self, dot: &Val, pipe: &'a Pipe) -> R<Val> {
+        let Some(_level) = nesting::enter() else {
+            nesting::exceeded();
+            return Err(self.error(pipe.pos, pipe.to_string(), nesting::MESSAGE.into()));
+        };
         let mut value: Option<Val> = None;
         for cmd in &pipe.cmds {
             let v = self.eval_command(dot, cmd, value.as_ref())?;
@@ -636,7 +667,9 @@ impl<'a> State<'a, '_> {
             env: self.env,
             depth: self.depth,
         };
-        match (func.0)(&mut cx, &argv) {
+        let result = (func.0)(&mut cx, &argv);
+        self.check_nesting(cmd.pos, context)?;
+        match result {
             Ok(v) => Ok(Some(v)),
             Err(FuncError::Message(m)) => {
                 Err(self.error(cmd.pos, context(), format!("error calling {name}: {m}")))

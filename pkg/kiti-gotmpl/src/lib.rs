@@ -31,6 +31,7 @@ mod exec;
 pub mod gofmt;
 pub mod json;
 mod lex;
+pub mod nesting;
 mod parse;
 pub mod semver;
 mod sprig;

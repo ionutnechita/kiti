@@ -130,19 +130,19 @@ fn index(a: &[Value]) -> R {
     let mut item = first.clone();
     for i in &a[1..] {
         item = match item.resolved() {
-            Value::List(l) => {
+            Value::List(ref l) => {
                 let x = index_arg(i, l.len())?;
                 l.get(x)
                     .cloned()
                     .ok_or_else(|| FuncError::msg(format!("index out of range: {x}")))?
             }
-            Value::String(s) => {
+            Value::String(ref s) => {
                 let x = index_arg(i, s.len())?;
                 Value::Int(i64::from(*s.as_bytes().get(x).ok_or_else(|| {
                     FuncError::msg(format!("index out of range: {x}"))
                 })?))
             }
-            Value::Map(m) => match i {
+            Value::Map(ref m) => match i {
                 Value::String(k) => m.borrow().get(&**k).cloned().unwrap_or_default(),
                 Value::Nil => Value::Nil,
                 other => {
@@ -209,8 +209,8 @@ fn slice(a: &[Value]) -> R {
         )));
     }
     Ok(match item {
-        Value::List(l) => Value::from(l[ix[0]..ix[1]].to_vec()),
-        Value::String(s) => {
+        Value::List(ref l) => Value::from(l[ix[0]..ix[1]].to_vec()),
+        Value::String(ref s) => {
             let b = &s.as_bytes()[ix[0]..ix[1]];
             Value::from(String::from_utf8_lossy(b).into_owned())
         }
@@ -298,7 +298,7 @@ fn lt(a: &Value, b: &Value) -> Result<bool, FuncError> {
     Ok(match (a, b) {
         (Value::Int(x), Value::Int(y)) => x < y,
         (Value::Float(x), Value::Float(y)) => x < y,
-        (Value::String(x), Value::String(y)) => x < y,
+        (Value::String(ref x), Value::String(ref y)) => x < y,
         _ => return Err(FuncError::msg(BAD_COMPARISON_TYPE)),
     })
 }

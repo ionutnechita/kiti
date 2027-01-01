@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
 - Files written as root, on the Day-0 host and over SSH, are completed in a private directory.
   The owner of the destination's directory could swap in a symlink and have the mode of another
   file changed.
+- A chart that nests templates, blocks or values without end, or prints a value that contains
+  itself, is an error. It used to end kiti with a stack overflow, as did a values file with
+  deeply nested YAML aliases.
 - A registry's login is only sent to that registry's own scheme, host and port: not to another
   host an upload or a redirect continues on, nor to a token server such a host names. An upload
   moved from HTTPS to plain HTTP, by its location or by a redirect, is refused.

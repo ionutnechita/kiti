@@ -693,7 +693,7 @@ fn simple_head(source: &str, doc: &str) -> Result<Head> {
     let s = |v: Option<Value>, field: &str| -> Result<String> {
         match v {
             None | Some(Value::Nil) => Ok(String::new()),
-            Some(Value::String(s)) => Ok(s.to_string()),
+            Some(Value::String(ref s)) => Ok(s.to_string()),
             Some(other) => Err(bad(format!(
                 "error unmarshaling JSON: while decoding JSON: json: cannot unmarshal {} into Go struct field SimpleHead.{field} of type string",
                 json_kind(&other)
@@ -706,7 +706,7 @@ fn simple_head(source: &str, doc: &str) -> Result<Head> {
         Some(m @ Value::Map(_)) => {
             let name = s(m.get("name"), "metadata.name")?;
             let ann = match m.get("annotations") {
-                Some(Value::Map(a)) => {
+                Some(Value::Map(ref a)) => {
                     let mut out = BTreeMap::new();
                     for (k, v) in a.borrow().iter() {
                         out.insert(k.clone(), s(Some(v.clone()), "metadata.annotations")?);
@@ -852,7 +852,22 @@ fn validate_schemas(node: &Node<'_>, vals: &Value, report: &mut String) -> Resul
 }
 
 /// Render `chart` like `helm template`.
+///
+/// On a thread of its own, whose stack fits what the template engine allows a
+/// chart to nest.
 pub fn render(chart: &Chart, opts: &ReleaseOptions) -> Result<Rendered> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("render".into())
+            .stack_size(kiti_gotmpl::nesting::STACK_SIZE)
+            .spawn_scoped(s, || render_here(chart, opts))
+            .map_err(|e| Error::load(format!("cannot start a thread to render the chart: {e}")))?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn render_here(chart: &Chart, opts: &ReleaseOptions) -> Result<Rendered> {
     let user = match crate::chart::normalize_numbers(opts.values.clone()) {
         serde_json::Value::Null => serde_json::Value::Object(serde_json::Map::new()),
         v @ serde_json::Value::Object(_) => v,
