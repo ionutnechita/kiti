@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
   snapshot, also when its etcd no longer runs. The snapshot must be from the same cluster, and the
   etcd data from before stays on the node. The kubelet of every node is restarted afterwards.
 
+- Two commands that change the same workspace no longer run at the same time: the second one
+  fails with `kiti::core::workspace_busy`. Commands that only read are not affected.
+
 ### Security
 - Files written as root, on the Day-0 host and over SSH, are completed in a private directory.
   The owner of the destination's directory could swap in a symlink and have the mode of another

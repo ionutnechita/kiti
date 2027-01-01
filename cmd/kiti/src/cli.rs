@@ -139,6 +139,46 @@ pub(crate) enum WorkspaceHint<'a> {
 }
 
 impl Command {
+    /// Whether two of these must not run in one workspace at the same time:
+    /// they change the host, nodes, cluster or records of it. Not the ones
+    /// that only read, nor those that add to the registry or run what the
+    /// user wrote (`exec run`), which are useful side by side.
+    pub(crate) fn is_exclusive(&self) -> bool {
+        match self {
+            Self::Init(_)
+            | Self::Deinit { .. }
+            | Self::Os(_)
+            | Self::Cluster(
+                ClusterCommand::Build { .. }
+                | ClusterCommand::Join { .. }
+                | ClusterCommand::Remove { .. }
+                | ClusterCommand::Restore { .. },
+            )
+            | Self::Service(ServiceCommand::Build(_) | ServiceCommand::Remove { .. })
+            | Self::Pki(PkiCommand::Rotate { .. }) => true,
+            Self::Service(ServiceCommand::Deploy { dry_run, .. }) => !dry_run,
+            Self::Workflow(WorkflowCommand::Run(r)) => !r.dry_run,
+            Self::Cluster(
+                ClusterCommand::Snapshot { .. }
+                | ClusterCommand::Kubeconfig(_)
+                | ClusterCommand::JoinCommand(_),
+            )
+            | Self::Service(ServiceCommand::List(_))
+            | Self::Pki(PkiCommand::List(_))
+            | Self::Workflow(WorkflowCommand::Validate { .. })
+            | Self::Image(_)
+            | Self::Artifact(_)
+            | Self::Exec(_)
+            | Self::Catalog(_)
+            | Self::Plugin(_)
+            | Self::Kit(_)
+            | Self::Doctor { .. }
+            | Self::Status(_)
+            | Self::Version
+            | Self::Completion { .. } => false,
+        }
+    }
+
     /// The workspace a command acts in; `None` for commands that only
     /// read files or print.
     pub(crate) fn workspace_hint(&self) -> Option<WorkspaceHint<'_>> {

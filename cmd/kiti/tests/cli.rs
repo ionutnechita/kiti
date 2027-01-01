@@ -296,3 +296,44 @@ fn kubeconfig_export_needs_a_built_cluster() {
     );
     assert!(!out.exists());
 }
+
+#[test]
+fn one_command_at_a_time_changes_a_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("kit.yaml");
+    std::fs::copy(kit("kind.yaml"), &file).unwrap();
+    let wf = dir.path().join("w.yaml");
+    std::fs::write(
+        &wf,
+        "apiVersion: kiti.dev/v1alpha1\nkind: Workflow\nmetadata: {name: w}\nspec:\n  steps:\n  - {name: a, uses: core.echo, with: {message: hi}}\n",
+    )
+    .unwrap();
+    let (k, w) = (file.to_str().unwrap(), wf.to_str().unwrap());
+    let busy = |args: &[&str]| {
+        let o = kiti(args);
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_ne!(o.status.code(), Some(101), "{err}");
+        err.contains("kiti::core::workspace_busy")
+    };
+    // As another kiti does.
+    let other = std::fs::File::open(dir.path()).unwrap();
+    other.lock().unwrap();
+    for args in [
+        &["init", "-k", k][..],
+        &["deinit", "-k", k],
+        &["cluster", "remove", "-k", k],
+        &["service", "deploy", "-k", k],
+        &["workflow", "run", w, "-k", k],
+    ] {
+        assert!(busy(args), "{args:?}");
+    }
+    for args in [
+        &["status", "-k", k][..],
+        &["service", "deploy", "--dry-run", "-k", k],
+        &["workflow", "run", w, "-k", k, "--dry-run"],
+    ] {
+        assert!(!busy(args), "{args:?}");
+    }
+    drop(other);
+    assert!(!busy(&["workflow", "run", w, "-k", k]));
+}

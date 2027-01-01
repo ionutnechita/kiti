@@ -219,6 +219,19 @@ layers and other media types are refused.
   with its new one yet; `--force` finishes anyway. Run `kiti cluster build`
   once more. A second `rotate` is refused until the first is finished.
 
+## One command at a time
+
+Commands that change a workspace, or the hosts and cluster it describes, lock
+its directory (the kit's): `init`, `deinit`, `os …`, `cluster build`, `join`,
+`remove` and `restore`, `service build`, `deploy` and `remove`, `pki rotate`
+and `workflow run`. A second one fails at once with
+`kiti::core::workspace_busy`. The lock ends with the command, however it ends;
+there is no file to clean up. Commands that only read, dry runs, `cluster
+snapshot`, `image import`, `artifact …` and `exec run` never wait for it. A
+workflow step or plugin cannot run one of the locked commands in the
+workspace of its own workflow: use the matching workflow plugin instead.
+File systems without locks (some NFS mounts) are not protected.
+
 ## Deinit
 
 `kiti deinit --purge` refuses while the workspace still records a cluster (also one

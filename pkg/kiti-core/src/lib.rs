@@ -6,12 +6,14 @@
 //! references). Domain errors live in the crate that owns the domain.
 
 pub mod fs;
+mod lock;
 pub mod net;
 pub mod paths;
 pub mod redact;
 pub mod secret;
 pub mod tls;
 
+pub use lock::{WorkspaceBusy, WorkspaceLock};
 pub use paths::Workspace;
 pub use secret::{SecretError, SecretRef};
 

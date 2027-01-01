@@ -90,6 +90,19 @@ struct LogTarget {
     wait_for: Option<PathBuf>,
 }
 
+/// The workspace of the command, if it acts in one.
+fn workspace(cmd: &Command) -> Option<kiti_core::Workspace> {
+    let dir = match cmd.workspace_hint()? {
+        cli::WorkspaceHint::Kit(file) => file
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_owned(),
+        cli::WorkspaceHint::CurrentDir => PathBuf::from("."),
+    };
+    Some(kiti_core::Workspace::new(dir))
+}
+
 /// Where the log file goes: `--log-file`/`KITI_LOG_FILE` when given,
 /// nowhere with `--no-log-file` or `KITI_LOG_FILE=off`, else
 /// `.kiti/logs/kiti.log` of the command's workspace when that workspace
@@ -109,15 +122,7 @@ fn log_file(cli: &Cli) -> Option<LogTarget> {
         }
         _ => {}
     }
-    let dir = match cli.command.workspace_hint()? {
-        cli::WorkspaceHint::Kit(file) => file
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned(),
-        cli::WorkspaceHint::CurrentDir => PathBuf::from("."),
-    };
-    let ws = kiti_core::Workspace::new(dir);
+    let ws = workspace(&cli.command)?;
     let path = ws.logs_dir().join(DEFAULT_LOG_NAME);
     if ws.state_dir().is_dir() {
         return Some(LogTarget {
@@ -132,6 +137,10 @@ fn log_file(cli: &Cli) -> Option<LogTarget> {
 }
 
 fn run(cli: &Cli) -> miette::Result<ExitCode> {
+    let _lock = workspace(&cli.command)
+        .filter(|_| cli.command.is_exclusive())
+        .map(|ws| kiti_core::WorkspaceLock::acquire(&ws))
+        .transpose()?;
     match &cli.command {
         Command::Version => {
             version(cli.output);

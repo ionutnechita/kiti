@@ -97,6 +97,12 @@ common problems, see [Troubleshooting](troubleshooting.md).
 | `kiti::container::push` | pushing `{image}` failed: {message} |  |
 | `kiti::container::unhealthy` | container `{name}` is unhealthy --- last log lines --- {logs} |  |
 
+## core
+
+| Code | Message | Hint |
+|---|---|---|
+| `kiti::core::workspace_busy` | another kiti command is changing the workspace {} | wait until it ends; `kiti status` and the other commands that only read still work |
+
 ## day0
 
 | Code | Message | Hint |
