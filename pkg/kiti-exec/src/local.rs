@@ -38,26 +38,27 @@ impl Local {
 
 /// Writes the `$3` bytes on stdin to `$1` with octal mode `$2`, as root.
 ///
-/// The temporary file is next to the destination, so that the final `mv` is
-/// atomic, under a name nobody can prepare. The owner of the directory can
-/// still put a symlink there in time, so `install` creates the file: it
-/// never writes through what has the name, and keeps the file private until
-/// it is complete. (It then sets the mode by name, GNU's and uutils' alike:
-/// a small gap remains.) `mktemp` only picks the name, and `rm` clears it:
-/// the `install` of uutils cannot replace a file with what comes from a
-/// pipe. `-T` never puts a file *into* a directory found under either name.
+/// The file is completed in a new private directory next to the destination,
+/// so that the final `mv` is atomic. The owner of the destination's directory
+/// can rename or replace the private one, so nothing in it is reached through
+/// its name: the script enters it, checks that it is its own (`stat` of `.`)
+/// and uses relative names, which nobody else can change there. `mv` and
+/// `rmdir` do not follow a symlink under the names they still have to use.
+/// `-T` never puts a file *into* a directory found under the destination.
 /// Short input (kiti was stopped) is not placed. The signal trap is for
 /// shells that skip the `EXIT` trap when a signal ends them.
 const PLACE: &str = r#"set -e
-dir=$(dirname -- "$1")
+case $1 in /*) dst=$1 ;; *) dst=$PWD/$1 ;; esac
 trap 'exit 1' HUP INT TERM
-t=$(mktemp -u -- "$dir/.kiti.XXXXXXXXXX")
-trap 'rm -f -- "$t"' EXIT
-rm -f -- "$t"
-install -T -m "$2" -- /dev/stdin "$t"
-[ "$(wc -c < "$t")" -eq "$3" ]
-mv -fT -- "$t" "$1"
-trap - EXIT"#;
+d=$(mktemp -d -- "$(dirname -- "$dst")/.kiti.XXXXXXXXXX")
+trap 'rmdir -- "$d" || :' EXIT
+cd -P -- "$d"
+case $(stat -c %u:%a .) in "$(id -u):700" | "$(id -u):2700") ;; *) exit 1 ;; esac
+f=kiti-${d##*.}
+trap 'rm -f -- "$f"; cd /; rmdir -- "$d" || :' EXIT
+install -T -m "$2" -- /dev/stdin "$f"
+[ "$(wc -c < "$f")" -eq "$3" ]
+mv -fT -- "$f" "$dst""#;
 
 fn place(data: &[u8], dst: &Path, mode: u32) -> Cmd {
     let mode = format!("{:o}", mode & 0o7777);
@@ -415,36 +416,57 @@ mod tests {
         assert_eq!(names(d.path()), ["f", "f.kiti-tmp"]);
     }
 
+    /// Place a file while `tool` does `script` first: what the owner of the
+    /// directory could do at that moment. `$HOME_DIR` is that directory.
+    async fn place_during(d: &Path, tool: &str, script: &str) -> Result<(), ExecError> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (bin, home) = (d.join("bin"), d.join("home"));
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let old = std::env::var("PATH").unwrap();
+        let shim = bin.join(tool);
+        std::fs::write(&shim, format!("#!/bin/sh\nPATH='{old}'\n{script}\n")).unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = place(b"data", &home.join("f"), 0o644)
+            .env("PATH", format!("{}:{old}", bin.display()))
+            .env("HOME_DIR", home.to_string_lossy());
+        Local::default().run(&cmd).await.map(drop)
+    }
+
+    #[tokio::test]
+    async fn a_directory_swapped_in_is_not_used() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        // Right after `mktemp`, a symlink to a directory others can write.
+        let script = r#"t=$(mktemp "$@"); rmdir "$t"; mkdir "$HOME_DIR/open"
+            chmod 755 "$HOME_DIR/open"; ln -s open "$t"; echo "$t""#;
+        assert!(place_during(d.path(), "mktemp", script).await.is_err());
+        let home = d.path().join("home");
+        assert!(!home.join("f").exists());
+        assert!(names(&home.join("open")).is_empty());
+        let mode = std::fs::metadata(home.join("open")).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o755);
+    }
+
     #[tokio::test]
     async fn a_symlink_swapped_in_is_not_followed() {
         use std::os::unix::fs::PermissionsExt as _;
         let d = tempfile::tempdir().unwrap();
-        let (bin, home) = (d.path().join("bin"), d.path().join("home"));
-        std::fs::create_dir(&bin).unwrap();
-        std::fs::create_dir(&home).unwrap();
         let victim = d.path().join("victim");
         std::fs::write(&victim, "secret").unwrap();
         std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
-        // The directory's owner wins the race right after `mktemp`.
-        let mktemp = bin.join("mktemp");
-        let script = format!(
-            "#!/bin/sh\nln -s '{}' '{1}/.kiti.x' && echo '{1}/.kiti.x'\n",
-            victim.display(),
-            home.display()
-        );
-        std::fs::write(&mktemp, script).unwrap();
-        std::fs::set_permissions(&mktemp, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        let dst = home.join("f");
-        Local::default()
-            .run(&place(b"data", &dst, 0o644).env("PATH", path))
-            .await
-            .unwrap();
+        // While `install` runs, the private directory is moved away and one
+        // takes its name where every file leads to the victim.
+        let script = r#"for f; do :; done
+            t=$(echo "$HOME_DIR"/.kiti.*); mv "$t" "$HOME_DIR/away"; mkdir "$t"
+            ln -s ../../victim "$t/$f"; install "$@""#;
+        place_during(d.path(), "install", script).await.unwrap();
+        let dst = d.path().join("home/f");
         assert_eq!(std::fs::read(&dst).unwrap(), b"data");
+        assert!(!dst.is_symlink());
         assert_eq!(std::fs::read(&victim).unwrap(), b"secret");
         let mode = std::fs::metadata(&victim).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert!(!dst.is_symlink());
     }
 
     #[tokio::test]
@@ -468,12 +490,17 @@ mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        while names(d.path()).is_empty() {
+        let inside = |dir: &Path| names(dir).first().map(|n| dir.join(n));
+        let (tmp, file) = loop {
+            let tmp = inside(d.path());
+            if let Some((tmp, file)) = tmp.and_then(|t| inside(&t).map(|f| (t, f))) {
+                break (tmp, file);
+            }
             std::thread::sleep(Duration::from_millis(5));
-        }
-        let tmp = d.path().join(&names(d.path())[0]);
-        let mode = std::fs::metadata(tmp).unwrap().permissions().mode();
-        assert_eq!(mode & 0o7777, 0o600, "private until complete");
+        };
+        let mode = |p| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(tmp), 0o700, "private until complete");
+        assert_eq!(mode(file), 0o600, "private until complete");
         let killed = std::process::Command::new("kill")
             .arg(child.id().to_string())
             .status()

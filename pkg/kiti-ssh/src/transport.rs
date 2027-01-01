@@ -26,15 +26,22 @@ use crate::hostkey::{self, Presented};
 const KEEPALIVE_MAX: usize = 3;
 
 /// Places a file that was uploaded to a temporary path, as root:
-/// `$1` = temp file, `$2` = destination, `$3` = octal mode. A second
-/// temporary file next to the destination keeps the final `mv` atomic.
+/// `$1` = temp file (absolute), `$2` = destination, `$3` = octal mode. It is
+/// completed in a private directory next to the destination, which keeps the
+/// final `mv` atomic. As in `kiti_exec::Local`, the script enters that
+/// directory, checks that it is its own and uses relative names: the owner of
+/// the destination's directory can replace it, but not what is in it.
 const SUDO_PLACE: &str = r#"set -e
-dir=$(dirname -- "$2")
-t=$(mktemp -- "$dir/.kiti.XXXXXXXXXX")
-trap 'rm -f -- "$t"' EXIT
-install -T -m "$3" -- "$1" "$t"
-mv -fT -- "$t" "$2"
-trap - EXIT
+case $2 in /*) dst=$2 ;; *) dst=$PWD/$2 ;; esac
+trap 'exit 1' HUP INT TERM
+d=$(mktemp -d -- "$(dirname -- "$dst")/.kiti.XXXXXXXXXX")
+trap 'rmdir -- "$d" || :' EXIT
+cd -P -- "$d"
+case $(stat -c %u:%a .) in "$(id -u):700" | "$(id -u):2700") ;; *) exit 1 ;; esac
+f=kiti-${d##*.}
+trap 'rm -f -- "$f"; cd /; rmdir -- "$d" || :' EXIT
+install -T -m "$3" -- "$1" "$f"
+mv -fT -- "$f" "$dst"
 rm -f -- "$1""#;
 
 /// Same, unprivileged: the temporary file is already next to `$2`.
