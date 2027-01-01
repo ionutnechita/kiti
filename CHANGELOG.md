@@ -40,6 +40,8 @@ All notable changes to this project are documented here. The format follows
 - Up to four images are mirrored at once into the Day-0 registry.
 
 ### Fixed
+- An interrupted `exec run` could fail to delete its temporary files while an archive was still
+  being unpacked.
 - A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,
   as in Helm.
 - `kiti service build` renders charts for the cluster's Kubernetes version instead of

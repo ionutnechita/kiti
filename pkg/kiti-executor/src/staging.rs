@@ -73,12 +73,25 @@ impl Staging {
             }
         }
         for old in &doomed {
-            std::fs::remove_dir_all(old)?;
+            remove_written(old)?;
         }
         if placed {
             std::fs::remove_file(&path)?;
         }
         Ok(())
+    }
+}
+
+/// Delete a directory that was moved away while something wrote to it. A
+/// call that had already found its way in can still add an entry, which
+/// makes the deletion fail: try again, no new call gets there.
+fn remove_written(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut left = 100;
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty && left > 0 => left -= 1,
+            r => return r,
+        }
     }
 }
 
