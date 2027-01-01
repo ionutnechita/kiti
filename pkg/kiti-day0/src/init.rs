@@ -158,7 +158,9 @@ async fn local_zot(
         &layout,
         host,
         reg.port,
-        &owner(&ws.state_dir())?,
+        &runtime
+            .owner_of(&ws.state_dir())
+            .map_err(io(&ws.state_dir()))?,
     );
     runtime
         .ensure_image(kiti_registry::ZOT_IMAGE, opts.pull, None)

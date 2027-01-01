@@ -502,7 +502,8 @@ impl Ironic {
             IRONIC_IMAGE,
         )
         .await?;
-        let user = owner(&self.ws.state_dir())?;
+        let state = self.ws.state_dir();
+        let user = runtime.owner_of(&state).map_err(io(&state))?;
         let ws_id = self.ws.id();
         let settings = services::Settings {
             workspace_id: &ws_id,
@@ -694,7 +695,11 @@ impl Ironic {
                 "/in/image",
                 &format!("/out/{part}"),
             ])
-            .user(owner(&self.ws.state_dir())?)
+            .user(
+                runtime
+                    .owner_of(&self.ws.state_dir())
+                    .map_err(io(&self.ws.state_dir()))?,
+            )
             .restart(RestartPolicy::No)
             .bind(BindMount::new(local, "/in/image").relabel(Relabel::Shared))
             .bind(
@@ -859,12 +864,6 @@ fn htpasswd_matches(line: &str, password: &SecretString) -> bool {
         .split_once(':')
         .filter(|(u, _)| *u == API_USER)
         .is_some_and(|(_, hash)| bcrypt::verify(password.expose_secret(), hash).unwrap_or(false))
-}
-
-fn owner(dir: &Path) -> Result<String, IronicError> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(dir).map_err(io(dir))?;
-    Ok(format!("{}:{}", m.uid(), m.gid()))
 }
 
 #[cfg(test)]

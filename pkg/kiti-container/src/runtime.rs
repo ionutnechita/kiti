@@ -240,6 +240,7 @@ pub struct Runtime {
     kind: RuntimeKind,
     version: String,
     endpoint: String,
+    rootless: bool,
 }
 
 /// A place to look for a runtime.
@@ -311,7 +312,8 @@ fn detect_kind(v: &SystemVersion) -> RuntimeKind {
     }
 }
 
-async fn probe(endpoint: &Endpoint) -> Result<(Docker, SystemVersion), String> {
+/// The client, its server's version and whether that runs without root.
+async fn probe(endpoint: &Endpoint) -> Result<(Docker, SystemVersion, bool), String> {
     let docker = match endpoint {
         Endpoint::Uri { uri, .. } => Docker::connect_with_host(uri),
         Endpoint::Socket(p) => {
@@ -338,7 +340,16 @@ async fn probe(endpoint: &Endpoint) -> Result<(Docker, SystemVersion), String> {
         Ok(Ok(_)) => {}
     }
     let version = docker.version().await.map_err(|e| e.to_string())?;
-    Ok((docker, version))
+    let info = docker.info().await.map_err(|e| e.to_string())?;
+    let rootless = is_rootless(&info.security_options.unwrap_or_default());
+    Ok((docker, version, rootless))
+}
+
+/// Docker and Podman both say so in their security options.
+fn is_rootless(security_options: &[String]) -> bool {
+    security_options
+        .iter()
+        .any(|o| o.split(',').any(|f| f == "name=rootless"))
 }
 
 fn status_of(s: Option<ContainerStateStatusEnum>) -> ContainerStatus {
@@ -412,7 +423,7 @@ impl Runtime {
         let mut tried = Vec::new();
         for endpoint in candidates(pref, env) {
             match probe(&endpoint).await {
-                Ok((docker, v)) => {
+                Ok((docker, v, rootless)) => {
                     let kind = detect_kind(&v);
                     let wanted = match pref {
                         RuntimePreference::Auto => None,
@@ -430,6 +441,7 @@ impl Runtime {
                         kind,
                         version,
                         endpoint: endpoint.to_string(),
+                        rootless,
                     });
                 }
                 Err(reason) => {
@@ -443,6 +455,24 @@ impl Runtime {
 
     pub fn kind(&self) -> RuntimeKind {
         self.kind
+    }
+
+    /// Whether the runtime runs without root, in a user namespace.
+    pub fn is_rootless(&self) -> bool {
+        self.rootless
+    }
+
+    /// The container user ([`ContainerSpec::user`](crate::ContainerSpec::user))
+    /// that owns `path` on the host, so that it can read private files there.
+    /// A rootless runtime maps the user it runs as to root in its containers,
+    /// and that user's own number to another one.
+    pub fn owner_of(&self, path: &std::path::Path) -> std::io::Result<String> {
+        use std::os::unix::fs::MetadataExt as _;
+        if self.rootless {
+            return Ok("0:0".into());
+        }
+        let m = std::fs::metadata(path)?;
+        Ok(format!("{}:{}", m.uid(), m.gid()))
     }
 
     /// Server version string as reported by the runtime.
@@ -1025,6 +1055,21 @@ mod tests {
             "{msg}"
         );
         assert!(matches!(err, ContainerError::NoRuntime { .. }));
+    }
+
+    #[test]
+    fn rootless_is_a_security_option() {
+        let opts = |o: &[&str]| o.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let podman = opts(&[
+            "name=seccomp,profile=default",
+            "name=rootless",
+            "name=selinux",
+        ]);
+        assert!(is_rootless(&podman));
+        assert!(!is_rootless(&opts(&[
+            "name=seccomp,profile=builtin",
+            "name=cgroupns"
+        ])));
     }
 
     #[test]

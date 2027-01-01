@@ -15,7 +15,7 @@ use kiti_api::v1alpha1::{
     RegistryBackend,
 };
 use kiti_config::{LoadedKit, Loader, Severity};
-use kiti_container::{ContainerStatus, Runtime, RuntimePreference};
+use kiti_container::{ContainerStatus, Runtime, RuntimeKind, RuntimePreference};
 use kiti_core::Workspace;
 use kiti_exec::{Cmd, ExecError, Local, Transport};
 use kiti_nodes::{Arch, UnknownHosts};
@@ -137,16 +137,61 @@ fn runtime_pref(r: ContainerRuntime) -> RuntimePreference {
 
 async fn runtime_check(pref: ContainerRuntime) -> Check {
     match Runtime::connect(runtime_pref(pref)).await {
-        Ok(r) => Check::ok(
-            ids::HOST_RUNTIME,
-            format!("{} {} at {}", r.kind(), r.version(), r.endpoint()),
-        ),
+        Ok(r) => {
+            let rootless = if r.is_rootless() { " (rootless)" } else { "" };
+            let detail = format!("{} {}{rootless} at {}", r.kind(), r.version(), r.endpoint());
+            match restart_hint(&r).await {
+                Some(hint) => Check::warn(
+                    ids::HOST_RUNTIME,
+                    format!("{detail}; containers do not start again after a reboot"),
+                    hint,
+                ),
+                None => Check::ok(ids::HOST_RUNTIME, detail),
+            }
+        }
         Err(e) => Check::fail(
             ids::HOST_RUNTIME,
             one_line(&e),
             "start Docker or Podman (or set `spec.host.containerRuntime`)",
         ),
     }
+}
+
+/// What to do so that the registry is back after a reboot. Podman has no
+/// daemon: a unit it ships starts the containers, when it is enabled. Without
+/// systemd, or with Podman on another host, there is nothing to say.
+async fn restart_hint(r: &Runtime) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    const UNIT: &str = "podman-restart.service";
+    if r.kind() != RuntimeKind::Podman || !r.endpoint().contains("unix://") {
+        return None;
+    }
+    let run = async |argv: &[&str]| {
+        let cmd = Cmd::new(argv.iter().copied()).timeout(COMMAND_TIMEOUT);
+        let out = Local::default().exec(&cmd).await.ok()?;
+        Some(out.stdout_str().trim().to_owned())
+    };
+    let mut todo = Vec::new();
+    if r.is_rootless() {
+        if run(&["systemctl", "--user", "is-enabled", UNIT]).await? == "disabled" {
+            todo.push(format!("`systemctl --user enable {UNIT}`"));
+        }
+        // Without it the user's services only run while logged in.
+        let uid = std::fs::metadata("/proc/self").ok()?.uid().to_string();
+        let linger = [
+            "loginctl",
+            "show-user",
+            &*uid,
+            "--property=Linger",
+            "--value",
+        ];
+        if run(&linger).await? == "no" {
+            todo.push("`loginctl enable-linger`".to_owned());
+        }
+    } else if run(&["systemctl", "is-enabled", UNIT]).await? == "disabled" {
+        todo.push(format!("`sudo systemctl enable {UNIT}`"));
+    }
+    (!todo.is_empty()).then(|| format!("run {}", todo.join(" and ")))
 }
 
 async fn disk_check(dir: &Path) -> Check {

@@ -262,7 +262,11 @@ async fn resolve(
     let spec = ContainerSpec::new(&name, apt::RESOLVER_IMAGE, ws.id())
         .entrypoint(["sh"])
         .cmd(cmd)
-        .user(owner(&ws.state_dir())?)
+        .user(
+            runtime
+                .owner_of(&ws.state_dir())
+                .map_err(io(&ws.state_dir()))?,
+        )
         .env("HOME", "/tmp")
         .tmpfs_with("/tmp", "rw,nosuid,nodev,size=16m,mode=1777")
         .network_mode(Network::None)
@@ -321,13 +325,6 @@ fn place(src: &Path, dst: &Path) -> Result<(), OsError> {
         std::fs::copy(src, dst).map_err(io(dst))?;
     }
     Ok(())
-}
-
-/// `uid:gid` owning the workspace state: the resolver runs as it.
-fn owner(dir: &Path) -> Result<String, OsError> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(dir).map_err(io(dir))?;
-    Ok(format!("{}:{}", m.uid(), m.gid()))
 }
 
 #[cfg(test)]

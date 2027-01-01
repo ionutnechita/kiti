@@ -17,7 +17,7 @@ failed.
 
 | id | applies to | ok / warn / fail |
 |---|---|---|
-| `host.runtime` | always | Docker or Podman answers (kind, version, endpoint); fail if none |
+| `host.runtime` | always | Docker or Podman answers (kind, version, endpoint); fail if none; warn when Podman does not start containers again after a reboot (`podman-restart.service` not enabled, or a rootless user without lingering) |
 | `host.disk` | always | free space in the workspace: fail < 5 GiB, warn < 20 GiB |
 | `host.memory` | always | `MemAvailable`: fail < 1 GiB, warn < 2 GiB (< 4 GiB for `kind` and `capi`, which run a cluster on the Day-0 host) |
 | `kit.load` | `-k` | the kit and its imports load; fail with the load error |

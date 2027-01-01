@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 
 - Two commands that change the same workspace no longer run at the same time: the second one
   fails with `kiti::core::workspace_busy`. Commands that only read are not affected.
+- `kiti doctor` warns when Podman would not start the registry again after a reboot, and names
+  the commands that change it.
 
 ### Security
 - Files written as root, on the Day-0 host and over SSH, are completed in a private directory.
@@ -43,6 +45,8 @@ All notable changes to this project are documented here. The format follows
 - Up to four images are mirrored at once into the Day-0 registry.
 
 ### Fixed
+- The Day-0 registry starts on rootless Podman and rootless Docker. It could not read its own
+  configuration there, and `kiti init` failed.
 - An interrupted `exec run` could fail to delete its temporary files while an archive was still
   being unpacked.
 - A `null` in service `values` or `valuesFiles` now removes the chart's default for that key,
