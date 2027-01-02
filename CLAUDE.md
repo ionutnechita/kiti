@@ -13,6 +13,7 @@ Design: `doc/architecture.md`. Plan: `doc/roadmap.md`. Kit format: `doc/configur
 - After changing models: `cargo xtask schema` and commit `data/schemas/`.
 - After adding or changing error codes: `cargo xtask codes` and commit `doc/errors.md`.
 - Libraries return `thiserror` + `miette::Diagnostic` errors; only `cmd/kiti` formats them.
-- No globals (one exception: the process-wide redaction set in `kiti_core::redact`), no `chdir`, no relative-path assumptions: pass `Workspace`/paths explicitly.
+- No globals (two exceptions: the process-wide redaction set in `kiti_core::redact` and the per-thread
+  nesting counter in `kiti_gotmpl::nesting`), no `chdir`, no relative-path assumptions: pass `Workspace`/paths explicitly.
 - Security rules in `SECURITY.md` are non-negotiable.
 - Verify with `cargo test --workspace` before claiming done.
