@@ -44,8 +44,11 @@ const RECORD_PREFIX: &str = "kiti-inventory-";
 const RECORD_KEY: &str = "objects";
 /// Annotation of a record whose set was never installed completely.
 const INCOMPLETE_ANNOTATION: &str = "kiti.dev/incomplete";
+/// Annotations of a record: its [`Revision`].
+const REVISION_ANNOTATION: &str = "kiti.dev/revision";
+const REVISION_INPUT_ANNOTATION: &str = "kiti.dev/revision-input";
 /// Annotation with which a chart asks to leave an object in place.
-const RESOURCE_POLICY: &str = "helm.sh/resource-policy";
+pub const RESOURCE_POLICY: &str = "helm.sh/resource-policy";
 
 /// Names an apply set and where its record lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,13 +194,25 @@ pub struct DeleteResult {
     pub action: DeleteAction,
 }
 
-/// What is recorded about a set.
+/// Which version of itself a set is at.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    /// Counts from 1.
+    pub number: i64,
+    /// Tells whether the next version differs, in a form of the caller's.
+    /// Everybody who can read the record sees it.
+    pub input: String,
+}
+
+/// What is recorded about a set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InventoryRecord {
     /// The members, with those planned but not (yet) applied.
     pub objects: Vec<ObjectRef>,
     /// The first installation has not finished. Upgrades leave this `false`.
     pub incomplete: bool,
+    /// The last one [`ApplySetOptions::revision`] gave.
+    pub revision: Option<Revision>,
 }
 
 /// Options for [`KubeClient::apply_set`].
@@ -211,6 +226,8 @@ pub struct ApplySetOptions {
     /// set: its record stays incomplete until
     /// [`complete_set`](KubeClient::complete_set).
     pub more_to_come: bool,
+    /// Recorded before anything is applied; `None` leaves what is recorded.
+    pub revision: Option<Revision>,
     /// How pruned objects are deleted.
     pub delete: DeleteOptions,
 }
@@ -416,14 +433,18 @@ fn decode_record(inv: &Inventory, cm: &ConfigMap) -> Result<InventoryRecord, Kub
         .as_ref()
         .and_then(|d| d.get(RECORD_KEY))
         .ok_or_else(|| corrupt(format!("missing data key `{RECORD_KEY}`")))?;
+    let annotation = |key| cm.metadata.annotations.as_ref().and_then(|a| a.get(key));
+    let number = annotation(REVISION_ANNOTATION).and_then(|n| n.parse().ok());
     Ok(InventoryRecord {
         objects: serde_json::from_str(text).map_err(|e| corrupt(e.to_string()))?,
         // Records of kiti 0.1.0 have no mark: they count as complete.
-        incomplete: cm
-            .metadata
-            .annotations
-            .as_ref()
-            .is_some_and(|a| a.contains_key(INCOMPLETE_ANNOTATION)),
+        incomplete: annotation(INCOMPLETE_ANNOTATION).is_some(),
+        revision: number
+            .zip(annotation(REVISION_INPUT_ANNOTATION))
+            .map(|(number, input)| Revision {
+                number,
+                input: input.clone(),
+            }),
     })
 }
 
@@ -478,9 +499,17 @@ impl KubeClient {
     async fn write_record(
         &self,
         inv: &Inventory,
-        refs: &[ObjectRef],
-        incomplete: bool,
+        record: &InventoryRecord,
     ) -> Result<(), KubeError> {
+        // What is left out, server-side apply removes.
+        let mut annotations = BTreeMap::new();
+        if record.incomplete {
+            annotations.insert(INCOMPLETE_ANNOTATION.to_owned(), "true".to_owned());
+        }
+        if let Some(r) = &record.revision {
+            annotations.insert(REVISION_ANNOTATION.to_owned(), r.number.to_string());
+            annotations.insert(REVISION_INPUT_ANNOTATION.to_owned(), r.input.clone());
+        }
         let cm = ConfigMap {
             metadata: ObjectMeta {
                 name: Some(inv.record_name()),
@@ -489,15 +518,12 @@ impl KubeClient {
                     (MANAGED_BY_LABEL.to_owned(), MANAGED_BY_VALUE.to_owned()),
                     (INVENTORY_LABEL.to_owned(), inv.name.clone()),
                 ])),
-                // Left out, server-side apply removes it.
-                annotations: incomplete.then(|| {
-                    BTreeMap::from([(INCOMPLETE_ANNOTATION.to_owned(), "true".to_owned())])
-                }),
+                annotations: (!annotations.is_empty()).then_some(annotations),
                 ..ObjectMeta::default()
             },
             data: Some(BTreeMap::from([(
                 RECORD_KEY.to_owned(),
-                encode_record(refs),
+                encode_record(&record.objects),
             )])),
             ..ConfigMap::default()
         };
@@ -527,7 +553,7 @@ impl KubeClient {
         planned: &[ObjectRef],
     ) -> Result<InventoryRecord, KubeError> {
         let previous = self.inventory_record(inv).await?;
-        self.extend_record(inv, previous, planned).await
+        self.extend_record(inv, previous, planned, None).await
     }
 
     async fn extend_record(
@@ -535,17 +561,21 @@ impl KubeClient {
         inv: &Inventory,
         previous: Option<InventoryRecord>,
         planned: &[ObjectRef],
+        revision: Option<&Revision>,
     ) -> Result<InventoryRecord, KubeError> {
+        let recorded = previous.as_ref().and_then(|r| r.revision.as_ref());
         let old = previous.as_ref().map_or(&[][..], |r| &r.objects);
         let next = InventoryRecord {
             // Until it is applied, a member is served in the version it has.
             objects: union(planned, old, planned),
             incomplete: previous.as_ref().is_none_or(|r| r.incomplete),
+            revision: revision.or(recorded).cloned(),
         };
-        let known = previous.is_some() && prune_candidates(planned, old).is_empty();
+        let known = previous.is_some()
+            && prune_candidates(planned, old).is_empty()
+            && next.revision.as_ref() == recorded;
         if !known {
-            self.write_record(inv, &next.objects, next.incomplete)
-                .await?;
+            self.write_record(inv, &next).await?;
         }
         Ok(next)
     }
@@ -555,7 +585,10 @@ impl KubeClient {
     /// [`more_to_come`](ApplySetOptions::more_to_come).
     pub async fn complete_set(&self, inv: &Inventory) -> Result<(), KubeError> {
         match self.inventory_record(inv).await? {
-            Some(r) if r.incomplete => self.write_record(inv, &r.objects, false).await,
+            Some(mut r) if r.incomplete => {
+                r.incomplete = false;
+                self.write_record(inv, &r).await
+            }
             _ => Ok(()),
         }
     }
@@ -582,24 +615,22 @@ impl KubeClient {
             .as_ref()
             .map(|r| r.objects.clone())
             .unwrap_or_default();
-        let mut record = InventoryRecord {
-            objects: Vec::new(),
-            incomplete: false,
-        };
+        let mut record = InventoryRecord::default();
         if !opts.apply.dry_run {
             let planned = self.planned_refs(&objects, &opts.apply).await?;
-            record = self.extend_record(inv, recorded, &planned).await?;
+            record = self
+                .extend_record(inv, recorded, &planned, opts.revision.as_ref())
+                .await?;
         }
         let mut report = ApplySetReport::default();
         let outcome = self
             .apply_into(objects, Some(&inv.name), &opts.apply, &mut report.applied)
             .await;
         let current: Vec<ObjectRef> = report.applied.iter().map(|a| a.object.clone()).collect();
-        let incomplete = record.incomplete && (opts.more_to_come || outcome.is_err());
+        record.incomplete &= opts.more_to_come || outcome.is_err();
         if !opts.apply.dry_run {
-            let written = self
-                .write_record(inv, &union(&record.objects, &current, &current), incomplete)
-                .await;
+            record.objects = union(&record.objects, &current, &current);
+            let written = self.write_record(inv, &record).await;
             if let (Err(_), Err(error)) = (&outcome, &written) {
                 // The members are recorded already, some perhaps in an older version.
                 tracing::warn!(inventory = %inv.name, %error, "cannot update the record");
@@ -644,7 +675,8 @@ impl KubeClient {
             if !delete.dry_run {
                 // Kept objects (adopted by another set, or by their resource
                 // policy) leave this record too.
-                self.write_record(inv, &current, incomplete).await?;
+                record.objects = current;
+                self.write_record(inv, &record).await?;
             }
         }
         Ok(report)

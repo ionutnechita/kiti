@@ -369,8 +369,10 @@ service itself go. cert-manager's CRDs are annotated, so removing cert-manager
 leaves them, with the certificates and issuers outside its own namespace. Kept
 objects belong to no service any more; a service that applies them again
 adopts them. To delete one, use `kubectl delete`; for a CRD, that destroys all
-its custom resources, in every namespace. A CRD without the
-annotation, from a chart's `crds/` too, is removed with its service. `service
+its custom resources, in every namespace. Everything in a chart's `crds/` gets
+the annotation from kiti, as Helm never deletes it either; unlike Helm, a deploy
+does update it. A CRD among the chart's templates, or in plain manifests, goes
+with its service unless it is annotated. `service
 remove` and `service deploy` list what they left in the cluster.
 
 Before it deletes a namespace or a CRD, kiti looks for objects to keep in it.
@@ -385,6 +387,12 @@ At deploy time Helm's `lookup` reads the live cluster, and
 `.Capabilities.APIVersions`/`KubeVersion` reflect it. At build time (offline)
 `lookup` returns an empty map and the default API versions apply, as with
 `helm template`, so charts should guard their lookups.
+
+`.Release.Revision` is 1 for the installation and grows with every deploy that
+changes the service: its version, chart, values, namespace or patches. Unlike with
+Helm, repeating a deploy keeps the number, so it still changes nothing. A new
+secret behind the same reference does not count as a change. The number is kept in
+the service's apply-set record, with a salted hash of what it stands for.
 
 Hook delete policies follow Helm (`before-hook-creation`, `hook-succeeded`,
 `hook-failed`). When a hook fails or times out, `hook-failed` applies to it and

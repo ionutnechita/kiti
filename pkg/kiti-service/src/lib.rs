@@ -22,6 +22,7 @@ mod pin;
 mod pipeline;
 mod render;
 mod resolve;
+mod revision;
 mod tls;
 mod values;
 

@@ -49,6 +49,8 @@ impl RenderedService {
 pub struct RenderOptions {
     /// Select upgrade hooks instead of install hooks.
     pub upgrade: bool,
+    /// `.Release.Revision`; 0 stands for 1, the first.
+    pub revision: i64,
     /// The cluster's version (`v1.34.1`), when known.
     pub kube_version: Option<String>,
     /// The cluster's API versions (`apps/v1`, `apps/v1/Deployment`),
@@ -65,6 +67,7 @@ impl std::fmt::Debug for RenderOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RenderOptions")
             .field("upgrade", &self.upgrade)
+            .field("revision", &self.revision)
             .field("kube_version", &self.kube_version)
             .field("api_versions", &self.api_versions.len())
             .field("lookup", &self.lookup.is_some())
@@ -112,6 +115,7 @@ pub fn render_service(
     opts.values = values;
     opts.include_crds = true;
     opts.is_upgrade = upgrade;
+    opts.revision = ro.revision.max(1);
     opts.kube_version = ro.kube_version;
     opts.api_versions = ro.api_versions;
     opts.lookup = ro.lookup;
@@ -120,7 +124,15 @@ pub fn render_service(
     // Helm ends every manifest with a newline (the split trims it), which
     // a final block scalar keeps (e.g. `config: |` as the last key).
     let parse = |content: &str, source: &str| parse_manifests(&format!("{content}\n"), source);
-    for m in r.crds.iter().chain(&r.manifests) {
+    for m in &r.crds {
+        // Helm installs what is in `crds/` and never deletes it.
+        for mut o in parse(&m.content, &m.source)? {
+            let annotations = o.metadata.annotations.get_or_insert_default();
+            annotations.insert(kiti_kube::RESOURCE_POLICY.into(), "keep".into());
+            objects.push(o);
+        }
+    }
+    for m in &r.manifests {
         objects.extend(parse(&m.content, &m.source)?);
     }
     let (want_pre, want_post) = if upgrade {

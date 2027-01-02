@@ -42,9 +42,14 @@ All notable changes to this project are documented here. The format follows
   when a step fails. A directory found at the destination is an error, there and over SSH.
 
 ### Changed
+- What a chart has in `crds/` stays in the cluster when its service is removed or the chart no
+  longer has it, as with Helm; removing it also destroyed every custom resource made from it.
+  Services deployed by an earlier kiti need one `service deploy` before this protects them.
 - Up to four images are mirrored at once into the Day-0 registry.
 
 ### Fixed
+- `.Release.Revision` grows with every deploy that changes a service. It was always 1, so a chart
+  that names a Job after it could not be upgraded.
 - The Day-0 registry starts on rootless Podman and rootless Docker. It could not read its own
   configuration there, and `kiti init` failed.
 - An interrupted `exec run` could fail to delete its temporary files while an archive was still

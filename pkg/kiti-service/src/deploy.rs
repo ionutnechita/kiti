@@ -4,7 +4,7 @@
 use kiti_kube::{
     ApplyAction, ApplyOptions, ApplySetOptions, ApplySetReport, DeleteAction, DeleteOptions,
     DeleteResult, DynamicObject, Expected, Inventory, InventoryRecord, KubeClient, NamespaceOwner,
-    ObjectRef, Planned, WaitOptions,
+    ObjectRef, Planned, Revision, WaitOptions,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -133,6 +133,7 @@ pub async fn deploy_service(
     svc: &ResolvedService,
     mut objects: Vec<DynamicObject>,
     own_namespace: bool,
+    revision: Option<Revision>,
     opts: &DeployOptions,
 ) -> Result<DeployReport, ServiceError> {
     let ns_present = objects.iter().any(|o| {
@@ -164,7 +165,10 @@ pub async fn deploy_service(
         &inventory_for(svc.name())?,
         &svc.namespace,
         objects,
-        SetOf::Service(svc.timeout),
+        SetOf::Service {
+            timeout: svc.timeout,
+            revision,
+        },
         opts,
     )
     .await?;
@@ -176,11 +180,14 @@ pub async fn deploy_service(
 }
 
 /// Whose objects a set holds.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum SetOf {
     /// A service, with the time its objects have to become ready. Applying
     /// them does not finish its first installation: hooks may follow.
-    Service(std::time::Duration),
+    Service {
+        timeout: std::time::Duration,
+        revision: Option<Revision>,
+    },
     /// An extension.
     Extension,
 }
@@ -210,7 +217,11 @@ pub(crate) async fn apply_inventory(
             ..ApplyOptions::default()
         },
         prune: true,
-        more_to_come: matches!(what, SetOf::Service(_)),
+        more_to_come: matches!(what, SetOf::Service { .. }),
+        revision: match &what {
+            SetOf::Service { revision, .. } => revision.clone(),
+            SetOf::Extension => None,
+        },
         delete: DeleteOptions {
             expected: opts.expected.clone(),
             ..delete_options(opts.cancel.as_ref())
@@ -240,7 +251,7 @@ pub(crate) async fn apply_inventory(
         }),
     };
     let timeout = match what {
-        SetOf::Service(timeout) if !opts.dry_run => timeout,
+        SetOf::Service { timeout, .. } if !opts.dry_run => timeout,
         _ => return Ok(out),
     };
     let refs: Vec<ObjectRef> = report.applied.iter().map(|r| r.object.clone()).collect();

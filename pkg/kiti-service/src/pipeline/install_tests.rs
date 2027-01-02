@@ -203,7 +203,11 @@ async fn an_interrupted_upgrade_stays_one() {
     let d = tempfile::tempdir().unwrap();
     let loaded = kit(&api, d.path(), SELECTED, &templates());
     deploy(&loaded, false, None).await.unwrap();
-    assert!(api.object(RECORD)["metadata"].get("annotations").is_none());
+    let mut record = api.object(RECORD);
+    let annotations = record["metadata"].as_object_mut().unwrap();
+    let annotations = annotations.remove("annotations").unwrap();
+    assert!(annotations.get("kiti.dev/incomplete").is_none());
+    api.insert(RECORD, record);
 
     let next = templates() + "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: new}\n";
     let next = next.replace("name: cfg", "name: cfg2");
@@ -360,4 +364,58 @@ async fn an_extension_object_served_during_the_retry_stays() {
     let report = report.unwrap();
     assert_eq!((report.created, report.pruned), (1, 0));
     assert!(api.exists("/apis/example.com/v1/gadgets/g"));
+}
+
+/// Names of the `cfg-…` maps there are.
+fn revisions(api: &FakeApi) -> Vec<i64> {
+    (1..9)
+        .filter(|n| api.exists(&format!("{CM}-{n}")))
+        .collect()
+}
+
+/// `.Release.Revision` counts the deploys that change the service, not every
+/// one: repeating a deploy changes nothing.
+#[tokio::test]
+async fn a_revision_is_a_change() {
+    let api = FakeApi::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let cm = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: 'cfg-{{ .Release.Revision }}'}\n";
+    let claim = "---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data}\n";
+    let first = format!("{cm}{claim}");
+    // Repeating a first deploy that failed is the same installation, also
+    // after a change.
+    let loaded = kit(&api, d.path(), SELECTED, &first);
+    deploy(&loaded, false, None).await.unwrap_err();
+    bind(&api);
+    let loaded = kit(&api, d.path(), SELECTED, &format!("{first}# repaired\n"));
+    deploy(&loaded, false, None).await.unwrap();
+    assert_eq!(revisions(&api), [1]);
+    let r = deploy(&loaded, false, None).await.unwrap();
+    assert_eq!((r.deployed[0].created, r.deployed[0].configured), (0, 0));
+    assert_eq!(revisions(&api), [1]);
+
+    // The chart, then the values.
+    let loaded = kit(&api, d.path(), SELECTED, &first);
+    let r = deploy(&loaded, true, None).await.unwrap();
+    assert_eq!(
+        r.deployed[0].changes.as_ref().unwrap().create[0].name,
+        "cfg-2"
+    );
+    for _ in 0..2 {
+        deploy(&loaded, false, None).await.unwrap();
+        assert_eq!(revisions(&api), [2]);
+    }
+    let loaded = kit(&api, d.path(), "[{name: app, values: {a: pass}}]", &first);
+    for _ in 0..2 {
+        deploy(&loaded, false, None).await.unwrap();
+        assert_eq!(revisions(&api), [3]);
+    }
+    assert!(!api.object(RECORD).to_string().contains("pass"));
+
+    // kiti 0.1.0 recorded none: what it deployed was the first.
+    let mut record = api.object(RECORD);
+    record["metadata"]["annotations"] = json!({});
+    api.insert(RECORD, record);
+    deploy(&loaded, false, None).await.unwrap();
+    assert_eq!(revisions(&api), [2]);
 }

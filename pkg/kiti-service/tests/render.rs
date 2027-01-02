@@ -40,6 +40,55 @@ fn a_final_block_scalar_keeps_its_newline() {
     assert_eq!(r.objects[0].data["data"]["config"], "[global]\na = 1\n");
 }
 
+/// Helm never deletes what a chart has in `crds/`; a CRD among its templates
+/// is an object like the others.
+#[test]
+fn crds_of_a_chart_are_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let crd = |name: &str| {
+        format!(
+            "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {{name: {name}, annotations: {{a: b}}}}\n"
+        )
+    };
+    write(
+        "app/Chart.yaml",
+        "apiVersion: v2\nname: app\nversion: 0.1.0\n",
+    );
+    write("app/crds/w.yaml", &crd("widgets.example.com"));
+    write("app/templates/g.yaml", &crd("gadgets.example.com"));
+    write(
+        "catalog.yaml",
+        "apiVersion: kiti.dev/v1alpha1\nkind: ServiceCatalog\nmetadata: {name: t}\nspec:\n  services:\n    - {name: app, version: '0.1.0', namespace: apps, chart: {path: app}}\n",
+    );
+    write(
+        "kit.yaml",
+        "apiVersion: kiti.dev/v1alpha1\nkind: Kit\nmetadata: {name: t}\nspec:\n  cluster: {provider: kind}\n  services:\n    catalogs: [catalog.yaml]\n    selected: [{name: app}]\n",
+    );
+    let loaded = kiti_config::Loader::new()
+        .load(&root.join("kit.yaml"))
+        .unwrap();
+    let svc = selected(&loaded).unwrap().remove(0);
+    let ro = RenderOptions::default();
+    let r = render_service(&svc, &root.join("app"), svc.values.clone(), ro).unwrap();
+    let policy = |name: &str| {
+        let o = r
+            .objects
+            .iter()
+            .find(|o| o.metadata.name.as_deref() == Some(name));
+        let annotations = o.unwrap().metadata.annotations.as_ref().unwrap();
+        assert_eq!(annotations["a"], "b");
+        annotations.get(kiti_kube::RESOURCE_POLICY).cloned()
+    };
+    assert_eq!(policy("widgets.example.com").as_deref(), Some("keep"));
+    assert_eq!(policy("gadgets.example.com"), None);
+}
+
 /// The sample apps render offline: the `.j2` manifests with the kit's
 /// context, the local chart with the kit's values; images pinned.
 #[test]

@@ -2715,6 +2715,8 @@ name = "kiti-service"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bcrypt",
+ "hex",
  "kiti-api",
  "kiti-artifact",
  "kiti-config",
@@ -2736,6 +2738,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "serde_path_to_error",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "tokio",

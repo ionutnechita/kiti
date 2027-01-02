@@ -92,6 +92,66 @@ except urllib.error.HTTPError as e:
 print("deploy: idempotent; removal took the certificate's Secret")
 PY
 
+# A chart's `crds/` and what was made from them survive the service, which
+# adopts them when it comes back. An object that cannot be changed is replaced
+# when the service changes, if it is named after `.Release.Revision`.
+mkdir -p widgets/crds widgets/templates
+printf 'apiVersion: v2\nname: widgets\nversion: 0.1.0\n' > widgets/Chart.yaml
+cat > widgets/crds/widgets.yaml <<'CRD'
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: widgets.e2e.local}
+spec:
+  group: e2e.local
+  scope: Namespaced
+  names: {kind: Widget, plural: widgets}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema: {openAPIV3Schema: {type: object}}
+CRD
+cat > widgets/templates/fixed.yaml <<'CM'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: "fixed-{{ .Release.Revision }}"}
+immutable: true
+data: {size: "{{ .Values.size }}"}
+CM
+cat > catalog.yaml <<'CATALOG'
+apiVersion: kiti.dev/v1alpha1
+kind: ServiceCatalog
+metadata: {name: e2e}
+spec:
+  services:
+    - {name: widgets, version: 0.1.0, namespace: widgets, chart: {path: widgets}}
+CATALOG
+cp kit.yaml without.yaml
+with() { { cat without.yaml; printf '      - name: widgets\n        values: {size: "%s"}\n    catalogs: [catalog.yaml]\n' "$1"; } > kit.yaml; }
+kubectl() { docker exec -i e2e-kind-control-plane kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
+fixed() { kubectl -n widgets get cm -o name | grep fixed | xargs; }
+with 1
+step service deploy -k kit.yaml
+step service deploy -k kit.yaml
+test "$(fixed)" = configmap/fixed-1
+with 2
+step service deploy -k kit.yaml
+test "$(fixed)" = configmap/fixed-2
+printf 'apiVersion: e2e.local/v1\nkind: Widget\nmetadata: {name: mine}\n' | kubectl apply -f -
+step service remove -k kit.yaml widgets
+kubectl get widget mine
+test -z "$(kubectl get ns widgets --ignore-not-found)"
+with 2
+step service deploy -k kit.yaml
+kubectl get widget mine
+"$kiti" -o json service deploy -k kit.yaml > again.json
+python3 - <<'PY'
+import json
+for d in json.load(open("again.json"))["deployed"]:
+    assert not (d["created"] or d["configured"] or d["pruned"]), d
+print("crds/ kept and adopted again; revisions count changes")
+PY
+
 step cluster remove -k kit.yaml
 step deinit -k kit.yaml --purge
 test -s "$KITI_LOG_FILE"

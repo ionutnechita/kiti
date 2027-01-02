@@ -93,7 +93,7 @@ async fn a_killed_first_apply_is_removed_completely() {
         webhooks("theirs"),
     );
     api.hang(WIDGET);
-    api.killed_at(WIDGET, apply(&kube, &text)).await;
+    api.killed_at(WIDGET, Box::pin(apply(&kube, &text))).await;
     // Made by somebody else, before kiti got to it.
     let theirs = "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations/theirs";
     api.insert(
@@ -163,7 +163,8 @@ async fn a_killed_upgrade_forgets_nothing() {
     apply(&kube, &(config("a") + &config("b"))).await.unwrap();
     api.hang(&config_path("c"));
     let next = config("a") + &config("c");
-    api.killed_at(&config_path("c"), apply(&kube, &next)).await;
+    api.killed_at(&config_path("c"), Box::pin(apply(&kube, &next)))
+        .await;
     assert!(api.exists(&config_path("b")));
 
     apply(&kube, &config("a")).await.unwrap();
@@ -257,7 +258,7 @@ async fn a_kind_served_later_may_be_cluster_scoped() {
 
     // Killed right after it was applied: one member, not two.
     api.hang(GADGET);
-    api.killed_at(GADGET, apply(&kube, gadget)).await;
+    api.killed_at(GADGET, Box::pin(apply(&kube, gadget))).await;
     api.recover();
     assert_eq!(recorded(&kube).await, ["example.com/v1 Gadget g"]);
 

@@ -9,7 +9,8 @@ use kiti_api::v1alpha1::CatalogService;
 use kiti_config::LoadedKit;
 use kiti_core::Workspace;
 use kiti_kube::{
-    ApplyOptions, DeleteOptions, Expected, Inventory, KubeClient, ObjectRef, WaitOptions,
+    ApplyOptions, DeleteOptions, Expected, Inventory, InventoryRecord, KubeClient, ObjectRef,
+    Revision, WaitOptions,
 };
 use kiti_nodes::UnknownHosts;
 use serde::Serialize;
@@ -298,29 +299,45 @@ fn lookup_fn(client: Arc<KubeClient>, rt: tokio::runtime::Handle) -> kiti_helm::
 }
 
 /// Render for `deploy`: secrets resolved, `lookup` and
-/// `.Capabilities` backed by the cluster.
+/// `.Capabilities` backed by the cluster. Also the revision this is of a
+/// chart, given the `record` of the deploy before.
 async fn render_live(
     loaded: &LoadedKit,
     svc: &ResolvedService,
     client: &Arc<KubeClient>,
     caps: &(String, Vec<String>),
-    upgrade: bool,
-) -> Result<RenderedService, ServiceError> {
+    record: Option<InventoryRecord>,
+) -> Result<(RenderedService, Option<Revision>), ServiceError> {
     let Some(local) = materialize(loaded, svc, None).await? else {
-        return Ok(RenderedService::default());
+        return Ok((RenderedService::default(), None));
     };
     let values = with_secrets(svc.name(), &svc.values, &loaded.base_dir)?;
-    let ro = RenderOptions {
-        upgrade,
+    let mut ro = RenderOptions {
+        upgrade: is_upgrade(record.as_ref()),
+        revision: 1,
         kube_version: Some(caps.0.clone()),
         api_versions: caps.1.clone(),
         lookup: Some(lookup_fn(client.clone(), tokio::runtime::Handle::current())),
         context: crate::executor_context(loaded),
     };
     let svc = svc.clone();
-    tokio::task::spawn_blocking(move || render_service(&svc, &local, values, ro))
-        .await
-        .expect("render task panicked")
+    tokio::task::spawn_blocking(move || {
+        let revision = match svc.entry.chart {
+            Some(_) => Some(crate::revision::next(&svc, &local, record.as_ref())?),
+            None => None,
+        };
+        if let Some(r) = &revision {
+            ro.revision = r.number;
+        }
+        Ok((render_service(&svc, &local, values, ro)?, revision))
+    })
+    .await
+    .expect("render task panicked")
+}
+
+/// A first deploy that did not finish is repeated as an install.
+fn is_upgrade(record: Option<&InventoryRecord>) -> bool {
+    record.is_some_and(|r| !r.incomplete)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -606,12 +623,10 @@ pub async fn deploy(
         // A namespace shared by several services belongs to the first one
         // (a dependency, usually): removing a dependent keeps it.
         let own_namespace = !services[..i].iter().any(|s| s.namespace == svc.namespace);
-        // A first deploy that did not finish is repeated as an install.
-        let upgrade = recorded(&client, svc.name())
-            .await?
-            .is_some_and(|r| !r.incomplete);
-        let RenderedService { objects, pre, post } =
-            render_live(loaded, svc, &client, &caps, upgrade).await?;
+        let record = recorded(&client, svc.name()).await?;
+        let upgrade = is_upgrade(record.as_ref());
+        let (RenderedService { objects, pre, post }, revision) =
+            render_live(loaded, svc, &client, &caps, record).await?;
         let mut objects = objects;
         objects.splice(
             0..0,
@@ -644,7 +659,7 @@ pub async fn deploy(
             }
         }
         let planned = dry_run.then(|| objects.clone());
-        let report = deploy_service(&client, svc, objects, own_namespace, &opts).await?;
+        let report = deploy_service(&client, svc, objects, own_namespace, revision, &opts).await?;
         if let Some(objects) = planned {
             let changed: Vec<ObjectRef> = report.changes.as_ref().map_or_else(Vec::new, |c| {
                 c.create.iter().chain(&c.configure).cloned().collect()
